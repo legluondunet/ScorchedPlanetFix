@@ -1,0 +1,219 @@
+name: Repository cleanup
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview only (no deletions)
+        type: boolean
+        default: true
+      keep_runs:
+        description: Run IDs to preserve (comma separated; empty = none)
+        type: string
+        default: "45990369425"
+      purge_caches:
+        description: Delete all Actions caches
+        type: boolean
+        default: true
+      prune_branches:
+        description: Delete unprotected branches fully merged into main
+        type: boolean
+        default: true
+      retired_workflows:
+        description: Optional obsolete YAML filenames, comma separated (requires WORKFLOW_CLEANUP_TOKEN)
+        type: string
+        default: ""
+permissions:
+  actions: write
+  contents: write
+  pull-requests: read
+concurrency:
+  group: repository-cleanup
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Inventory and clean
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_TOKEN: ${{ secrets.WORKFLOW_CLEANUP_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          KEEP_RUNS: ${{ inputs.keep_runs }}
+          PURGE_CACHES: ${{ inputs.purge_caches }}
+          PRUNE_BRANCHES: ${{ inputs.prune_branches }}
+          RETIRED_WORKFLOWS: ${{ inputs.retired_workflows }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 -u - <<'PY'
+          import base64, json, os, re, subprocess, tempfile, time
+          from urllib.parse import quote, urlencode
+
+          root = "repos/" + os.environ["GITHUB_REPOSITORY"]
+          default = os.environ["DEFAULT_BRANCH"]
+          dry = os.environ["DRY_RUN"].lower() == "true"
+          keep = {int(os.environ["GITHUB_RUN_ID"])}
+          for s in re.split(r"[\s,]+", os.environ["KEEP_RUNS"].strip()):
+              if s:
+                  if not s.isdecimal() or not s.isascii():
+                      raise SystemExit("KEEP_RUNS requires numeric run IDs")
+                  keep.add(int(s))
+          retired = sorted(set(s.strip() for s in os.environ["RETIRED_WORKFLOWS"].split(",") if s.strip()))
+          for name in retired:
+              if not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml", name) or name == "repository-cleanup.yml":
+                  raise SystemExit("Invalid or protected workflow: " + name)
+          if retired and not dry and not os.environ.get("WORKFLOW_TOKEN"):
+              raise SystemExit("WORKFLOW_CLEANUP_TOKEN required; no changes made")
+          last_write = 0.0
+          def throttle():
+              global last_write
+              time.sleep(max(0, 8 - (time.monotonic() - last_write)))
+              last_write = time.monotonic()
+
+          def api(path, method="GET", paginate=False, body=None, workflow=False, missing_ok=False):
+              cmd = ["gh", "api", "--method", method, root + path]
+              if paginate:
+                  cmd += ["--paginate", "--slurp"]
+              if body is not None:
+                  cmd += ["--input", "-"]
+              env = dict(os.environ)
+              if workflow:
+                  env["GH_TOKEN"] = os.environ["WORKFLOW_TOKEN"]
+              for attempt in range(8):
+                  if method != "GET":
+                      throttle()
+                  p = subprocess.run(cmd, input=None if body is None else json.dumps(body),
+                                     capture_output=True, text=True, env=env)
+                  if p.returncode == 0:
+                      return json.loads(p.stdout) if p.stdout.strip() else None
+                  if missing_ok and "(HTTP 404)" in p.stderr:
+                      return None
+                  if "rate limit" in p.stderr.lower() or "(HTTP 429)" in p.stderr:
+                      time.sleep(60 * (attempt + 1))
+                      continue
+                  raise RuntimeError(f"{method} {path}: {p.stderr.strip()}")
+              raise RuntimeError("Rate-limit retries exhausted: " + path)
+
+          def pages(path, key=None):
+              sep = "&" if "?" in path else "?"
+              data = api(path + sep + "per_page=100", paginate=True)
+              return [item for page in data for item in (page[key] if key else page)]
+
+          def protected_refs():
+              names = {default, "main", "master", "develop",
+                       "feature/matrox-vulkan-3d-proof", "feature/matrox-vulkan-presentation"}
+              for pr in pages("/pulls?state=open"):
+                  names.add(pr["base"]["ref"])
+                  head = pr["head"]
+                  if head.get("repo") and head["repo"]["full_name"].lower() == os.environ["GITHUB_REPOSITORY"].lower():
+                      names.add(head["ref"])
+              return names
+
+          def merged(sha):
+              c = api("/compare/" + quote(default, safe="") + "..." + sha)
+              return c.get("ahead_by") == 0 and c.get("status") in ("identical", "behind")
+
+          # Complete the inventories before making any destructive requests.
+          runs = pages("/actions/runs", "workflow_runs")
+          artifacts = pages("/actions/artifacts", "artifacts")
+          caches = pages("/actions/caches", "actions_caches") if os.environ["PURGE_CACHES"].lower() == "true" else []
+          deletable = {r["id"] for r in runs if r["status"] == "completed" and r["id"] not in keep}
+          known = {r["id"] for r in runs}
+          covered = [a for a in artifacts if (a.get("workflow_run") or {}).get("id") in deletable]
+          # Only delete orphan artifacts independently when the parent is
+          # conclusively absent. Unknown parents are retained, not guessed.
+          orphan = []
+          for a in artifacts:
+              rid = (a.get("workflow_run") or {}).get("id")
+              if rid and rid not in known and rid not in keep:
+                  if api("/actions/runs/" + str(rid), missing_ok=True) is None:
+                      orphan.append(a)
+          branches = []
+          if os.environ["PRUNE_BRANCHES"].lower() == "true":
+              protected = protected_refs()
+              for b in pages("/branches"):
+                  if b.get("protected") or b["name"] in protected:
+                      continue
+                  sha = b["commit"]["sha"]
+                  if merged(sha):
+                      branches.append((b["name"], sha))
+          files = []
+          for name in retired:
+              path = "/contents/.github/workflows/" + quote(name, safe="")
+              obj = api(path + "?" + urlencode({"ref": default}))
+              if obj.get("type") != "file":
+                  raise SystemExit("Not a workflow file: " + name)
+              files.append((name, path, obj["sha"]))
+
+          artifact_bytes = sum(a.get("size_in_bytes", 0) for a in covered + orphan)
+          cache_bytes = sum(c.get("size_in_bytes", 0) for c in caches)
+          print("DRY RUN (no deletions)" if dry else "LIVE CLEANUP")
+          print(f"Runs: {len(deletable)}; retained: {len(runs)-len(deletable)}")
+          print(f"Artifacts covered: {len(covered)+len(orphan)}; bytes: {artifact_bytes}")
+          print(f"Caches: {len(caches)}; bytes: {cache_bytes}")
+          print("Branches:", json.dumps([name for name, _ in branches]))
+          print("Retired workflow files:", json.dumps(retired))
+          print("Preserved run IDs:", sorted(keep))
+          print("Estimated Actions bytes:", artifact_bytes + cache_bytes)
+          counts = dict(runs=0, orphan_artifacts=0, caches=0, branches=0, workflow_files=0)
+          errors = []
+          def remove(path, kind, body=None, workflow=False):
+              try:
+                  api(path, "DELETE", body=body, workflow=workflow, missing_ok=True)
+                  counts[kind] += 1
+              except RuntimeError as err:
+                  errors.append(str(err))
+                  print(err)
+
+          if not dry:
+              # Recheck open PRs, branch protection and SHA; use a git lease
+              # so an intervening push cannot delete a new branch head.
+              remote = os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + ".git"
+              env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="1",
+                         GIT_CONFIG_KEY_0="http.extraheader",
+                         GIT_CONFIG_VALUE_0="AUTHORIZATION: basic " + base64.b64encode(("x-access-token:" + os.environ["GH_TOKEN"]).encode()).decode())
+              with tempfile.TemporaryDirectory() as temp:
+                  subprocess.run(["git", "init", "--quiet", temp], check=True)
+                  for name, sha in branches:
+                      if name in protected_refs():
+                          continue
+                      b = api("/branches/" + quote(name, safe=""), missing_ok=True)
+                      if not b or b.get("protected") or b["commit"]["sha"] != sha or not merged(sha):
+                          continue
+                      ref = "refs/heads/" + name
+                      throttle()
+                      p = subprocess.run(["git", "-C", temp, "push", "--force-with-lease=" + ref + ":" + sha,
+                                          remote, ":" + ref], env=env, capture_output=True, text=True)
+                      if p.returncode:
+                          errors.append("Branch deletion refused: " + name)
+                          print(errors[-1])
+                      else:
+                          counts["branches"] += 1
+              for name, path, sha in files:
+                  remove(path, "workflow_files", {"message": "chore: retire " + name, "sha": sha, "branch": default}, True)
+              for rid in sorted(deletable):
+                  r = api("/actions/runs/" + str(rid), missing_ok=True)
+                  if r and r["status"] == "completed":
+                      # Deleting a run also removes its associated artifacts.
+                      remove("/actions/runs/" + str(rid), "runs")
+                      if counts["runs"] % 50 == 0:
+                          print("Runs processed:", counts["runs"])
+              for a in orphan:
+                  remove("/actions/artifacts/" + str(a["id"]), "orphan_artifacts")
+              for c in caches:
+                  remove("/actions/caches/" + str(c["id"]), "caches")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## Repository cleanup\n\n")
+              summary.write("Dry run — no deletions\n\n" if dry else "Deletion requests completed (including already absent objects)\n\n")
+              summary.write(f"Inventory: {len(deletable)} runs, {len(covered)+len(orphan)} artifacts, {len(caches)} caches, {len(branches)} branches, {len(files)} workflow files.\n\n")
+              summary.write(f"Estimated reclaimable Actions bytes: {artifact_bytes+cache_bytes:,} (not billing usage).\n\n")
+              if not dry:
+                  for kind, count in counts.items():
+                      summary.write(f"- {kind}: {count}\n")
+                  summary.write(f"\nErrors: {len(errors)}\n")
+          if errors:
+              raise SystemExit(f"{len(errors)} deletion errors; inspect logs and rerun as needed")
+          PY
