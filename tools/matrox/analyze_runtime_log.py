@@ -151,6 +151,8 @@ class GpuAudit:
         self.pilot_costs = []
         self.geometry = []
         self.geometry_errors = []
+        self.calibration = []
+        self.calibration_errors = []
         self.batch_costs = []
         self.batch_cost_errors = []
         self.batch_paths = []
@@ -222,6 +224,14 @@ class GpuAudit:
                 self.geometry.append(dict(zip(("frame", "box_pixels", "roi_pixels", "area_proxy", "flags"), map(int, m.groups()))))
             else:
                 self.geometry_errors.append("malformed GPU_BYPASS_GEOMETRY")
+        elif line.startswith("GPU_PILOT_CALIBRATION "):
+            keys = ("frame", "bin", "prior", "recommend_gpu", "valid", "qpc_hz",
+                    "replay_ticks", "path_ticks", "oracle_ticks", "next")
+            m = re.fullmatch("GPU_PILOT_CALIBRATION " + " ".join(k + r"=(\d+)" for k in keys), line)
+            if m:
+                self.calibration.append(dict(zip(keys, map(int, m.groups()))))
+            else:
+                self.calibration_errors.append("malformed GPU_PILOT_CALIBRATION")
         elif line.startswith("GPU_BYPASS_METRICS "):
             f = fields(line)
             if any(k not in f for k in ("frame", "mode", "decoded_bytes", "upload_bytes", "qpc_hz", "dispatch_ticks", "publish_ticks")):
@@ -604,6 +614,70 @@ class GpuAudit:
                                     for mode in (0, 1, 2)},
                 "errors": errors, "missing": missing}
 
+    def calibration_report(self):
+        errors = list(self.calibration_errors)
+        missing = []
+        rows = []
+        if not self.calibration:
+            return {"status": "failed" if errors else "unavailable", "samples": 0, "errors": errors}
+        geo = self.geometry_report()
+        geometry = {r["frame"]: r for r in geo["rows"]}
+        costs = {r["frame"]: r for r in self.pilot_costs}
+        metrics = {r["frame"]: r for r in self.metrics}
+        oracle = {r["frame"]: r for r in self.oracle}
+        if geo["status"] != "validated":
+            missing.append("pilot geometry gate not validated")
+        state = [0, 0, 0]
+        last = -1
+        seen = set()
+        phases = ("capture_alloc_ticks", "snapshot_ticks", "scratch_alloc_ticks",
+                  "scratch_free_ticks", "capture_free_ticks")
+        for r in self.calibration:
+            f = r["frame"]
+            if f <= last or f in seen:
+                errors.append(f"nonchronological calibration at {f}")
+                continue
+            seen.add(f)
+            last = f
+            g, c, m, o = geometry.get(f), costs.get(f), metrics.get(f), oracle.get(f)
+            if any(v is None for v in (g, c, m, o)):
+                errors.append(f"unmatched calibration at {f}")
+                continue
+            b = 0 if g["area_proxy"] < 4096 else 1 if g["area_proxy"] < 16384 else 2
+            prior = state[b]
+            hz, replay, path, check = (r[k] for k in ("qpc_hz", "replay_ticks", "path_ticks", "oracle_ticks"))
+            if (r["bin"] != b or r["prior"] != prior or r["recommend_gpu"] != int(prior >= 3)
+                    or r["valid"] not in (0, 1)):
+                errors.append(f"invalid prospective state at {f}")
+                continue
+            if r["valid"]:
+                expected_path = sum(c[k] for k in phases) + m["dispatch_ticks"] + m["publish_ticks"]
+                if not (hz == c["qpc_hz"] == m["qpc_hz"] == o["qpc_hz"] and hz > 0
+                        and replay == o["cpu_ticks"] and path == expected_path
+                        and 0 < replay <= check < UINT32_MAX and 0 < path < UINT32_MAX):
+                    errors.append(f"invalid calibration timing at {f}")
+                    continue
+                win = path * 5 <= replay * 4
+                state[b] = min(3, prior + 1) if win else 0
+                rows.append({**r, "win": win, "measured_path_ms": round(path * 1000 / hz, 6),
+                             "oracle_ms": round(check * 1000 / hz, 6),
+                             "path_plus_oracle_ms": round((path + check) * 1000 / hz, 6)})
+            else:
+                if any((hz, replay, path, check)):
+                    errors.append(f"invalid untimed calibration at {f}")
+                    continue
+                state[b] = 0
+                missing.append(f"untimed calibration at {f}")
+            if r["next"] != state[b]:
+                errors.append(f"invalid updated state at {f}")
+        if seen != set(geometry):
+            missing.append("incomplete calibration coverage")
+        recommended = [r for r in rows if r["recommend_gpu"]]
+        return {"status": "failed" if errors else "incomplete" if missing else "validated",
+                "samples": len(rows), "recommended_gpu": len(recommended),
+                "recommended_with_margin": sum(r["win"] for r in recommended),
+                "final_streaks": state, "rows": rows, "errors": errors, "missing": missing}
+
     def batch_cost_report(self):
         errors = list(self.batch_cost_errors)
         timed = []
@@ -745,7 +819,7 @@ class GpuAudit:
                   "errors": errors, "missing": missing, "roi": self.roi_report(), "metrics": self.metrics_report(), "oracle": self.oracle_report(), "paired_timing": self.paired_timing_report(),
                   "cpu_loop_timing": self.loop_timing_report(), "pilot_cost": self.pilot_cost_report(),
                   "pilot_storage": self.storage_report(), "batch_cost": self.batch_cost_report(),
-                  "batch_path": self.batch_path_report(), "pilot_geometry": self.geometry_report()}
+                  "batch_path": self.batch_path_report(), "pilot_geometry": self.geometry_report(), "pilot_calibration": self.calibration_report()}
         if self.requested != "vulkan" and not self.limits and not any(self.records.values()):
             return result
         if self.init_count != 1:
@@ -985,11 +1059,15 @@ def main(argv=None) -> int:
                         help="Require all storage gates and complete matched packed-batch timings")
     parser.add_argument("--assert-gpu-batch-path", action="store_true",
                         help="Require all batch gates and matched private publication/preparation timings")
+    parser.add_argument("--assert-gpu-calibration", action="store_true",
+                        help="Require all geometry gates and chronological calibration evidence")
     parser.add_argument("--assert-gpu-geometry", action="store_true",
                         help="Require all batch path gates and matched pilot geometry/cost evidence")
     parser.add_argument("--assert-gpu-diagnostics", action="store_true",
                         help="Require complete current GPU diagnostic evidence (not ownership proof)")
     args = parser.parse_args(argv)
+    if args.assert_gpu_calibration:
+        args.assert_gpu_geometry = True
     if args.assert_gpu_geometry:
         args.assert_gpu_batch_path = True
     if args.assert_gpu_batch_path:
@@ -1039,6 +1117,8 @@ def main(argv=None) -> int:
     if args.assert_gpu_batch and any(r["gpu_diagnostics"]["batch_cost"]["status"] != "validated" for r in reports):
         return 1
     if args.assert_gpu_batch_path and any(r["gpu_diagnostics"]["batch_path"]["status"] != "validated" for r in reports):
+        return 1
+    if args.assert_gpu_calibration and any(r["gpu_diagnostics"]["pilot_calibration"]["status"] != "validated" for r in reports):
         return 1
     if args.assert_gpu_geometry and any(r["gpu_diagnostics"]["pilot_geometry"]["status"] != "validated" for r in reports):
         return 1

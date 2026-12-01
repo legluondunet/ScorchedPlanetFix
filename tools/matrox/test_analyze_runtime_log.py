@@ -293,6 +293,29 @@ SHUTDOWN_COMPLETE elapsed_ms= 2
         self.assertEqual((g["samples"], g["faster_than_replay"], g["at_least_5pct_less_time"]), (1, 1, 1))
         self.assertEqual(g["rows"][0]["measured_gpu_path_ms"], 3.6)
         self.assertEqual(g["by_box_pixels"]["16384-32767"]["samples"], 1)
+        cal = "GPU_PILOT_CALIBRATION frame=240 bin=1 prior=0 recommend_gpu=0 valid=1 qpc_hz=10000000 replay_ticks=45000 path_ticks=36000 oracle_ticks=46000 next=1\n"
+        calibrated = geometry_session.replace(geom, geom + cal)
+        cr = self.parse(calibrated)["gpu_diagnostics"]["pilot_calibration"]
+        self.assertEqual(cr["status"], "validated", cr)
+        self.assertEqual(cr["rows"][0]["path_plus_oracle_ms"], 8.2)
+        self.assertEqual(cr["final_streaks"], [0, 1, 0])
+        for log, expected in (
+            (calibrated, "validated"),
+            (geometry_session, "unavailable"),
+            (calibrated.replace(cal, cal + cal), "failed"),
+            (calibrated.replace("prior=0 recommend_gpu=0", "prior=3 recommend_gpu=1"), "failed"),
+            (calibrated.replace("path_ticks=36000", "path_ticks=36001"), "failed"),
+            (calibrated.replace("oracle_ticks=46000", "oracle_ticks=44000"), "failed"),
+            (calibrated.replace("oracle_ticks=46000 next=1", "oracle_ticks=46000 next=0"), "failed"),
+            (calibrated.replace(cal, cal.replace("valid=1 qpc_hz=10000000 replay_ticks=45000 path_ticks=36000 oracle_ticks=46000 next=1", "valid=0 qpc_hz=0 replay_ticks=0 path_ticks=0 oracle_ticks=0 next=0")), "incomplete"),
+        ):
+            self.assertEqual(self.parse(log)["gpu_diagnostics"]["pilot_calibration"]["status"], expected)
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory, "ScorchedPlanetFix.log")
+                path.write_text(log, encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(analyzer.main(["--assert-clean", "--assert-gpu-calibration", "--json", str(path)]), 0 if expected == "validated" else 1)
+                    self.assertEqual(analyzer.main(["--assert-clean", "--assert-gpu-geometry", "--json", str(path)]), 0)
         self.assertEqual(g["by_area_proxy"]["4096-16383"], {"samples": 1, "faster_than_replay": 1, "at_least_5pct_less_time": 1})
         self.assertEqual(g["by_area_proxy_and_texture_mode"]["4096-16383"]["1"]["samples"], 1)
         self.assertEqual(g["by_area_proxy_and_texture_mode"]["4096-16383"]["2"]["samples"], 0)
