@@ -153,6 +153,8 @@ class GpuAudit:
         self.geometry_errors = []
         self.calibration = []
         self.calibration_errors = []
+        self.oracle_phases = []
+        self.oracle_phase_errors = []
         self.batch_costs = []
         self.batch_cost_errors = []
         self.batch_paths = []
@@ -232,6 +234,13 @@ class GpuAudit:
                 self.calibration.append(dict(zip(keys, map(int, m.groups()))))
             else:
                 self.calibration_errors.append("malformed GPU_PILOT_CALIBRATION")
+        elif line.startswith("GPU_PILOT_ORACLE_PHASE "):
+            keys = ("frame", "valid", "qpc_hz", "allocate_ticks", "compare_ticks", "other_ticks")
+            m = re.fullmatch("GPU_PILOT_ORACLE_PHASE " + " ".join(k + r"=(\d+)" for k in keys), line)
+            if m:
+                self.oracle_phases.append(dict(zip(keys, map(int, m.groups()))))
+            else:
+                self.oracle_phase_errors.append("malformed GPU_PILOT_ORACLE_PHASE")
         elif line.startswith("GPU_BYPASS_METRICS "):
             f = fields(line)
             if any(k not in f for k in ("frame", "mode", "decoded_bytes", "upload_bytes", "qpc_hz", "dispatch_ticks", "publish_ticks")):
@@ -678,6 +687,44 @@ class GpuAudit:
                 "recommended_with_margin": sum(r["win"] for r in recommended),
                 "final_streaks": state, "rows": rows, "errors": errors, "missing": missing}
 
+    def oracle_phase_report(self):
+        errors = list(self.oracle_phase_errors)
+        missing = []
+        if not self.oracle_phases:
+            return {"status": "failed" if errors else "unavailable", "samples": 0, "errors": errors}
+        cal = self.calibration_report()
+        if cal["status"] != "validated":
+            missing.append("calibration gate not validated")
+        expected = {r["frame"]: r for r in cal.get("rows", [])}
+        seen = set()
+        rows = []
+        for r in self.oracle_phases:
+            f = r["frame"]
+            if f in seen:
+                errors.append(f"duplicate oracle phase at {f}")
+                continue
+            seen.add(f)
+            c = expected.get(f)
+            if c is None:
+                errors.append(f"unmatched oracle phase at {f}")
+                continue
+            ticks = [r[k] for k in ("allocate_ticks", "compare_ticks", "other_ticks")]
+            if r["valid"] == 0 and not any(ticks) and not r["qpc_hz"]:
+                missing.append(f"untimed oracle phase at {f}")
+                continue
+            if not (r["valid"] == 1 and r["qpc_hz"] == c["qpc_hz"] and
+                    0 < r["qpc_hz"] and all(0 <= v < UINT32_MAX for v in ticks) and
+                    sum(ticks) + c["replay_ticks"] == c["oracle_ticks"]):
+                errors.append(f"invalid oracle phase timing at {f}")
+                continue
+            rows.append({**r, "replay_ticks": c["replay_ticks"], "oracle_ticks": c["oracle_ticks"]})
+        if seen != set(expected):
+            missing.append("incomplete oracle phase coverage")
+        totals = {k.removesuffix("_ticks") + "_ms": round(sum(r[k] * 1000 / r["qpc_hz"] for r in rows), 6)
+                  for k in ("allocate_ticks", "replay_ticks", "compare_ticks", "other_ticks", "oracle_ticks")}
+        return {"status": "failed" if errors else "incomplete" if missing else "validated",
+                "samples": len(rows), **totals, "rows": rows, "errors": errors, "missing": missing}
+
     def batch_cost_report(self):
         errors = list(self.batch_cost_errors)
         timed = []
@@ -819,7 +866,7 @@ class GpuAudit:
                   "errors": errors, "missing": missing, "roi": self.roi_report(), "metrics": self.metrics_report(), "oracle": self.oracle_report(), "paired_timing": self.paired_timing_report(),
                   "cpu_loop_timing": self.loop_timing_report(), "pilot_cost": self.pilot_cost_report(),
                   "pilot_storage": self.storage_report(), "batch_cost": self.batch_cost_report(),
-                  "batch_path": self.batch_path_report(), "pilot_geometry": self.geometry_report(), "pilot_calibration": self.calibration_report()}
+                  "batch_path": self.batch_path_report(), "pilot_geometry": self.geometry_report(), "pilot_calibration": self.calibration_report(), "pilot_oracle_phases": self.oracle_phase_report()}
         if self.requested != "vulkan" and not self.limits and not any(self.records.values()):
             return result
         if self.init_count != 1:
@@ -1059,6 +1106,8 @@ def main(argv=None) -> int:
                         help="Require all storage gates and complete matched packed-batch timings")
     parser.add_argument("--assert-gpu-batch-path", action="store_true",
                         help="Require all batch gates and matched private publication/preparation timings")
+    parser.add_argument("--assert-gpu-oracle-phases", action="store_true",
+                        help="Require all calibration gates and matched oracle phase timings")
     parser.add_argument("--assert-gpu-calibration", action="store_true",
                         help="Require all geometry gates and chronological calibration evidence")
     parser.add_argument("--assert-gpu-geometry", action="store_true",
@@ -1066,6 +1115,8 @@ def main(argv=None) -> int:
     parser.add_argument("--assert-gpu-diagnostics", action="store_true",
                         help="Require complete current GPU diagnostic evidence (not ownership proof)")
     args = parser.parse_args(argv)
+    if args.assert_gpu_oracle_phases:
+        args.assert_gpu_calibration = True
     if args.assert_gpu_calibration:
         args.assert_gpu_geometry = True
     if args.assert_gpu_geometry:
@@ -1117,6 +1168,8 @@ def main(argv=None) -> int:
     if args.assert_gpu_batch and any(r["gpu_diagnostics"]["batch_cost"]["status"] != "validated" for r in reports):
         return 1
     if args.assert_gpu_batch_path and any(r["gpu_diagnostics"]["batch_path"]["status"] != "validated" for r in reports):
+        return 1
+    if args.assert_gpu_oracle_phases and any(r["gpu_diagnostics"]["pilot_oracle_phases"]["status"] != "validated" for r in reports):
         return 1
     if args.assert_gpu_calibration and any(r["gpu_diagnostics"]["pilot_calibration"]["status"] != "validated" for r in reports):
         return 1

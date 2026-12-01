@@ -299,6 +299,28 @@ SHUTDOWN_COMPLETE elapsed_ms= 2
         self.assertEqual(cr["status"], "validated", cr)
         self.assertEqual(cr["rows"][0]["path_plus_oracle_ms"], 8.2)
         self.assertEqual(cr["final_streaks"], [0, 1, 0])
+        phase = "GPU_PILOT_ORACLE_PHASE frame=240 valid=1 qpc_hz=10000000 allocate_ticks=300 compare_ticks=500 other_ticks=200\n"
+        split = calibrated.replace(cal, cal + phase)
+        report = self.parse(split)["gpu_diagnostics"]["pilot_oracle_phases"]
+        self.assertEqual(report["status"], "validated", report)
+        self.assertEqual((report["allocate_ms"], report["replay_ms"], report["compare_ms"], report["other_ms"], report["oracle_ms"]),
+                         (0.03, 4.5, 0.05, 0.02, 4.6))
+        for log, expected in (
+            (split, "validated"),
+            (calibrated, "unavailable"),
+            (split.replace(phase, phase + phase), "failed"),
+            (split.replace("allocate_ticks=300", "allocate_ticks=301"), "failed"),
+            (split.replace("other_ticks=200", "other_ticks=-1"), "failed"),
+            (split.replace("ORACLE_PHASE frame=240", "ORACLE_PHASE frame=241"), "failed"),
+            (split.replace(phase, phase.replace("valid=1 qpc_hz=10000000 allocate_ticks=300 compare_ticks=500 other_ticks=200", "valid=0 qpc_hz=0 allocate_ticks=0 compare_ticks=0 other_ticks=0")), "incomplete"),
+        ):
+            self.assertEqual(self.parse(log)["gpu_diagnostics"]["pilot_oracle_phases"]["status"], expected)
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory, "ScorchedPlanetFix.log")
+                path.write_text(log, encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(analyzer.main(["--assert-clean", "--assert-gpu-oracle-phases", "--json", str(path)]), 0 if expected == "validated" else 1)
+                    self.assertEqual(analyzer.main(["--assert-clean", "--assert-gpu-calibration", "--json", str(path)]), 0)
         for log, expected in (
             (calibrated, "validated"),
             (geometry_session, "unavailable"),

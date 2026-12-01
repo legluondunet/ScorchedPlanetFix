@@ -502,6 +502,8 @@ static MsiGpuShadowSampler g_gpu_shadow_auto;
 static struct {unsigned waves,copied,changed,preserved,rejected;} g_gpu_publish;
 static unsigned g_gpu_capture_bypass;
 static MsiGpuPilotCalibration g_gpu_pilot_calibration;
+#define GPU_PILOT_LIMIT 36u
+#define GPU_PILOT_FRAME_LIMIT (3u*GPU_PILOT_LIMIT)
 static DWORD g_gpu_pilot_alloc_ticks,g_gpu_pilot_snapshot_ticks,g_gpu_pilot_prepare_ticks,g_gpu_pilot_copy_ticks;
 static struct {unsigned frames,last_frame,attempted,passed,failed,empty,written,changed,disabled;} g_gpu_bypass;
 _Static_assert(sizeof(MsiGpuVertex)==32,"capture vertex ABI");
@@ -1099,7 +1101,7 @@ static void gpu_capture_release(void){
     g_gpu_pilot_alloc_ticks=g_gpu_pilot_snapshot_ticks=g_gpu_pilot_prepare_ticks=g_gpu_pilot_copy_ticks=UINT32_MAX;
     g_gpu_capture_current=&g_gpu_capture_slots[0];g_gpu_capture_best=&g_gpu_capture_slots[1];
     g_gpu_capture_active=g_gpu_capture_draw=g_gpu_capture_best_changed=g_gpu_capture_waves=g_gpu_capture_sample=g_gpu_capture_bypass=0;
-    if(g_gpu_bypass.disabled||g_gpu_shadow_auto.disabled||g_gpu_bypass.attempted>=12u||g_gpu_bypass.frames>=36u)
+    if(g_gpu_bypass.disabled||g_gpu_shadow_auto.disabled||g_gpu_bypass.attempted>=GPU_PILOT_LIMIT||g_gpu_bypass.frames>=GPU_PILOT_FRAME_LIMIT)
         gpu_pilot_storage_destroy();
 }
 static void gpu_capture_begin(void){
@@ -1111,7 +1113,7 @@ static void gpu_capture_begin(void){
         g_vk_active,g_manual_capture_active,g_endframe_depth||g_guest_callback_depth);
     unsigned bypass=!g_manual_capture_active&&!sample&&g_vk_active&&!g_endframe_depth&&!g_guest_callback_depth&&
         !g_gpu_shadow_auto.disabled&&g_gpu_shadow_auto.passed>=GPU_SHADOW_SAMPLE_LIMIT&&
-        !g_gpu_bypass.disabled&&g_gpu_bypass.attempted<12u&&g_gpu_bypass.frames<36u&&g_frames&&
+        !g_gpu_bypass.disabled&&g_gpu_bypass.attempted<GPU_PILOT_LIMIT&&g_gpu_bypass.frames<GPU_PILOT_FRAME_LIMIT&&g_frames&&
         g_frames%GPU_SHADOW_SAMPLE_INTERVAL==0u&&g_gpu_bypass.last_frame!=g_frames;
     if(!g_manual_capture_active&&!sample&&!bypass)return;
     if(bypass){g_gpu_bypass.frames++;g_gpu_bypass.last_frame=g_frames;}
@@ -2120,8 +2122,9 @@ static int gpu_capture_publish_wave(void){
  * Timing excludes scratch allocation and comparison. Not an original
  * rasterizer benchmark: replay deliberately preserves scanline arithmetic. */
 static int gpu_bypass_oracle(const MsiGpuDrawBatch *batch,const WORD *before,
-    const uint32_t *gpu,unsigned count,MsiGpuRect roi,DWORD *replay_ticks){
-    *replay_ticks=UINT32_MAX;
+    const uint32_t *gpu,unsigned count,MsiGpuRect roi,DWORD *replay_ticks,DWORD *alloc_ticks,DWORD *compare_ticks){
+    *replay_ticks=*alloc_ticks=*compare_ticks=UINT32_MAX;
+    MSI_INT64 alloc_begin=gpu_cost_now();
     WORD *cpu=(WORD*)alloc(GPU_CAPTURE_NATIVE_BYTES);
     BYTE *mask=(BYTE*)alloc(GPU_CAPTURE_NATIVE_BYTES/2u);
     MSI_LARGE_INTEGER a,b;
@@ -2130,6 +2133,11 @@ static int gpu_bypass_oracle(const MsiGpuDrawBatch *batch,const WORD *before,
     timed=timed&&QueryPerformanceCounter(&b);
     MsiGpuPilotOracle r={0};
     int pass=replay&&msi_gpu_pilot_oracle(&r,batch,cpu,mask,gpu,count,roi);
+    MSI_INT64 compare_end=gpu_cost_now();
+    if(timed){
+        *alloc_ticks=gpu_cost_interval(alloc_begin,a.QuadPart);
+        *compare_ticks=gpu_cost_interval(b.QuadPart,compare_end);
+    }
     DWORD hz=0,ticks=0;
     if(timed&&replay&&b.QuadPart>=a.QuadPart&&b.QuadPart-a.QuadPart<=4294967295LL){
         hz=g_cap_frequency;ticks=(DWORD)(b.QuadPart-a.QuadPart);
@@ -2188,13 +2196,14 @@ static int gpu_bypass_try(void){
     unsigned streak_before=g_gpu_pilot_calibration.streak[area_bin];
     unsigned recommend=msi_gpu_pilot_recommend(&g_gpu_pilot_calibration,area_proxy);
     DWORD replay_ticks=UINT32_MAX,dispatch_cost=UINT32_MAX,publish_cost=UINT32_MAX,oracle_cost=UINT32_MAX;
+    DWORD oracle_alloc=UINT32_MAX,oracle_compare=UINT32_MAX;
     uint32_t wait_ticks=UINT32_MAX;
     int rc=gpu?matrox_vk_shadow_tagged_packed(&g_gpu_capture_batch,gpu,region_pixels,&region,&wait_ticks):-1;
     timed=timed&&QueryPerformanceCounter(&q1);
     unsigned texture_mode=rc?3u:matrox_vk_shadow_roi_texture_mode();
     unsigned decoded_bytes=(unsigned)g_gpu_capture_batch.snapshots.decoded_used*4u;
     if(!rc&&(!region_pixels||region_pixels>GPU_CAPTURE_NATIVE_BYTES/2u))rc=-2;
-    if(!rc&&!gpu_bypass_oracle(&g_gpu_capture_batch,before,gpu,region_pixels,region,&replay_ticks))rc=-4;
+    if(!rc&&!gpu_bypass_oracle(&g_gpu_capture_batch,before,gpu,region_pixels,region,&replay_ticks,&oracle_alloc,&oracle_compare))rc=-4;
     timed=timed&&QueryPerformanceCounter(&q2);
     int ok=!rc&&msi_gpu_bypass_tagged_roi_commit(&result,&g_gpu_capture_batch,
         (WORD*)g_color,g_shadow_underlay,before,gpu,region_pixels,region);
@@ -2293,6 +2302,18 @@ static int gpu_bypass_try(void){
         putstr(msg,&n," path_ticks=");putunsigned(msg,&n,calibrated?(DWORD)path_ticks:0);
         putstr(msg,&n," oracle_ticks=");putunsigned(msg,&n,calibrated?oracle_cost:0);
         putstr(msg,&n," next=");putunsigned(msg,&n,g_gpu_pilot_calibration.streak[area_bin]);
+        msg[n]=0;logtext(msg);
+        /* Split the already measured mandatory oracle interval; residual
+         * includes log output, scratch release and clock/call overhead.
+         * All phases must fit the outer synchronous interval. */
+        uint64_t parts=(uint64_t)oracle_alloc+replay_ticks+oracle_compare;
+        unsigned phases_valid=calibrated&&oracle_alloc!=UINT32_MAX&&oracle_compare!=UINT32_MAX&&parts<=oracle_cost;
+        n=0;putstr(msg,&n,"GPU_PILOT_ORACLE_PHASE frame=");putunsigned(msg,&n,g_frames);
+        putstr(msg,&n," valid=");putunsigned(msg,&n,phases_valid);
+        putstr(msg,&n," qpc_hz=");putunsigned(msg,&n,phases_valid?g_cap_frequency:0);
+        putstr(msg,&n," allocate_ticks=");putunsigned(msg,&n,phases_valid?oracle_alloc:0);
+        putstr(msg,&n," compare_ticks=");putunsigned(msg,&n,phases_valid?oracle_compare:0);
+        putstr(msg,&n," other_ticks=");putunsigned(msg,&n,phases_valid?oracle_cost-(DWORD)parts:0);
         msg[n]=0;logtext(msg);
     }
     return ok;
@@ -3149,7 +3170,7 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     g_gpu_pilot_allocations=g_gpu_pilot_reuses=g_gpu_pilot_releases=0;
     if(g_gpu_profile_enabled){
         logtext("GPU_SHADOW_AUTO enabled sample=1/120 max_passes=24 file_output=0 CPU_reference=1 guarded_publish=1");
-        logtext("GPU_BYPASS pilot after=24_passes max_triangles=12 sample=1/120 native_only=1 tagged_passes=1");
+        logtext("GPU_BYPASS pilot after=24_passes max_triangles=36 sample=1/120 native_only=1 tagged_passes=1");
     }
     if(g_gpu_profile_enabled)logtext("GPU_PROFILE enabled sample=1/60 target=1440x1080 hypothetical_only=1 scope=perspective_or_bilinear_indexed8_opaque");
     logtext(g_vk_requested?"PREVIEW_RENDERER requested=vulkan (experimental; GDI fallback)":"PREVIEW_RENDERER requested=software");
