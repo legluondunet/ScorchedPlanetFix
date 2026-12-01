@@ -286,6 +286,31 @@ SHUTDOWN_COMPLETE elapsed_ms= 2
         r = self.parse(measured)["gpu_diagnostics"]["batch_path"]
         self.assertEqual(r["status"], "validated", r)
         self.assertEqual((r["prepare_ms"], r["private_publish_ms"], r["measured_path_ms"], r["faster_waves"]), (0.3, 0.2, 1.75, 1))
+        geom = "GPU_BYPASS_GEOMETRY frame=240 box_pixels=16384 roi_pixels=20000 area_proxy=8000 flags=73\n"
+        geometry_session = measured.replace(metric, geom + metric)
+        g = self.parse(geometry_session)["gpu_diagnostics"]["pilot_geometry"]
+        self.assertEqual(g["status"], "validated", g)
+        self.assertEqual((g["samples"], g["faster_than_replay"], g["at_least_5pct_less_time"]), (1, 1, 1))
+        self.assertEqual(g["rows"][0]["measured_gpu_path_ms"], 3.6)
+        self.assertEqual(g["by_box_pixels"]["16384-32767"]["samples"], 1)
+        for log, expected in (
+            (geometry_session, "validated"),
+            (measured, "unavailable"),
+            (geometry_session.replace(geom, geom + geom), "failed"),
+            (geometry_session.replace("box_pixels=16384", "box_pixels=16383"), "failed"),
+            (geometry_session.replace("roi_pixels=20000", "roi_pixels=20001"), "failed"),
+            (geometry_session.replace("area_proxy=8000", "area_proxy=20000"), "failed"),
+            (geometry_session.replace("flags=73", "flags=64"), "failed"),
+            (geometry_session.replace("area_proxy=8000", "area_proxy=-1"), "failed"),
+            (geometry_session.replace("GEOMETRY frame=240", "GEOMETRY frame=241"), "failed"),
+        ):
+            self.assertEqual(self.parse(log)["gpu_diagnostics"]["pilot_geometry"]["status"], expected)
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory, "ScorchedPlanetFix.log")
+                path.write_text(log, encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(analyzer.main(["--assert-clean", "--assert-gpu-geometry", "--json", str(path)]), 0 if expected == "validated" else 1)
+                    self.assertEqual(analyzer.main(["--assert-clean", "--assert-gpu-batch-path", "--json", str(path)]), 0)
         for changed, expected in (
             (qualified, "unavailable"),
             (measured.replace("tested=1 errors=0", "tested=1 errors=1"), "failed"),

@@ -149,6 +149,8 @@ class GpuAudit:
         self.oracle_errors = []
         self.cpu_loops = []
         self.pilot_costs = []
+        self.geometry = []
+        self.geometry_errors = []
         self.batch_costs = []
         self.batch_cost_errors = []
         self.batch_paths = []
@@ -212,6 +214,14 @@ class GpuAudit:
                 self.storage_errors.append("invalid or duplicate GPU_PILOT_STORAGE record")
             else:
                 self.storage.update(f)
+        elif line.startswith("GPU_BYPASS_GEOMETRY "):
+            # This producer has a fixed schema. Reject malformed, duplicate
+            # or negative fields rather than accepting a partial KV parse.
+            m = re.fullmatch(r"GPU_BYPASS_GEOMETRY frame=(\d+) box_pixels=(\d+) roi_pixels=(\d+) area_proxy=(\d+) flags=(\d+)", line)
+            if m:
+                self.geometry.append(dict(zip(("frame", "box_pixels", "roi_pixels", "area_proxy", "flags"), map(int, m.groups()))))
+            else:
+                self.geometry_errors.append("malformed GPU_BYPASS_GEOMETRY")
         elif line.startswith("GPU_BYPASS_METRICS "):
             f = fields(line)
             if any(k not in f for k in ("frame", "mode", "decoded_bytes", "upload_bytes", "qpc_hz", "dispatch_ticks", "publish_ticks")):
@@ -519,6 +529,69 @@ class GpuAudit:
                                     for mode in (0, 1, 2)},
                 "errors": errors}
 
+    def geometry_report(self):
+        """Describe measured pilot workloads, not a trained admission policy."""
+        errors = list(self.geometry_errors)
+        missing = []
+        rows = []
+        geometry = {r["frame"]: r for r in self.geometry}
+        pub = {r["frame"]: r for r in self.bypass_roi_publish}
+        metric = {r["frame"]: r for r in self.metrics}
+        oracle = {r["frame"]: r for r in self.oracle}
+        cost = {r["frame"]: r for r in self.pilot_costs}
+        if len(geometry) != len(self.geometry):
+            errors.append("duplicate geometry frames")
+        for table, records in ((pub, self.bypass_roi_publish), (metric, self.metrics),
+                               (oracle, self.oracle), (cost, self.pilot_costs)):
+            if len(table) != len(records):
+                errors.append("duplicate geometry counterpart frames")
+        phase_keys = ("capture_alloc_ticks", "snapshot_ticks", "scratch_alloc_ticks",
+                      "scratch_free_ticks", "capture_free_ticks")
+        for frame, r in sorted(geometry.items()):
+            box, roi, area, flags = (r[k] for k in ("box_pixels", "roi_pixels", "area_proxy", "flags"))
+            if not (frame > 0 and 16384 <= box <= roi <= 256000 and 0 <= area <= box
+                    and 0 <= flags <= 127 and flags & 9 == 9):
+                errors.append(f"invalid pilot geometry at {frame}")
+                continue
+            p, m, o, c = pub.get(frame), metric.get(frame), oracle.get(frame), cost.get(frame)
+            if p is None or m is None or o is None or c is None:
+                errors.append(f"unmatched geometry at {frame}")
+                continue
+            if p["bytes"] != roi * 4 or p["written"] > box or o["cpu_written"] > box or o["gpu_written"] > box:
+                errors.append(f"geometry/publication mismatch at {frame}")
+                continue
+            hz = c["qpc_hz"]
+            if not hz or not m["qpc_hz"] or not o["qpc_hz"]:
+                missing.append(f"untimed geometry at {frame}")
+                continue
+            if hz != m["qpc_hz"] or hz != o["qpc_hz"]:
+                errors.append(f"geometry timing frequency mismatch at {frame}")
+                continue
+            gpu = sum(c[k] for k in phase_keys) + m["dispatch_ticks"] + m["publish_ticks"]
+            cpu = o["cpu_ticks"]
+            rows.append({**r, "texture_mode": m["mode"], "decoded_bytes": m["decoded_bytes"],
+                         "gpu_written": p["written"], "cpu_replay_ms": round(cpu * 1000 / hz, 6),
+                         "measured_gpu_path_ms": round(gpu * 1000 / hz, 6),
+                         "faster_than_replay": gpu < cpu,
+                         "at_least_5pct_less_time": gpu * 100 <= cpu * 95 and cpu > 0})
+        if geometry.keys() != pub.keys():
+            missing.append("incomplete geometry/publication coverage")
+        if self.geometry and self.pilot_cost_report()["status"] != "validated":
+            missing.append("pilot cost gate not validated")
+        status = ("failed" if errors else "unavailable" if not self.geometry else
+                  "incomplete" if missing or len(rows) != len(pub) else "validated")
+        def aggregate(samples):
+            return {"samples": len(samples),
+                    "faster_than_replay": sum(r["faster_than_replay"] for r in samples),
+                    "at_least_5pct_less_time": sum(r["at_least_5pct_less_time"] for r in samples)}
+        return {"status": status, **aggregate(rows), "rows": rows,
+                "by_box_pixels": {name: aggregate([r for r in rows if lo <= r["box_pixels"] < hi])
+                                  for name, lo, hi in (("16384-32767", 16384, 32768),
+                                      ("32768-65535", 32768, 65536), ("65536+", 65536, 256001))},
+                "by_texture_mode": {str(mode): aggregate([r for r in rows if r["texture_mode"] == mode])
+                                    for mode in (0, 1, 2)},
+                "errors": errors, "missing": missing}
+
     def batch_cost_report(self):
         errors = list(self.batch_cost_errors)
         timed = []
@@ -660,7 +733,7 @@ class GpuAudit:
                   "errors": errors, "missing": missing, "roi": self.roi_report(), "metrics": self.metrics_report(), "oracle": self.oracle_report(), "paired_timing": self.paired_timing_report(),
                   "cpu_loop_timing": self.loop_timing_report(), "pilot_cost": self.pilot_cost_report(),
                   "pilot_storage": self.storage_report(), "batch_cost": self.batch_cost_report(),
-                  "batch_path": self.batch_path_report()}
+                  "batch_path": self.batch_path_report(), "pilot_geometry": self.geometry_report()}
         if self.requested != "vulkan" and not self.limits and not any(self.records.values()):
             return result
         if self.init_count != 1:
@@ -900,9 +973,13 @@ def main(argv=None) -> int:
                         help="Require all storage gates and complete matched packed-batch timings")
     parser.add_argument("--assert-gpu-batch-path", action="store_true",
                         help="Require all batch gates and matched private publication/preparation timings")
+    parser.add_argument("--assert-gpu-geometry", action="store_true",
+                        help="Require all batch path gates and matched pilot geometry/cost evidence")
     parser.add_argument("--assert-gpu-diagnostics", action="store_true",
                         help="Require complete current GPU diagnostic evidence (not ownership proof)")
     args = parser.parse_args(argv)
+    if args.assert_gpu_geometry:
+        args.assert_gpu_batch_path = True
     if args.assert_gpu_batch_path:
         args.assert_gpu_batch = True
     reports = [parse_log(p) for p in args.logs]
@@ -950,6 +1027,8 @@ def main(argv=None) -> int:
     if args.assert_gpu_batch and any(r["gpu_diagnostics"]["batch_cost"]["status"] != "validated" for r in reports):
         return 1
     if args.assert_gpu_batch_path and any(r["gpu_diagnostics"]["batch_path"]["status"] != "validated" for r in reports):
+        return 1
+    if args.assert_gpu_geometry and any(r["gpu_diagnostics"]["pilot_geometry"]["status"] != "validated" for r in reports):
         return 1
     if args.assert_gpu_diagnostics and any(r["gpu_diagnostics"]["status"] != "validated" for r in reports):
         return 1
