@@ -166,10 +166,28 @@ static inline int msi_gpu_pilot_oracle(MsiGpuPilotOracle *r,const MsiGpuDrawBatc
     const unsigned category=(d->flags&64u)?2u:1u;
     unsigned rw=roi.x1-roi.x0,rh=roi.y1-roi.y0;
     if((d->flags&9u)!=9u||(d->flags&~127u)||count!=(size_t)rw*rh)return 0;
-    for(unsigned y=0;y<400u;y++)for(unsigned x=0;x<640u;x++){
+    /* Outside the packed ROI the implicit GPU tag is always no-write.
+     * Still inspect every CPU mask byte, including the guard-exterior:
+     * preserve invalid/outside/count semantics without the per-pixel
+     * ROI membership branch. */
+    for(unsigned y=0;y<400u;y++){
+        const uint8_t *row=mask+(size_t)y*640u;
+        unsigned lo=(y>=roi.y0&&y<roi.y1)?roi.x0:640u;
+        unsigned hi=(y>=roi.y0&&y<roi.y1)?roi.x1:640u;
+        for(unsigned x=0;x<lo;x++){
+            unsigned m=row[x];if(!m)continue;
+            if(m!=category){r->invalid++;continue;}
+            r->cpu_written++;r->cpu_only++;r->outside++;
+        }
+        for(unsigned x=hi;x<640u;x++){
+            unsigned m=row[x];if(!m)continue;
+            if(m!=category){r->invalid++;continue;}
+            r->cpu_written++;r->cpu_only++;r->outside++;
+        }
+    }
+    for(unsigned y=roi.y0;y<roi.y1;y++)for(unsigned x=roi.x0;x<roi.x1;x++){
         size_t j=(size_t)y*640u+x;
-        uint32_t tag=x>=roi.x0&&x<roi.x1&&y>=roi.y0&&y<roi.y1?
-            gpu[(size_t)(y-roi.y0)*rw+x-roi.x0]:65536u;
+        uint32_t tag=gpu[(size_t)(y-roi.y0)*rw+x-roi.x0];
         if(tag>65536u||(mask[j]&&mask[j]!=category)){r->invalid++;continue;}
         unsigned cw=mask[j]!=0,gw=tag!=65536u;
         if(!cw&&!gw)continue;

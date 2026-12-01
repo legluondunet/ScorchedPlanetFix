@@ -29,6 +29,35 @@ static void test_pilot_oracle(void){
     tags[0]=65536u;mask[a]=1;
     assert(!msi_gpu_pilot_oracle(&r,&b,cpu,mask,tags,144,roi)&&r.invalid==1);
     mask[a]=2;assert(!msi_gpu_pilot_oracle(&r,&b,cpu,mask,tags,143,roi));
+    /* Guard-exterior CPU mask must still be inspected, with exactly
+     * the original invalid/category/coverage accounting. */
+    const unsigned exterior[]={0u,639u,10u*640u+8u,10u*640u+21u,399u*640u+639u};
+    for(unsigned k=0;k<sizeof(exterior)/sizeof(exterior[0]);k++){
+        unsigned j=exterior[k];mask[j]=2;
+        assert(!msi_gpu_pilot_oracle(&r,&b,cpu,mask,tags,144,roi));
+        assert(r.outside==1&&r.invalid==0&&r.cpu_written==4&&r.cpu_only==2&&r.gpu_written==2);
+        mask[j]=1;
+        assert(!msi_gpu_pilot_oracle(&r,&b,cpu,mask,tags,144,roi));
+        assert(r.invalid==1&&r.outside==0&&r.cpu_written==3&&r.cpu_only==1&&r.gpu_written==2);
+        mask[j]=0;
+    }
+    /* Full-width ROI and both native boundaries. */
+    b.draws[0].bounds=(MsiGpuRect){0,0,640,400};
+    static uint32_t full[640u*400u];
+    for(unsigned j=0;j<640u*400u;j++)full[j]=65536u;
+    assert(msi_gpu_native_tagged_region(&b,&roi));
+    assert(roi.x0==0&&roi.y0==0&&roi.x1==640&&roi.y1==400);
+    mask[a]=mask[z]=mask[edge]=0;
+    mask[0]=mask[640u*400u-1u]=2;
+    cpu[0]=0;cpu[640u*400u-1u]=65535u;
+    full[0]=0;full[640u*400u-1u]=65535u;
+    assert(msi_gpu_pilot_oracle(&r,&b,cpu,mask,full,640u*400u,roi));
+    assert(r.exact==2&&r.cpu_written==2&&r.gpu_written==2);
+    mask[0]=mask[640u*400u-1u]=0;
+    mask[a]=mask[z]=mask[edge]=2;
+    b.draws[0].bounds=(MsiGpuRect){10,10,20,20};
+    assert(msi_gpu_native_tagged_region(&b,&roi));
+    puts("MSI_GPU_PILOT_ORACLE_EXTERIOR_PASS");
     tags[2u*12u+2u]=65536u;
     assert(!msi_gpu_pilot_oracle(&r,&b,cpu,mask,tags,144,roi)&&r.bad==1);
     puts("MSI_GPU_PILOT_ORACLE_PASS color=1 edge=1 outside=1 invalid=1");
