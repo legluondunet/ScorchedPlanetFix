@@ -584,7 +584,19 @@ class GpuAudit:
             return {"samples": len(samples),
                     "faster_than_replay": sum(r["faster_than_replay"] for r in samples),
                     "at_least_5pct_less_time": sum(r["at_least_5pct_less_time"] for r in samples)}
+        # Fixed descriptive bins; never derive a production cutoff from a
+        # single session. Timing compares replay, not the original CPU loop,
+        # and excludes the still mandatory oracle.
+        area_bins = (("0-4095", 0, 4096), ("4096-16383", 4096, 16384),
+                     ("16384+", 16384, 256001))
         return {"status": status, **aggregate(rows), "rows": rows,
+                "by_area_proxy": {name: aggregate([r for r in rows if lo <= r["area_proxy"] < hi])
+                                  for name, lo, hi in area_bins},
+                "by_area_proxy_and_texture_mode": {
+                    name: {str(mode): aggregate([r for r in rows if lo <= r["area_proxy"] < hi
+                                                 and r["texture_mode"] == mode])
+                           for mode in (0, 1, 2)}
+                    for name, lo, hi in area_bins},
                 "by_box_pixels": {name: aggregate([r for r in rows if lo <= r["box_pixels"] < hi])
                                   for name, lo, hi in (("16384-32767", 16384, 32768),
                                       ("32768-65535", 32768, 65536), ("65536+", 65536, 256001))},

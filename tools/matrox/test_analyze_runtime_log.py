@@ -293,6 +293,18 @@ SHUTDOWN_COMPLETE elapsed_ms= 2
         self.assertEqual((g["samples"], g["faster_than_replay"], g["at_least_5pct_less_time"]), (1, 1, 1))
         self.assertEqual(g["rows"][0]["measured_gpu_path_ms"], 3.6)
         self.assertEqual(g["by_box_pixels"]["16384-32767"]["samples"], 1)
+        self.assertEqual(g["by_area_proxy"]["4096-16383"], {"samples": 1, "faster_than_replay": 1, "at_least_5pct_less_time": 1})
+        self.assertEqual(g["by_area_proxy_and_texture_mode"]["4096-16383"]["1"]["samples"], 1)
+        self.assertEqual(g["by_area_proxy_and_texture_mode"]["4096-16383"]["2"]["samples"], 0)
+        for area, group in ((0, "0-4095"), (4095, "0-4095"), (4096, "4096-16383"),
+                            (16383, "4096-16383"), (16384, "16384+")):
+            with self.subTest(area=area):
+                report = self.parse(geometry_session.replace("area_proxy=8000", f"area_proxy={area}"))["gpu_diagnostics"]["pilot_geometry"]
+                self.assertEqual(report["status"], "validated")
+                self.assertEqual(report["by_area_proxy"][group]["samples"], 1)
+                self.assertEqual(sum(r["samples"] for r in report["by_area_proxy"].values()), 1)
+        slower = geometry_session.replace("cpu_ticks=45000", "cpu_ticks=35000")
+        self.assertEqual(self.parse(slower)["gpu_diagnostics"]["pilot_geometry"]["by_area_proxy"]["4096-16383"]["faster_than_replay"], 0)
         for log, expected in (
             (geometry_session, "validated"),
             (measured, "unavailable"),
