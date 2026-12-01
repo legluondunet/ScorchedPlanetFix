@@ -8,6 +8,33 @@
 #define MSI_GPU_BYPASS_H
 #include "msi_gpu_compare.h"
 typedef struct {unsigned written,changed;} MsiGpuBypass;
+/* Prospective, per-session evidence only. A recommendation is made from
+ * previous samples in the same fixed area class, not current timings.
+ * Unknown/slow/untimed data default to CPU. Do not use this to authorize
+ * guest writes or omit the independent CPU oracle. The measured CPU
+ * reference is immutable replay, not the original live pixel loop. */
+typedef struct {unsigned streak[3];} MsiGpuPilotCalibration;
+static inline unsigned msi_gpu_pilot_area_bin(unsigned area){
+    return area<4096u?0u:area<16384u?1u:2u;
+}
+static inline unsigned msi_gpu_pilot_recommend(const MsiGpuPilotCalibration *s,unsigned area){
+    return area<=256000u&&s->streak[msi_gpu_pilot_area_bin(area)]>=3u;
+}
+static inline void msi_gpu_pilot_observe(MsiGpuPilotCalibration *s,unsigned area,
+    unsigned valid,uint32_t cpu,uint32_t gpu){
+    if(area>256000u)return;
+    unsigned *n=&s->streak[msi_gpu_pilot_area_bin(area)];
+    /* A margin of 20%, three consecutive wins, bounded state. */
+    if(!valid||!cpu||!gpu||cpu==UINT32_MAX||gpu==UINT32_MAX||
+       (uint64_t)gpu*5u>(uint64_t)cpu*4u){*n=0;return;}
+    if(*n<3u)++*n;
+}
+static inline unsigned msi_gpu_pilot_area(const MsiGpuVertex *v,unsigned box){
+    float area=0.5f*((v[1].xy[0]-v[0].xy[0])*(v[2].xy[1]-v[0].xy[1])-
+                     (v[1].xy[1]-v[0].xy[1])*(v[2].xy[0]-v[0].xy[0]));
+    if(area<0.f)area=-area;
+    return area>=0.f?(area>=(float)box?box:(unsigned)area):0u;
+}
 static inline int msi_gpu_bypass_commit(MsiGpuBypass *r,unsigned w,unsigned h,
     const MsiGpuDrawBatch *b,uint16_t *live,uint8_t *underlay,
     const uint16_t *before,const uint16_t *gpu,const uint16_t *alt){

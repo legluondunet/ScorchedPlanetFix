@@ -106,7 +106,37 @@ static void test_single_roi_exact_baseline(void){
     assert(r.written==2&&r.changed==1&&under[11u*640u+11u]==2&&under[12u*640u+12u]==2);
     puts("MSI_GPU_SINGLE_ROI_BASELINE_PASS stale=5");
 }
+static void test_pilot_calibration(void){
+    MsiGpuPilotCalibration s={0};
+    assert(msi_gpu_pilot_area_bin(4095)==0&&msi_gpu_pilot_area_bin(4096)==1);
+    assert(msi_gpu_pilot_area_bin(16383)==1&&msi_gpu_pilot_area_bin(16384)==2);
+    assert(!msi_gpu_pilot_recommend(&s,8000));
+    for(unsigned i=0;i<3;i++){
+        assert(!msi_gpu_pilot_recommend(&s,8000));
+        msi_gpu_pilot_observe(&s,8000,1,100,80);
+    }
+    assert(msi_gpu_pilot_recommend(&s,8000)&&!msi_gpu_pilot_recommend(&s,3000));
+    assert(!msi_gpu_pilot_recommend(&s,20000)&&!msi_gpu_pilot_recommend(&s,256001));
+    msi_gpu_pilot_observe(&s,8000,1,100,80);
+    assert(s.streak[1]==3);
+    msi_gpu_pilot_observe(&s,8000,1,100,81);
+    assert(!msi_gpu_pilot_recommend(&s,8000)&&s.streak[1]==0);
+    for(unsigned i=0;i<3;i++)msi_gpu_pilot_observe(&s,20000,1,UINT32_MAX-1u,UINT32_MAX/2u);
+    assert(msi_gpu_pilot_recommend(&s,20000));
+    msi_gpu_pilot_observe(&s,20000,0,100,1);
+    assert(!msi_gpu_pilot_recommend(&s,20000));
+    msi_gpu_pilot_observe(&s,20000,1,UINT32_MAX,1);
+    msi_gpu_pilot_observe(&s,20000,1,100,0);
+    assert(!s.streak[2]);
+    MsiGpuVertex v[3]={0};
+    v[1].xy[0]=100.f;v[2].xy[1]=100.f;
+    assert(msi_gpu_pilot_area(v,10000)==5000);
+    assert(msi_gpu_pilot_area(v,2000)==2000);
+    v[2].xy[1]=-100.f;assert(msi_gpu_pilot_area(v,10000)==5000);
+    puts("MSI_GPU_PILOT_CALIBRATION_PASS");
+}
 int main(void){
+    test_pilot_calibration();
     test_single_roi_exact_baseline();
     test_packed_union();
     test_pilot_oracle();

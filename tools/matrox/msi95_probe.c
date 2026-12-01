@@ -501,6 +501,7 @@ static unsigned g_gpu_capture_sample;
 static MsiGpuShadowSampler g_gpu_shadow_auto;
 static struct {unsigned waves,copied,changed,preserved,rejected;} g_gpu_publish;
 static unsigned g_gpu_capture_bypass;
+static MsiGpuPilotCalibration g_gpu_pilot_calibration;
 static DWORD g_gpu_pilot_alloc_ticks,g_gpu_pilot_snapshot_ticks,g_gpu_pilot_prepare_ticks,g_gpu_pilot_copy_ticks;
 static struct {unsigned frames,last_frame,attempted,passed,failed,empty,written,changed,disabled;} g_gpu_bypass;
 _Static_assert(sizeof(MsiGpuVertex)==32,"capture vertex ABI");
@@ -2119,7 +2120,8 @@ static int gpu_capture_publish_wave(void){
  * Timing excludes scratch allocation and comparison. Not an original
  * rasterizer benchmark: replay deliberately preserves scanline arithmetic. */
 static int gpu_bypass_oracle(const MsiGpuDrawBatch *batch,const WORD *before,
-    const uint32_t *gpu,unsigned count,MsiGpuRect roi){
+    const uint32_t *gpu,unsigned count,MsiGpuRect roi,DWORD *replay_ticks){
+    *replay_ticks=UINT32_MAX;
     WORD *cpu=(WORD*)alloc(GPU_CAPTURE_NATIVE_BYTES);
     BYTE *mask=(BYTE*)alloc(GPU_CAPTURE_NATIVE_BYTES/2u);
     MSI_LARGE_INTEGER a,b;
@@ -2150,6 +2152,7 @@ static int gpu_bypass_oracle(const MsiGpuDrawBatch *batch,const WORD *before,
     putstr(msg,&n," qpc_hz=");putunsigned(msg,&n,hz);
     putstr(msg,&n," cpu_ticks=");putunsigned(msg,&n,ticks);
     msg[n]=0;logtext(msg);
+    if(hz&&ticks<UINT32_MAX)*replay_ticks=ticks;
     if(cpu)VirtualFree(cpu,0,MEM_RELEASE);
     if(mask)VirtualFree(mask,0,MEM_RELEASE);
     return pass;
@@ -2178,13 +2181,20 @@ static int gpu_bypass_try(void){
      * and guard-ring tags before touching any live pixels. */
     MSI_LARGE_INTEGER q0,q1,q2,q3;
     int timed=g_cap_frequency&&QueryPerformanceCounter(&q0);
+    MsiGpuRect q=g_gpu_capture_batch.draws[0].bounds;
+    unsigned box_pixels=(q.x1-q.x0)*(q.y1-q.y0);
+    unsigned area_proxy=msi_gpu_pilot_area(g_gpu_capture_batch.vertices,box_pixels);
+    unsigned area_bin=msi_gpu_pilot_area_bin(area_proxy);
+    unsigned streak_before=g_gpu_pilot_calibration.streak[area_bin];
+    unsigned recommend=msi_gpu_pilot_recommend(&g_gpu_pilot_calibration,area_proxy);
+    DWORD replay_ticks=UINT32_MAX,dispatch_cost=UINT32_MAX,publish_cost=UINT32_MAX,oracle_cost=UINT32_MAX;
     uint32_t wait_ticks=UINT32_MAX;
     int rc=gpu?matrox_vk_shadow_tagged_packed(&g_gpu_capture_batch,gpu,region_pixels,&region,&wait_ticks):-1;
     timed=timed&&QueryPerformanceCounter(&q1);
     unsigned texture_mode=rc?3u:matrox_vk_shadow_roi_texture_mode();
     unsigned decoded_bytes=(unsigned)g_gpu_capture_batch.snapshots.decoded_used*4u;
     if(!rc&&(!region_pixels||region_pixels>GPU_CAPTURE_NATIVE_BYTES/2u))rc=-2;
-    if(!rc&&!gpu_bypass_oracle(&g_gpu_capture_batch,before,gpu,region_pixels,region))rc=-4;
+    if(!rc&&!gpu_bypass_oracle(&g_gpu_capture_batch,before,gpu,region_pixels,region,&replay_ticks))rc=-4;
     timed=timed&&QueryPerformanceCounter(&q2);
     int ok=!rc&&msi_gpu_bypass_tagged_roi_commit(&result,&g_gpu_capture_batch,
         (WORD*)g_color,g_shadow_underlay,before,gpu,region_pixels,region);
@@ -2207,16 +2217,12 @@ static int gpu_bypass_try(void){
             hz=g_cap_frequency;dispatch_ticks=(DWORD)(q1.QuadPart-q0.QuadPart);
             publish_ticks=(DWORD)(q3.QuadPart-q2.QuadPart);
         }
-        /* Observational geometry features for offline CPU/GPU selection.
-         * The unclipped determinant is only an area proxy: cap it to the
-         * native bounding rectangle. Never use it to change admission yet. */
-        const MsiGpuVertex *v=g_gpu_capture_batch.vertices;
-        MsiGpuRect q=g_gpu_capture_batch.draws[0].bounds;
-        unsigned box_pixels=(q.x1-q.x0)*(q.y1-q.y0);
-        float area=0.5f*((v[1].xy[0]-v[0].xy[0])*(v[2].xy[1]-v[0].xy[1])-
-                         (v[1].xy[1]-v[0].xy[1])*(v[2].xy[0]-v[0].xy[0]));
-        if(area<0.f)area=-area;
-        unsigned area_proxy=area>=0.f?(area>=(float)box_pixels?box_pixels:(unsigned)area):0u;
+        /* The decision was captured before dispatch. Include the entire
+         * oracle interval separately, even though it remains mandatory. */
+        if(hz){
+            dispatch_cost=dispatch_ticks;publish_cost=publish_ticks;
+            oracle_cost=gpu_cost_interval(q1.QuadPart,q2.QuadPart);
+        }
         n=0;putstr(msg,&n,"GPU_BYPASS_GEOMETRY frame=");putunsigned(msg,&n,g_frames);
         putstr(msg,&n," box_pixels=");putunsigned(msg,&n,box_pixels);
         putstr(msg,&n," roi_pixels=");putunsigned(msg,&n,region_pixels);
@@ -2266,6 +2272,27 @@ static int gpu_bypass_try(void){
         putstr(msg,&n," capture_free_ticks=");putunsigned(msg,&n,valid?release_ticks:0);
         putstr(msg,&n," prepare_ticks=");putunsigned(msg,&n,valid?prepare_ticks:0);
         putstr(msg,&n," baseline_copy_ticks=");putunsigned(msg,&n,valid?copy_ticks:0);
+        msg[n]=0;logtext(msg);
+        /* Prospective calibration only: no admission changes. Invalid
+         * or saturated timing resets evidence rather than becoming a win.
+         * The oracle interval is logged separately from measured host path. */
+        uint64_t path_ticks=(uint64_t)capture_alloc_ticks+snapshot_ticks+scratch_ticks+
+                            scratch_free_ticks+release_ticks+dispatch_cost+publish_cost;
+        unsigned calibrated=valid&&replay_ticks!=UINT32_MAX&&replay_ticks!=0&&
+            dispatch_cost!=UINT32_MAX&&publish_cost!=UINT32_MAX&&oracle_cost!=UINT32_MAX&&
+            path_ticks>0&&path_ticks<UINT32_MAX;
+        msi_gpu_pilot_observe(&g_gpu_pilot_calibration,area_proxy,calibrated,
+                              replay_ticks,calibrated?(DWORD)path_ticks:0);
+        n=0;putstr(msg,&n,"GPU_PILOT_CALIBRATION frame=");putunsigned(msg,&n,g_frames);
+        putstr(msg,&n," bin=");putunsigned(msg,&n,area_bin);
+        putstr(msg,&n," prior=");putunsigned(msg,&n,streak_before);
+        putstr(msg,&n," recommend_gpu=");putunsigned(msg,&n,recommend);
+        putstr(msg,&n," valid=");putunsigned(msg,&n,calibrated);
+        putstr(msg,&n," qpc_hz=");putunsigned(msg,&n,calibrated?g_cap_frequency:0);
+        putstr(msg,&n," replay_ticks=");putunsigned(msg,&n,calibrated?replay_ticks:0);
+        putstr(msg,&n," path_ticks=");putunsigned(msg,&n,calibrated?(DWORD)path_ticks:0);
+        putstr(msg,&n," oracle_ticks=");putunsigned(msg,&n,calibrated?oracle_cost:0);
+        putstr(msg,&n," next=");putunsigned(msg,&n,g_gpu_pilot_calibration.streak[area_bin]);
         msg[n]=0;logtext(msg);
     }
     return ok;
@@ -3118,6 +3145,7 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     g_gpu_profile_active=0;g_gpu_profile_enabled=g_vk_requested&&g_log!=NULL;
     zero(&g_gpu_shadow_auto,sizeof(g_gpu_shadow_auto));
     zero(&g_gpu_publish,sizeof(g_gpu_publish));zero(&g_gpu_bypass,sizeof(g_gpu_bypass));
+    zero(&g_gpu_pilot_calibration,sizeof(g_gpu_pilot_calibration));
     g_gpu_pilot_allocations=g_gpu_pilot_reuses=g_gpu_pilot_releases=0;
     if(g_gpu_profile_enabled){
         logtext("GPU_SHADOW_AUTO enabled sample=1/120 max_passes=24 file_output=0 CPU_reference=1 guarded_publish=1");
