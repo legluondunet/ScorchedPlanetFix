@@ -80,33 +80,44 @@ static inline int msi_gpu_cpu_replay(const MsiGpuDrawBatch *b,unsigned w,unsigne
                 float q1=w1,q2=w2,q0=mcr_f(mcr_f(1.f-q1)-q2);
                 w1=mcr_f(w1+step1);w2=mcr_f(w2+step2);
                 if(q0<-.00001f||q1<-.00001f||q2<-.00001f)continue;
-                float u=mcr_interp(q0,q1,q2,a->uv[0],v->uv[0],c->uv[0]);
-                float tv=mcr_interp(q0,q1,q2,a->uv[1],v->uv[1],c->uv[1]);
-                if(f&1u){
-                    float iw=mcr_interp(q0,q1,q2,a->iw,v->iw,c->iw);
-                    if(iw>1e-8f&&iw<1e8f){
-                        u=mcr_f(mcr_interp(q0,q1,q2,au,bu,cu_w)/iw);
-                        tv=mcr_f(mcr_interp(q0,q1,q2,av,bv,cv_w)/iw);
-                    }
+                /* Preserve the original fallback and all float32
+                 * rounding, but do not evaluate affine coordinates that
+                 * the valid perspective branch would overwrite. */
+                float u,tv;
+                float iw=(f&1u)?mcr_interp(q0,q1,q2,a->iw,v->iw,c->iw):0.f;
+                if(iw>1e-8f&&iw<1e8f){
+                    u=mcr_f(mcr_interp(q0,q1,q2,au,bu,cu_w)/iw);
+                    tv=mcr_f(mcr_interp(q0,q1,q2,av,bv,cv_w)/iw);
+                }else{
+                    u=mcr_interp(q0,q1,q2,a->uv[0],v->uv[0],c->uv[0]);
+                    tv=mcr_interp(q0,q1,q2,a->uv[1],v->uv[1],c->uv[1]);
                 }
                 /* Reject unbounded/NaN coordinates before any integer cast. */
                 if(!(u>=-1000000.f&&u<=1000000.f&&tv>=-1000000.f&&tv<=1000000.f))return 0;
                 if(cu)u=u<0.f?0.f:u>1.f?1.f:u;else u=mcr_f(u-(float)mcr_floor(u));
                 if(cv)tv=tv<0.f?0.f:tv>1.f?1.f:tv;else tv=mcr_f(tv-(float)mcr_floor(tv));
-                unsigned tx=(unsigned)mcr_f(u*tw),ty=(unsigned)mcr_f(tv*th);
+                const float scaled_u=mcr_f(u*tw),scaled_v=mcr_f(tv*th);
+                unsigned tx=(unsigned)scaled_u,ty=(unsigned)scaled_v;
                 if(tx>=tw)tx=tw-1u;if(ty>=th)ty=th-1u;
                 unsigned center=tex[ty*tw+tx],color=center&65535u;
                 if(key&&(center&65536u))continue;
                 if(f&8u){
-                    float sx=mcr_f(mcr_f(u*tw)-.5f),sy=mcr_f(mcr_f(tv*th)-.5f);
+                    float sx=mcr_f(scaled_u-.5f),sy=mcr_f(scaled_v-.5f);
                     int ix=mcr_floor(sx),iy=mcr_floor(sy);
-                    unsigned wx=(unsigned)mcr_f(mcr_f(mcr_f(sx-ix)*256.f)+.5f);
-                    unsigned wy=(unsigned)mcr_f(mcr_f(mcr_f(sy-iy)*256.f)+.5f);
                     unsigned x0=mcr_address(ix,tw,cu),x1=mcr_address(ix+1,tw,cu);
                     unsigned y0=mcr_address(iy,th,cv),y1=mcr_address(iy+1,th,cv);
                     unsigned t0=tex[y0*tw+x0],t1=tex[y0*tw+x1],t2=tex[y1*tw+x0],t3=tex[y1*tw+x1];
-                    if(!key||!((t0|t1|t2|t3)&0x30000u))
-                        color=msi_bilinear_mix_rgb565(t0&65535u,t1&65535u,t2&65535u,t3&65535u,wx,wy);
+                    if(!key||!((t0|t1|t2|t3)&0x30000u)){
+                        /* Equal RGB565 taps have exactly the same weighted
+                         * sum for all weights (total 65536). Key/neighbor
+                         * rejection above is unchanged. */
+                        if(!(((t0^t1)|(t0^t2)|(t0^t3))&65535u))color=t0&65535u;
+                        else{
+                            unsigned wx=(unsigned)mcr_f(mcr_f(mcr_f(sx-ix)*256.f)+.5f);
+                            unsigned wy=(unsigned)mcr_f(mcr_f(mcr_f(sy-iy)*256.f)+.5f);
+                            color=msi_bilinear_mix_rgb565(t0&65535u,t1&65535u,t2&65535u,t3&65535u,wx,wy);
+                        }
+                    }
                 }
                 if(f&16u){
                     unsigned m[3];
