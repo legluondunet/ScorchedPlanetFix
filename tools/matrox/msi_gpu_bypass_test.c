@@ -2,6 +2,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include "msi_gpu_bypass.h"
+#include "msi_gpu_cpu_replay.h"
+#include <limits.h>
 static void test_pilot_oracle(void){
     static uint16_t cpu[640u*400u];
     static uint8_t mask[640u*400u];
@@ -164,7 +166,26 @@ static void test_pilot_calibration(void){
     v[2].xy[1]=-100.f;assert(msi_gpu_pilot_area(v,10000)==5000);
     puts("MSI_GPU_PILOT_CALIBRATION_PASS");
 }
+static unsigned old_replay_address(int i,unsigned n,unsigned clamp){
+    if(clamp)return i<0?0u:(unsigned)i>=n?n-1u:(unsigned)i;
+    int r=i%(int)n;return (unsigned)(r<0?r+(int)n:r);
+}
+static void test_replay_address(void){
+    unsigned cases=0;
+    const unsigned dims[]={1,2,3,4,5,8,15,16,31,32,63,64,127,128,255,256,511,512,1023,1024,2047,2048};
+    for(unsigned k=0;k<sizeof(dims)/sizeof(dims[0]);k++){
+        for(int i=-4097;i<=4097;i++)for(unsigned clamp=0;clamp<=1;clamp++){
+            assert(mcr_address(i,dims[k],clamp)==old_replay_address(i,dims[k],clamp));cases++;
+        }
+        const int edge[]={INT_MIN,INT_MIN+1,INT_MAX-1,INT_MAX};
+        for(unsigned j=0;j<sizeof(edge)/sizeof(edge[0]);j++){
+            assert(mcr_address(edge[j],dims[k],0)==old_replay_address(edge[j],dims[k],0));cases++;
+        }
+    }
+    printf("MSI_GPU_REPLAY_ADDRESS_PASS cases=%u\n",cases);
+}
 int main(void){
+    test_replay_address();
     test_pilot_calibration();
     test_single_roi_exact_baseline();
     test_packed_union();

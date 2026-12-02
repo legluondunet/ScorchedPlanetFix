@@ -23,6 +23,10 @@ static inline unsigned mcr_mod(float x){
 static inline int mcr_floor(float x){int i=(int)x;return i-(x<(float)i);}
 static inline unsigned mcr_address(int i,unsigned n,unsigned clamp){
     if(clamp)return i<0?0u:(unsigned)i>=n?n-1u:(unsigned)i;
+    /* For power-of-two dimensions the unsigned mask is exactly the
+     * Euclidean remainder, including negative coordinates. All validated
+     * dimensions are positive. Keep the general remainder otherwise. */
+    if((n&(n-1u))==0u)return (unsigned)i&(n-1u);
     int r=i%(int)n;return (unsigned)(r<0?r+(int)n:r);
 }
 static inline unsigned mcr_light(unsigned v,unsigned m,unsigned cap,unsigned dither,unsigned threshold){
@@ -65,6 +69,10 @@ static inline int msi_gpu_cpu_replay(const MsiGpuDrawBatch *b,unsigned w,unsigne
         float au=mcr_f(a->uv[0]*a->iw),bu=mcr_f(v->uv[0]*v->iw),cu_w=mcr_f(c->uv[0]*c->iw);
         float av=mcr_f(a->uv[1]*a->iw),bv=mcr_f(v->uv[1]*v->iw),cv_w=mcr_f(c->uv[1]*c->iw);
         unsigned constant=1;for(unsigned i=0;i<3u;i++)constant&=a->m[i]==v->m[i]&&a->m[i]==c->m[i];
+        /* Constant modulation has no pixel-dependent rounding. Compute
+         * its original clamped/rounded values once for this draw. */
+        unsigned constant_m[3]={0};
+        if((f&16u)&&constant)for(unsigned i=0;i<3u;i++)constant_m[i]=mcr_mod(a->m[i]);
         for(unsigned y=r.y0;y<r.y1;y++){
             float px=mcr_f((float)r.x0+.5f-a->xy[0]),py=mcr_f((float)y+.5f-a->xy[1]);
             float w1=mcr_f(mcr_cross(px,py,cx,cy)*inv),w2=mcr_f(mcr_cross(bx,by,px,py)*inv);
@@ -101,7 +109,9 @@ static inline int msi_gpu_cpu_replay(const MsiGpuDrawBatch *b,unsigned w,unsigne
                         color=msi_bilinear_mix_rgb565(t0&65535u,t1&65535u,t2&65535u,t3&65535u,wx,wy);
                 }
                 if(f&16u){
-                    unsigned m[3];for(unsigned i=0;i<3u;i++)m[i]=mcr_mod(constant?a->m[i]:mcr_interp(q0,q1,q2,a->m[i],v->m[i],c->m[i]));
+                    unsigned m[3];
+                    if(constant){m[0]=constant_m[0];m[1]=constant_m[1];m[2]=constant_m[2];}
+                    else for(unsigned i=0;i<3u;i++)m[i]=mcr_mod(mcr_interp(q0,q1,q2,a->m[i],v->m[i],c->m[i]));
                     unsigned threshold=(2u*bayer[(y&3u)*4u+(x&3u)]+1u)*255u/32u;
                     color=(mcr_light(color>>11,m[0],31u,f&32u,threshold)<<11)|
                         (mcr_light((color>>5)&63u,m[1],63u,f&32u,threshold)<<5)|
