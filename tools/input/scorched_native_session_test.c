@@ -111,33 +111,53 @@ static void test_route(void){
 }
 
 
-/* Exercise the actual PE import binding in this x86 test executable.
- * Keep SDL absent to assert exact pass-through to the real WinMM API,
- * independent of what devices the test host exposes. */
+/* Exercise real imports through a separately compiled game-like caller.
+ * Keep SDL absent to assert exact pass-through to the real WinMM API.
+ * Report call result and observation independently for CI triage. */
+extern UINT fixture_import_count(void);
+extern MMRESULT fixture_import_caps(UINT_PTR,LPJOYCAPSA,UINT);
+extern MMRESULT fixture_import_poll(UINT,LPJOYINFOEX);
 static void test_binding(void){
     JOYCAPSA caps;
     JOYINFOEX info={0};
     info.dwSize=sizeof(info);info.dwFlags=0;
-    UINT before=joyGetNumDevs();
-    MMRESULT caps_before=joyGetDevCapsA(0,&caps,sizeof(caps));
-    MMRESULT poll_before=joyGetPosEx(0,&info);
+    UINT before=fixture_import_count();
+    MMRESULT caps_before=fixture_import_caps(0,&caps,sizeof(caps));
+    MMRESULT poll_before=fixture_import_poll(0,&info);
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",L"1"));
     sample=(ScPadSample){0};
     sc_pad_session_begin_game(fixture_window(),NULL);
     assert(binding_installed&&binding_live);
-    assert(joyGetNumDevs()==before&&binding_seen_count);
-    assert(joyGetDevCapsA(0,&caps,sizeof(caps))==caps_before&&binding_seen_caps);
-    assert(joyGetPosEx(0,&info)==poll_before&&binding_seen_poll);
+    for(unsigned n=0;n<3;n++)assert(*(volatile DWORD*)binding.slot[n]==binding.replacement[n]);
+    UINT count=fixture_import_count();
+    printf("WINMM_BINDING_COUNT before=%u after=%u seen=%u active=%u\n",
+           before,count,binding_seen_count,native_route_active);
+    fflush(stdout);
+    assert(count==before);
+    assert(binding_seen_count);
+    MMRESULT result=fixture_import_caps(0,&caps,sizeof(caps));
+    printf("WINMM_BINDING_CAPS before=%u after=%u seen=%u\n",
+           (unsigned)caps_before,(unsigned)result,binding_seen_caps);
+    fflush(stdout);
+    assert(result==caps_before);
+    assert(binding_seen_caps);
+    result=fixture_import_poll(0,&info);
+    printf("WINMM_BINDING_POLL before=%u after=%u seen=%u\n",
+           (unsigned)poll_before,(unsigned)result,binding_seen_poll);
+    fflush(stdout);
+    assert(result==poll_before);
+    assert(binding_seen_poll);
     sc_pad_session_stop(NULL);
     assert(!binding_installed&&!binding_live);
-    assert(joyGetNumDevs()==before);
-    for(unsigned i=0;i<3;i++)assert(*binding.slot[i]==binding.original[i]);
+    assert(fixture_import_count()==before);
+    for(unsigned n=0;n<3;n++)assert(*(volatile DWORD*)binding.slot[n]==binding.original[n]);
 
     sc_pad_session_begin_game(fixture_window(),NULL);
     assert(binding_installed);
-    (void)joyGetDevCapsA(0,&caps,sizeof(caps));
+    (void)fixture_import_caps(0,&caps,sizeof(caps));
     assert(binding_late&&!binding_seen_count);
-    assert(joyGetNumDevs()==before&&!native_route_active);
+    assert(fixture_import_count()==before);
+    assert(!native_route_active);
     sc_pad_session_stop(NULL);
     assert(!binding_installed);
 }
