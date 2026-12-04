@@ -5,6 +5,12 @@
 #ifndef SCORCHED_PAD_SESSION_H
 #define SCORCHED_PAD_SESSION_H
 typedef void (*ScPadReport)(const char*,unsigned,unsigned,unsigned,unsigned);
+void sc_pad_session_begin(ScPadReport report);
+void sc_pad_session_begin_early(ScPadReport report);
 void sc_pad_session_tick(void *window,ScPadReport report);
+/* Native bridge API: same-thread only. Explicit selection before the game's
+ * capability cache is created; no global or OS joystick registration. */
+int sc_pad_session_select_native(unsigned slot,ScPadReport report);
+int sc_pad_session_native_snapshot(void *window,unsigned *x,unsigned *y,unsigned *buttons,ScPadReport report);
 void sc_pad_session_stop(ScPadReport report);
 #endif

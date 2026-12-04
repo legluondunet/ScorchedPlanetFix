@@ -622,6 +622,8 @@ pub fn scorched_pad_window() -> HWND {
     replace("api/sst.rs",
             "    push(Cmd::Swap);\n    flush();\n    limit_scorched_fps();",
             "    crate::scorched_pad::tick(crate::window::scorched_pad_window());\n    push(Cmd::Swap);\n    flush();\n    limit_scorched_fps();")
+    replace("api/sst.rs", '    shim::call!("grGlideInit");',
+            '    shim::call!("grGlideInit");\n    crate::scorched_pad::begin_early();')
     replace("api/sst.rs", '    shim::call!("grGlideShutdown");\n    flush();',
             '    shim::call!("grGlideShutdown");\n    crate::scorched_pad::stop();\n    flush();')
     # Explicit native library search via a build script in this ephemeral

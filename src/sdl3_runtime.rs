@@ -86,10 +86,20 @@ pub fn prepare_optional(root:&Path,mut log:impl FnMut(&str))->Option<PathBuf>{
 // Never inherit an arbitrary SDL3 path from the invoking environment.
 // Only the verified normal-launch path grants permission to the renderer.
 pub fn configure_process(command:&mut std::process::Command,path:Option<&Path>){
+    command.env_remove("SCORCHED_SDL3_NATIVE");
     command.env_remove("SCORCHED_SDL3_RUNTIME");
     if let Some(path)=path{command.env("SCORCHED_SDL3_RUNTIME",path);}
 }
 
+/// An experimental early initialization request, not a game control remap.
+pub fn configure_early_probe(command:&mut std::process::Command,root:&Path,path:Option<&Path>,supported:bool){
+    if path.is_none()||!supported{return;}
+    // Reuse the bounded launcher INI parser, including duplicate/invalid checks.
+    if crate::settings::read_settings(&root.join(crate::layout::CONFIG))
+        .is_ok_and(|settings|settings.native_gamepad_probe){
+        command.env("SCORCHED_SDL3_NATIVE","1");
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;

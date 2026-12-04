@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 # Use the directly reviewable, hash-locked C source committed to the repo.
 $source = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.c")).Path
-$expectedSourceHash = "4441b817754abf24b88f7e70c7399b0f8b178952be1e6a0aa01db0c2051a3d1c"
+$expectedSourceHash = "fd9cfe1ebbd22b973d5000d5ed727c7118838fb8234725ac194a2fc2ebaf507d"
 $sourceHash = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($sourceHash -cne $expectedSourceHash) { throw "MSI95 source checksum mismatch: $sourceHash" }
 $waveHeaderHash = (Get-FileHash (Join-Path $sourceRoot "msi_gpu_batch.h") -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -67,8 +67,10 @@ $inputRoot = Join-Path $projectRoot "tools/input"
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "7f141b7d7c590a700cbc9bb13d007255abd8a3a87cec2c18dbeec22390bb1004") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c38e77c8e1e7d4bf300a41a63ac9c8011ed8321a175ae4ed55f7d35175e3447e") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9503dbb7f4b0b76773bf0959e6187f7ccbb0d21bc73b15a3f0588b6868093e9c") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d8e70c4b8356775faf662b6f354593936afaa5df27f340eaf4374bcd5abf958c") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5015d5345e0f0a3fa779cdf6688fcc597e811f4ce7d343c185448b04c817d6b1") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "b55d4a8d2c5234b092425d2e7c4a8049ca4649a307ae5b69c5c8e6f9ceaeb323") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "a97cfd7b6b34b4e55a6aeab3c19d30baca3a5526b38207bc9f0f3de780768e8a") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1fd851cca8236a794eb6acbe634cb6cf2219e3b6a4d34e8cb5fd8330165b9397") { throw "SDL3 WinMM source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_legacy_joy.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9f7433ae567c6649804024444983ca1b16978bfef3c486d5e72c6793f96a0413") { throw "SDL3 legacy joystick source checksum mismatch" }
 $padObj = Join-Path $build "scorched_sdl3.obj"
 $padSessionObj = Join-Path $build "scorched_pad_session.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj

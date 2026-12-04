@@ -400,6 +400,7 @@ fn spawn_impl(root: &Path,force_first_log:bool,sdl3:Option<&Path>)->Result<Child
     command.current_dir(&game);
     configure(&mut command,root,force_first_log)?;
     crate::sdl3_runtime::configure_process(&mut command,sdl3);
+    crate::sdl3_runtime::configure_early_probe(&mut command,root,sdl3,true);
     command.spawn().map_err(|e|format!("Cannot launch Matrox Mystique OEM: {e}"))
 }
 

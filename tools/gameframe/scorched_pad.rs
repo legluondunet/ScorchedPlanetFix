@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32,Ordering};
 
 type Report=extern "C" fn(*const c_char,u32,u32,u32,u32);
 unsafe extern "C" {
+    fn sc_pad_session_begin_early(report:Report);
     fn sc_pad_session_tick(window:*mut c_void,report:Report);
     fn sc_pad_session_stop(report:Report);
 }
@@ -27,6 +28,15 @@ extern "C" fn report(kind:*const c_char,id:u32,held:u32,pressed:u32,released:u32
     ));
 }
 
+pub fn begin_early(){
+    if std::env::var("SCORCHED_SDL3_NATIVE").ok().as_deref()!=Some("1"){return;}
+    let thread=unsafe{GetCurrentThreadId()};
+    // Only the same game thread may later tick and stop this session.
+    let _=OWNER.compare_exchange(0,thread,Ordering::AcqRel,Ordering::Acquire);
+    if OWNER.load(Ordering::Acquire)==thread{
+        unsafe{sc_pad_session_begin_early(report);}
+    }
+}
 pub fn tick(window:crate::win32::HWND){
     let hwnd=window as *mut c_void;
     let thread=unsafe{GetCurrentThreadId()};

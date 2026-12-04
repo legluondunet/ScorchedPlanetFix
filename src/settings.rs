@@ -40,9 +40,10 @@ pub struct GameSettings{
     pub aliah:bool,
     pub fatal:bool,
     pub log:bool,
+    pub native_gamepad_probe:bool,
 }
 impl Default for GameSettings {
-    fn default()->Self{Self{fps_limit:DEFAULT_FPS,dither:false,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false}}
+    fn default()->Self{Self{fps_limit:DEFAULT_FPS,dither:false,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false}}
 }
 #[derive(Default)]
 struct Presence{
@@ -50,6 +51,7 @@ struct Presence{
     graphics_fps:bool,legacy_fps:bool,dither:bool,icon01_opaque:bool,world_bilinear:bool,rgb888_lighting:bool,presentation_smooth:bool,renderer:bool,unlimited_fuel:bool,
     aliah:bool,fatal:bool,debug:bool,log:bool,
     legacy_value:Option<u32>,
+    native_gamepad_probe:bool,
 }
 fn read_bytes(path:&Path)->Result<Option<Vec<u8>>,String>{
     match fs::symlink_metadata(path){
@@ -91,6 +93,7 @@ fn section(line:&[u8])->u8{
     else if line.eq_ignore_ascii_case(b"[matrox]"){3}
     else if line.eq_ignore_ascii_case(b"[cheats]"){4}
     else if line.eq_ignore_ascii_case(b"[debug]"){5}
+    else if line.eq_ignore_ascii_case(b"[input]"){6}
     else {0}
 }
 fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
@@ -162,6 +165,11 @@ fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
             5 if name.eq_ignore_ascii_case(b"Log")=>{
                 if seen.log{return Err("INI: duplicate [Debug] Log".into());}
                 seen.log=true;result.log=switch(value,"[Debug] Log")?;
+            },
+            6 if name.eq_ignore_ascii_case(b"NativeGamepadProbe")=>{
+                if seen.native_gamepad_probe{return Err("INI: duplicate [Input] NativeGamepadProbe".into());}
+                seen.native_gamepad_probe=true;
+                result.native_gamepad_probe=switch(value,"[Input] NativeGamepadProbe")?;
             },
             _=>{},
         }
@@ -333,7 +341,7 @@ mod tests{
     fn graphics_fps_and_matrox_dither_and_cheat_are_separate(){
         let data=b"[Graphics]\nFPSLimit=120\n[matrox]\nDither=1\n[Cheats]\nUnlimitedFuel=1\nALIAH=1\nFATAL=1\n";
         assert_eq!(parse(data).unwrap().0,GameSettings{
-            fps_limit:120,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:true,aliah:true,fatal:true,log:false});
+            fps_limit:120,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:true,aliah:true,fatal:true,log:false,native_gamepad_probe:false});
         assert_eq!(parse(b"[Graphics]\nFPSLimit=0\n").unwrap().0.fps_limit,0);
         assert!(parse(b"[Graphics]\nFPSLimit=-1").is_err());
         assert!(parse(b"[Graphics]\nFPSLimit=241").is_err());
@@ -391,7 +399,7 @@ mod tests{
         assert!(out.windows(b"[Debug]".len()).any(|v|v==b"[Debug]"));
         assert!(out.windows(b"Log=0".len()).any(|v|v==b"Log=0"));
         assert_eq!(out.windows(b"FPSLimit=".len()).filter(|s|*s==b"FPSLimit=").count(),1);
-        assert_eq!(read_settings(&ini).unwrap(),GameSettings{fps_limit:75,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false});
+        assert_eq!(read_settings(&ini).unwrap(),GameSettings{fps_limit:75,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false});
         ensure_defaults(&ini,true).unwrap();
         assert_eq!(fs::read(&ini).unwrap(),out);
         fs::remove_dir_all(p).unwrap();
@@ -470,5 +478,16 @@ mod tests{
         assert_eq!(read_settings(&ini).unwrap().fps_limit,30);
         assert_eq!(fs::read_to_string(&ini).unwrap().matches("FPSLimit=").count(),1);
         fs::remove_dir_all(p).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod native_probe_tests{
+    use super::*;
+    #[test] fn probe_is_opt_in_and_strict(){
+        assert!(!parse(b"").unwrap().0.native_gamepad_probe);
+        assert!(parse(b"[Input]\nNativeGamepadProbe=1\n").unwrap().0.native_gamepad_probe);
+        assert!(parse(b"[Input]\nNativeGamepadProbe=2\n").is_err());
+        assert!(parse(b"[Input]\nNativeGamepadProbe=1\nNativeGamepadProbe=0\n").is_err());
     }
 }

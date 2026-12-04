@@ -3283,6 +3283,7 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     }
     logtext("msiInit OK: allocated RAM framebuffer, Z buffer, texture cache");
     preview_open();
+    sc_pad_session_begin_early(pad_report);
     return &g_info;
 }
 BOOL __cdecl msiExit(void){

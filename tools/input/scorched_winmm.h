@@ -51,13 +51,13 @@ static inline MMRESULT sc_winmm_caps(const ScWinmmPort *port,UINT slot,JOYCAPSA 
     if(!caps||size!=sizeof(*caps))return JOYERR_PARMS;
     /* Stable range even when the device is unplugged; capabilities are
      * cached by both game executables and must not track physical devices. */
-    JOYCAPSA c={0};
+    volatile unsigned char *bytes=(volatile unsigned char*)caps;
+    for(unsigned i=0;i<sizeof(*caps);i++)bytes[i]=0;
     static const char name[]="ScorchedPlanetFix SDL3";
-    for(unsigned i=0;i<sizeof(name);i++)c.szPname[i]=name[i];
-    c.wXmin=c.wYmin=SC_JOY_MIN;c.wXmax=c.wYmax=SC_JOY_MAX;
-    c.wNumButtons=c.wMaxButtons=4;
-    c.wNumAxes=c.wMaxAxes=2;
-    *caps=c;
+    for(unsigned i=0;i<sizeof(name);i++)caps->szPname[i]=name[i];
+    caps->wXmin=caps->wYmin=SC_JOY_MIN;caps->wXmax=caps->wYmax=SC_JOY_MAX;
+    caps->wNumButtons=caps->wMaxButtons=4;
+    caps->wNumAxes=caps->wMaxAxes=2;
     return JOYERR_NOERROR;
 }
 static inline MMRESULT sc_winmm_poll(const ScWinmmPort *port,UINT slot,JOYINFOEX *info){
