@@ -82,3 +82,17 @@ Foundation #13 passed. Both renderers now call the shared experimental binding a
 ## First real import fixture result and diagnostic correction
 
 Windows #766 passed; foundation #14 passed semantic input, real SDL3 lifecycle, WinMM ABI and early session smoke, but the new real-import fixture failed the combined count/seen assertion after successful installation. The assertion alone does not establish whether the call returned an unexpected result or the in-translation-unit compiler optimized the observation. Move the ordinary imported consumer calls to a separate translation unit with LTO disabled; check all three live IAT values, report independent native return/observation values, and retain every pass-through, late attachment and restoration assertion. No production changes, no weakened assertion, no launcher artifact requested until this integration check passes. CI pending.
+
+
+## First physical controller test (2026-12-04)
+
+Foundation #15 passed both jobs: actual x86 imported calls reached the wrappers (count 16 -> 16, caps and poll 165 -> 165, seen=1 for all three), and the combined fixture passed, including restoration and late-attach rejection. This proves native pass-through in a controller-free Wine fixture, not SDL-driven gameplay in Scorched Planet. Request exactly one combined launcher archive from PR #77 with the existing launcher-test label. No release tag or merge; current graphics defaults and game files remain unchanged. The label should be removed after the requested build has been scheduled to avoid subsequent unnecessary artifacts.
+
+First physical test, after the Windows build and packaging checks pass:
+1. Use a copy of the usual verified installation. Connect one mapped controller before launching (Xbox or PlayStation). Keep the original keyboard/mouse settings and current graphics backend; do not enable Vulkan just for this test.
+2. In ScorchedPlanetFix.ini, set NativeGamepadProbe=1 in [Input] and Log=1 in [Debug] (edit existing sections rather than duplicating them). Launch normally, not via --launch-no-verify.
+3. At the main menu, inspect whether the original joystick option is available. If available, select it using the original controls; do not rewrite the game's calibration or configuration automatically. Enter a mission, move the left stick in each direction and release it; press the four face buttons separately and record their actual effects, if any. Try Alt-Tab and return with the stick neutral; optionally disconnect/reconnect the pad after a successful initial test.
+4. Exit normally and retain the runtime log. Report the edition/backend, controller, whether the joystick option is available, axis effects and each face button's actual effect. The runtime log should show native_binding_installed, native_call_count/caps/poll, native_route_existing or native_route_sdl or a fallback reason, and native_binding_restored if the binding was installed. If native_binding_late occurs, do not claim SDL delivery. If native_route_existing occurs, the original WinMM route owns input; it is not evidence that SDL mapping drives gameplay.
+5. For comparison or to recover the prior behavior, set NativeGamepadProbe=0 and restart. Log=0 restores ordinary logging behavior.
+
+The four-button map is provisional (south/east/west/north). Menu navigation, extra actions, trigger mappings and compatibility with other retail editions remain explicitly unqualified. A failure is useful diagnostic evidence; no need to test every controller or both engines in the first session.
