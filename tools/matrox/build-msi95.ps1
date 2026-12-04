@@ -66,7 +66,7 @@ if ($LASTEXITCODE -ne 0) { throw "Vulkan shadow x86 compilation failed" }
 $inputRoot = Join-Path $projectRoot "tools/input"
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "7f141b7d7c590a700cbc9bb13d007255abd8a3a87cec2c18dbeec22390bb1004") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c38e77c8e1e7d4bf300a41a63ac9c8011ed8321a175ae4ed55f7d35175e3447e") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "165c160867899320be275c7b9751ee82372d2345e5620ef9ce5c790d7e6b0d52") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9503dbb7f4b0b76773bf0959e6187f7ccbb0d21bc73b15a3f0588b6868093e9c") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d8e70c4b8356775faf662b6f354593936afaa5df27f340eaf4374bcd5abf958c") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5015d5345e0f0a3fa779cdf6688fcc597e811f4ce7d343c185448b04c817d6b1") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
 $padObj = Join-Path $build "scorched_sdl3.obj"
