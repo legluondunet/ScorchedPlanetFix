@@ -18,6 +18,7 @@ typedef struct {
     void (__cdecl *main_ready)(void);
     bool (__cdecl *init)(uint32_t);
     void (__cdecl *quit)(uint32_t);
+    void (__cdecl *quit_all)(void);
     void (__cdecl *gamepad_events)(bool);
     void (__cdecl *joystick_events)(bool);
     void (__cdecl *update)(void);

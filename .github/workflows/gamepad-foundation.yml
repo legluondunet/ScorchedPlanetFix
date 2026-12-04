@@ -15,8 +15,44 @@ jobs:
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Werror tools/input/scorched_pad_test.c -o /tmp/scorched-pad-test
           /tmp/scorched-pad-test
+      - name: Verify the SDL3 package parser on synthetic archives
+        run: python3 tools/input/test_package_sdl3_x86.py
       - name: Compile the shared Windows x86 SDL3 loader
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-i686-posix
           i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -Wno-cast-function-type -D_WIN32_WINNT=0x0602 -c tools/input/scorched_sdl3.c -o /tmp/scorched-sdl3.o
+  wine-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install x86 Wine and cross compiler
+        run: |
+          set -eu
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wine wine32:i386 gcc-mingw-w64-i686-posix xvfb xauth
+      - name: Stage authenticated upstream SDL3 x86 runtime (CI only)
+        run: |
+          set -eu
+          mkdir -p /tmp/scorched-sdl3
+          archive=/tmp/scorched-sdl3/SDL3-3.4.18-win32-x86.zip
+          if ! curl --fail --location --retry 2 --retry-all-errors --connect-timeout 15 --max-time 75 --output "$archive" https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18-win32-x86.zip; then
+            curl --fail --location --retry 2 --retry-all-errors --connect-timeout 15 --max-time 75 --output "$archive" https://www.libsdl.org/release/SDL3-3.4.18-win32-x86.zip
+          fi
+          python3 tools/input/package_sdl3_x86.py /tmp/scorched-sdl3 --archive "$archive"
+      - name: Compile and run x86 SDL3 lifecycle smoke under Wine
+        env:
+          WINEARCH: win32
+          WINEPREFIX: /tmp/scorched-sdl3/wine-prefix
+          WINEDEBUG: -all
+        run: |
+          set -eu
+          i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -Wno-cast-function-type -D_WIN32_WINNT=0x0602 -municode -static-libgcc tools/input/scorched_sdl3.c tools/input/scorched_sdl3_smoke.c -o /tmp/scorched-sdl3/smoke.exe
+          i686-w64-mingw32-objdump -f /tmp/scorched-sdl3/smoke.exe | grep -q 'pei-i386'
+          xvfb-run -a timeout 120s wineboot -u
+          xvfb-run -a timeout 90s wine /tmp/scorched-sdl3/smoke.exe 'Z:\tmp\scorched-sdl3\SDL3.dll' > /tmp/scorched-sdl3/smoke.log 2>&1 || { cat /tmp/scorched-sdl3/smoke.log; exit 1; }
+          cat /tmp/scorched-sdl3/smoke.log
+          grep -q 'SCORCHED_SDL3_LIFECYCLE_PASS cycles=2' /tmp/scorched-sdl3/smoke.log
+          wineserver -k || true

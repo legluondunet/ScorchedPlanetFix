@@ -11,13 +11,16 @@ static int absolute_drive_path(const wchar_t *p){
     s->field=(type)GetProcAddress(s->module,symbol);if(!s->field)goto fail; \
 } while(0)
 int sc_sdl3_init(ScSdl3 *s,const wchar_t *path){
-    if(!s||s->module||!absolute_drive_path(path))return 0;
+    /* This adapter owns its SDL instance exclusively. Do not alter another
+     * SDL user's event policy or shut down its subsystems. */
+    if(!s||s->module||!absolute_drive_path(path)||GetModuleHandleW(L"SDL3.dll"))return 0;
     *s=(ScSdl3){0};
     s->module=LoadLibraryExW(path,NULL,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!s->module)return 0;
     SC_LOAD(main_ready,"SDL_SetMainReady",void (__cdecl *)(void));
     SC_LOAD(init,"SDL_InitSubSystem",bool (__cdecl *)(uint32_t));
     SC_LOAD(quit,"SDL_QuitSubSystem",void (__cdecl *)(uint32_t));
+    SC_LOAD(quit_all,"SDL_Quit",void (__cdecl *)(void));
     SC_LOAD(gamepad_events,"SDL_SetGamepadEventsEnabled",void (__cdecl *)(bool));
     SC_LOAD(joystick_events,"SDL_SetJoystickEventsEnabled",void (__cdecl *)(bool));
     SC_LOAD(update,"SDL_UpdateGamepads",void (__cdecl *)(void));
@@ -29,7 +32,7 @@ int sc_sdl3_init(ScSdl3 *s,const wchar_t *path){
     SC_LOAD(button,"SDL_GetGamepadButton",bool (__cdecl *)(void *,int));
     SC_LOAD(axis,"SDL_GetGamepadAxis",int16_t (__cdecl *)(void *,int));
     s->main_ready();
-    if(!s->init(SC_GAMEPAD_INIT))goto fail;
+    if(!s->init(SC_GAMEPAD_INIT)){s->quit_all();goto fail;}
     s->gamepad_events(false);s->joystick_events(false);
     s->thread=GetCurrentThreadId();
     return 1;
@@ -86,7 +89,7 @@ int sc_sdl3_shutdown(ScSdl3 *s,ScPadEdges *out){
     *out=(ScPadEdges){0};
     if(!s||!s->module||s->thread!=GetCurrentThreadId())return 0;
     *out=sc_pad_step(&s->state,0,NULL);
-    close_pad(s);s->quit(SC_GAMEPAD_INIT);
+    close_pad(s);s->quit(SC_GAMEPAD_INIT);s->quit_all();
     FreeLibrary(s->module);*s=(ScSdl3){0};
     return 1;
 }
