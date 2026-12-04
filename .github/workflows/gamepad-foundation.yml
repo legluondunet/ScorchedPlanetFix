@@ -15,6 +15,8 @@ jobs:
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Werror tools/input/scorched_pad_test.c -o /tmp/scorched-pad-test
           /tmp/scorched-pad-test
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/input/scorched_actions_test.c -o /tmp/scorched-actions-test
+          /tmp/scorched-actions-test
       - name: Verify the SDL3 package parser on synthetic archives
         run: python3 tools/input/test_package_sdl3_x86.py
       - name: Compile the shared Windows x86 SDL3 loader
