@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Optional, versioned SDL3 runtime provisioned after verified game audit.
+//! Optional SDL3 runtime next to the original game executable, after verified game audit.
 //! Never load the x86 DLL in the x64 launcher. No user files are replaced.
 use sha2::{Digest,Sha256};
 use std::fs::{self,OpenOptions};
@@ -30,14 +30,6 @@ fn directory(path:&Path)->Result<(),String>{
         return Err(format!("Unsafe SDL3 directory {}",path.display()));
     }
     Ok(())
-}
-fn ensure_directory(path:&Path)->Result<(),String>{
-    match fs::create_dir(path){
-        Ok(())=>{},
-        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},
-        Err(e)=>return Err(format!("Cannot create {}: {e}",path.display())),
-    }
-    directory(path)
 }
 fn verify_exact(path:&Path,expected:&[u8])->Result<(),String>{
     let m=fs::symlink_metadata(path).map_err(|e|format!("Cannot inspect {}: {e}",path.display()))?;
@@ -70,14 +62,15 @@ fn provision(root:&Path,bytes:&[u8],expected:&str)->Result<PathBuf,String>{
         return Err("Embedded SDL3 PE32/checksum validation failed".into());
     }
     if !root.is_absolute(){return Err("SDL3 root must be absolute".into());}
-    let state=root.join("state");
-    directory(&state)?;
-    // Content-addressed directory permits future versions to coexist without
-    // replacing any existing DLL or relying on current working directory.
-    let folder=state.join(format!("sdl3-{VERSION}-{expected}"));
-    ensure_directory(&folder)?;
-    ensure_exact(&folder.join("SDL3-LICENSE.txt"),LICENSE)?;
-    let dll=folder.join("SDL3.dll");
+    // Match the existing renderer layout: DLL beside spvoodoo.exe or
+    // splanetw.exe, with the upstream notice under docs/. Both directories
+    // already exist after the normal verified launch preparation.
+    let game=root.join(crate::layout::GAME);
+    let docs=root.join("docs");
+    directory(&game)?;
+    directory(&docs)?;
+    ensure_exact(&docs.join("SDL3-LICENSE.txt"),LICENSE)?;
+    let dll=game.join("SDL3.dll");
     ensure_exact(&dll,bytes)?;
     Ok(dll)
 }
@@ -96,7 +89,9 @@ mod tests{
     fn fixture()->PathBuf{
         let p=std::env::temp_dir().join(format!("scorched-sdl3-{}-{}",std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir(&p).unwrap();fs::create_dir(p.join("state")).unwrap();p
+        fs::create_dir(&p).unwrap();
+        for name in ["game","docs","state"]{fs::create_dir(p.join(name)).unwrap();}
+        p
     }
     fn image()->Vec<u8>{
         let mut b=vec![0u8;512];b[..2].copy_from_slice(b"MZ");b[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -106,29 +101,50 @@ mod tests{
     #[test] fn exact_provision_reuse_and_conflict_preservation(){
         let root=fixture();let bytes=image();let hash=digest(&bytes);
         let path=provision(&root,&bytes,&hash).unwrap();
+        assert_eq!(path,root.join("game").join("SDL3.dll"));
         assert_eq!(fs::read(&path).unwrap(),bytes);
+        assert_eq!(fs::read(root.join("docs").join("SDL3-LICENSE.txt")).unwrap(),LICENSE);
+        assert_eq!(fs::read_dir(root.join("state")).unwrap().count(),0);
+        assert!(!root.join("SDL3.dll").exists());
         assert_eq!(provision(&root,&bytes,&hash).unwrap(),path);
         fs::write(&path,b"unknown existing DLL").unwrap();
         assert!(provision(&root,&bytes,&hash).is_err());
         assert_eq!(fs::read(&path).unwrap(),b"unknown existing DLL");
         fs::remove_dir_all(root).unwrap();
     }
-    #[test] fn reject_wrong_arch_digest_and_missing_state(){
+    #[test] fn reject_wrong_arch_digest_and_missing_game_or_docs(){
         let root=fixture();let mut bytes=image();
         assert!(provision(&root,&bytes,&"0".repeat(64)).is_err());
         bytes[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
         assert!(provision(&root,&bytes,&digest(&bytes)).is_err());
-        assert_eq!(fs::read_dir(root.join("state")).unwrap().count(),0);
-        fs::remove_dir(root.join("state")).unwrap();
+        assert_eq!(fs::read_dir(root.join("game")).unwrap().count(),0);
+        assert_eq!(fs::read_dir(root.join("docs")).unwrap().count(),0);
+        fs::remove_dir(root.join("game")).unwrap();
         let bytes=image();assert!(provision(&root,&bytes,&digest(&bytes)).is_err());
+        assert!(!root.join("game").exists());
+        fs::create_dir(root.join("game")).unwrap();
+        fs::remove_dir(root.join("docs")).unwrap();
+        assert!(provision(&root,&bytes,&digest(&bytes)).is_err());
+        assert!(!root.join("docs").exists());
+        assert_eq!(fs::read_dir(root.join("game")).unwrap().count(),0);
         fs::remove_dir_all(root).unwrap();
     }
     #[test] fn reject_directory_at_dll_path(){
         let root=fixture();let bytes=image();let hash=digest(&bytes);
-        let path=root.join("state").join(format!("sdl3-{VERSION}-{hash}"));
-        fs::create_dir(&path).unwrap();fs::create_dir(path.join("SDL3.dll")).unwrap();
+        let path=root.join("game");
+        fs::create_dir(path.join("SDL3.dll")).unwrap();
         assert!(provision(&root,&bytes,&hash).is_err());
         assert!(path.join("SDL3.dll").is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn prior_experimental_state_layout_is_not_touched(){
+        let root=fixture();let bytes=image();let hash=digest(&bytes);
+        let old=root.join("state").join(format!("sdl3-{VERSION}-{hash}"));
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("SDL3.dll"),b"preserve old file").unwrap();
+        let p=provision(&root,&bytes,&hash).unwrap();
+        assert_eq!(p,root.join("game").join("SDL3.dll"));
+        assert_eq!(fs::read(old.join("SDL3.dll")).unwrap(),b"preserve old file");
         fs::remove_dir_all(root).unwrap();
     }
     #[cfg(sdl3_embedded)]
@@ -136,7 +152,9 @@ mod tests{
         let root=fixture();let hash=env!("SCORCHED_SDL3_SHA256");
         let p=provision(&root,DLL,hash).unwrap();
         assert_eq!(digest(&fs::read(&p).unwrap()),hash);
-        assert_eq!(fs::read(p.parent().unwrap().join("SDL3-LICENSE.txt")).unwrap(),LICENSE);
+        assert_eq!(p,root.join("game").join("SDL3.dll"));
+        assert_eq!(fs::read(root.join("docs").join("SDL3-LICENSE.txt")).unwrap(),LICENSE);
+        assert_eq!(fs::read_dir(root.join("state")).unwrap().count(),0);
         assert_eq!(provision(&root,DLL,hash).unwrap(),p);
         fs::remove_dir_all(root).unwrap();
     }
