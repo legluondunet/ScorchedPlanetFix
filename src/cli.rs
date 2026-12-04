@@ -299,6 +299,7 @@ fn matrox_play(root: &Path, logger: &Logger,
     emit(logger, &mut sink, "Starting Matrox MSI95 backend (shared INI FPSLimit; no diagnostic time limit)...");
     let first=layout::first_launch_pending(root)?;
     configure_renderer_log(root,logger,first)?;
+    crate::sdl3_runtime::prepare_optional(root,|message|logger.write(message));
     let mut child = matrox_runtime::spawn(root,first)?;
     emit(logger, &mut sink, &format!("Matrox game started, PID {}.", child.id()));
     let result=wait_for_game(&mut child, logger, sink);
@@ -325,6 +326,7 @@ fn verify_and_play(root: &Path, logger: &Logger,
     gameframe::ensure_glide(root,&game,|message|logger.write(message))?;
     let first=layout::first_launch_pending(root)?;
     configure_renderer_log(root,logger,first)?;
+    crate::sdl3_runtime::prepare_optional(root,|message|logger.write(message));
     let mut child=verify::launch_preverified(report,&game,logger.session_id(),first,
         |message|logger.write(message))?;
     emit(logger, &mut sink, &format!(

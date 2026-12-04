@@ -5,7 +5,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    branches: [main, diagnostics/matrox-f12-lighting-input-20261124, feature/matrox-vulkan-presentation]
+    branches: [main, diagnostics/matrox-f12-lighting-input-20261124, feature/matrox-vulkan-presentation, feature/matrox-vulkan-3d-proof]
   workflow_dispatch:
 
 permissions:
@@ -416,6 +416,23 @@ jobs:
             Remove-Item Env:SCORCHED_ALLOW_HEADLESS_INPUT_SMOKE -ErrorAction SilentlyContinue
           }
 
+      - name: Stage pinned official SDL3 x86 runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'scorched-sdl3-package'
+          $zip = Join-Path $env:RUNNER_TEMP 'SDL3-3.4.18-win32-x86.zip'
+          curl.exe --fail --location --retry 2 --retry-all-errors --connect-timeout 15 --max-time 75 --output $zip https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18-win32-x86.zip
+          if ($LASTEXITCODE -ne 0) {
+            curl.exe --fail --location --retry 2 --retry-all-errors --connect-timeout 15 --max-time 75 --output $zip https://www.libsdl.org/release/SDL3-3.4.18-win32-x86.zip
+            if ($LASTEXITCODE -ne 0) { throw 'Official SDL3 download failed' }
+          }
+          python tools/input/package_sdl3_x86.py $stage --archive $zip
+          if ($LASTEXITCODE -ne 0) { throw 'SDL3 upstream verification failed' }
+          $dll = Join-Path $stage 'SDL3.dll'
+          "SCORCHED_SDL3_DLL_PATH=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SCORCHED_SDL3_SHA256=$((Get-FileHash $dll -Algorithm SHA256).Hash.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Build and test Windows x64 launcher with embedded GameFrame
         shell: pwsh
         run: |
@@ -566,6 +583,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item 'target/x86_64-pc-windows-msvc/release/scorched-planet-fix.exe' dist/ScorchedPlanetFix.exe
           Copy-Item LICENSE dist/LICENSE.txt
+          Copy-Item third_party/SDL3-LICENSE.txt dist/SDL3-LICENSE.txt
           Copy-Item 'third_party/game-frame/LICENSE-APACHE' dist/LICENSE-APACHE.txt
           Copy-Item README.md dist/README.md
           Copy-Item docs/release-notes-v2.0.2.md dist/RELEASE-NOTES.txt
@@ -574,7 +592,7 @@ jobs:
           $hash = (Get-FileHash dist/ScorchedPlanetFix.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  ScorchedPlanetFix.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
           $files = @(Get-ChildItem dist -File)
-          if ($files.Count -ne 7) { throw "Expected 7 files in v2 artifact, got $($files.Count)" }
+          if ($files.Count -ne 8) { throw "Expected 8 files in v2 artifact, got $($files.Count)" }
           if (@(Get-ChildItem dist -File | Where-Object { $_.Extension -in @('.dll','.zip') }).Count -gt 0) {
             throw 'The distributable must have no standalone DLL and no nested ZIP'
           }
@@ -589,7 +607,7 @@ jobs:
           $archive = 'ScorchedPlanetFix-v2.0.2-Windows-x64.zip'
           Compress-Archive -Path dist/* -DestinationPath $archive
           Expand-Archive -Path $archive -DestinationPath dist-verify -Force
-          $expected = @('ScorchedPlanetFix.exe','LICENSE.txt','LICENSE-APACHE.txt','README.md','RELEASE-NOTES.txt','GAMEFRAME-INFO.txt','SHA256SUMS.txt')
+          $expected = @('ScorchedPlanetFix.exe','LICENSE.txt','LICENSE-APACHE.txt','README.md','RELEASE-NOTES.txt','GAMEFRAME-INFO.txt','SHA256SUMS.txt','SDL3-LICENSE.txt')
           $actual = @(Get-ChildItem dist-verify -File)
           if ($actual.Count -ne $expected.Count) { throw "Wrong file count in GameFrame ZIP: $($actual.Count)" }
           foreach ($name in $expected) {
@@ -599,11 +617,11 @@ jobs:
           if ($manifest -cnotmatch '^[0-9a-f]{64}  ScorchedPlanetFix\.exe$') { throw 'Bad SHA256SUMS format' }
           $hash=(Get-FileHash dist-verify/ScorchedPlanetFix.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($manifest.Substring(0,64) -cne $hash) { throw 'GameFrame ZIP checksum mismatch' }
-          Write-Host "Verified GameFrame stable ZIP: 7 files and SHA256=$hash"
+          Write-Host "Verified GameFrame stable ZIP: 8 files and SHA256=$hash"
 
-      # Artifacts already use ZIP internally. Upload 7 flat files, not ZIP-in-ZIP.
+      # Artifacts already use ZIP internally. Upload 8 flat files, not ZIP-in-ZIP.
       - name: Upload verified Windows GameFrame files
-        if: github.base_ref != 'feature/matrox-vulkan-presentation' || contains(github.event.pull_request.labels.*.name, 'launcher-test')
+        if: (github.base_ref != 'feature/matrox-vulkan-presentation' && github.base_ref != 'feature/matrox-vulkan-3d-proof') || contains(github.event.pull_request.labels.*.name, 'launcher-test')
         uses: actions/upload-artifact@v6
         with:
           name: ScorchedPlanetFix-v2.0.2-Windows-x64
