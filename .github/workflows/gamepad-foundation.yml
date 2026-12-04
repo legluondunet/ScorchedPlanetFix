@@ -56,8 +56,12 @@ jobs:
           set -eu
           i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -Wno-cast-function-type -D_WIN32_WINNT=0x0602 -municode -static-libgcc tools/input/scorched_sdl3.c tools/input/scorched_sdl3_smoke.c -o /tmp/scorched-sdl3/smoke.exe
           i686-w64-mingw32-objdump -f /tmp/scorched-sdl3/smoke.exe | grep -q 'pei-i386'
+          i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -D_WIN32_WINNT=0x0602 -static-libgcc tools/input/scorched_winmm_test.c -o /tmp/scorched-sdl3/winmm-test.exe
           xvfb-run -a timeout 120s wineboot -u
           xvfb-run -a timeout 90s wine /tmp/scorched-sdl3/smoke.exe 'Z:\tmp\scorched-sdl3\SDL3.dll' > /tmp/scorched-sdl3/smoke.log 2>&1 || { cat /tmp/scorched-sdl3/smoke.log; exit 1; }
           cat /tmp/scorched-sdl3/smoke.log
           grep -q 'SCORCHED_SDL3_LIFECYCLE_PASS cycles=2' /tmp/scorched-sdl3/smoke.log
+          xvfb-run -a timeout 60s wine /tmp/scorched-sdl3/winmm-test.exe > /tmp/scorched-sdl3/winmm.log 2>&1 || { cat /tmp/scorched-sdl3/winmm.log; exit 1; }
+          cat /tmp/scorched-sdl3/winmm.log
+          grep -q 'SCORCHED_WINMM_ABI_PASS caps=404 info=52' /tmp/scorched-sdl3/winmm.log
           wineserver -k || true
