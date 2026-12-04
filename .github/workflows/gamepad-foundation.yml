@@ -22,6 +22,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-i686-posix
           i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -Wno-cast-function-type -D_WIN32_WINNT=0x0602 -c tools/input/scorched_sdl3.c -o /tmp/scorched-sdl3.o
+          i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -D_WIN32_WINNT=0x0602 -c tools/input/scorched_pad_session.c -o /tmp/scorched-pad-session.o
   wine-runtime:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

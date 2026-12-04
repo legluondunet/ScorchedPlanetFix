@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "scorched_sdl3.h"
 #define SC_GAMEPAD_INIT 0x00002000u
+/* Keep the adapter linkable in the freestanding Matrox DLL without CRT. */
+static void reset_adapter(ScSdl3 *s){
+    volatile unsigned char *p=(volatile unsigned char*)s;
+    for(unsigned i=0;i<sizeof(*s);i++)p[i]=0;
+}
 /* No search-path or current-directory fallback. The path must have been
  * authenticated by the launcher before this adapter is initialized. */
 static int absolute_drive_path(const wchar_t *p){
@@ -14,7 +19,7 @@ int sc_sdl3_init(ScSdl3 *s,const wchar_t *path){
     /* This adapter owns its SDL instance exclusively. Do not alter another
      * SDL user's event policy or shut down its subsystems. */
     if(!s||s->module||!absolute_drive_path(path)||GetModuleHandleW(L"SDL3.dll"))return 0;
-    *s=(ScSdl3){0};
+    reset_adapter(s);
     s->module=LoadLibraryExW(path,NULL,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!s->module)return 0;
     SC_LOAD(main_ready,"SDL_SetMainReady",void (__cdecl *)(void));
@@ -37,7 +42,7 @@ int sc_sdl3_init(ScSdl3 *s,const wchar_t *path){
     s->thread=GetCurrentThreadId();
     return 1;
 fail:
-    FreeLibrary(s->module);*s=(ScSdl3){0};return 0;
+    FreeLibrary(s->module);reset_adapter(s);return 0;
 }
 #undef SC_LOAD
 static void close_pad(ScSdl3 *s){
@@ -90,6 +95,6 @@ int sc_sdl3_shutdown(ScSdl3 *s,ScPadEdges *out){
     if(!s||!s->module||s->thread!=GetCurrentThreadId())return 0;
     *out=sc_pad_step(&s->state,0,NULL);
     close_pad(s);s->quit(SC_GAMEPAD_INIT);s->quit_all();
-    FreeLibrary(s->module);*s=(ScSdl3){0};
+    FreeLibrary(s->module);reset_adapter(s);
     return 1;
 }

@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 # Use the directly reviewable, hash-locked C source committed to the repo.
 $source = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.c")).Path
-$expectedSourceHash = "aaca5988f77701a44a28a2fe6232fd89b8703191642fad62a14647afafcd2e02"
+$expectedSourceHash = "4441b817754abf24b88f7e70c7399b0f8b178952be1e6a0aa01db0c2051a3d1c"
 $sourceHash = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($sourceHash -cne $expectedSourceHash) { throw "MSI95 source checksum mismatch: $sourceHash" }
 $waveHeaderHash = (Get-FileHash (Join-Path $sourceRoot "msi_gpu_batch.h") -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -63,17 +63,30 @@ $shadowObj = Join-Path $build "msi_vk_shadow_bridge.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector "-I$vkRoot/include" -c (Join-Path $sourceRoot "msi_vk_shadow_bridge.c") -o $shadowObj
 if ($LASTEXITCODE -ne 0) { throw "Vulkan shadow x86 compilation failed" }
 
+$inputRoot = Join-Path $projectRoot "tools/input"
+if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "7f141b7d7c590a700cbc9bb13d007255abd8a3a87cec2c18dbeec22390bb1004") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c38e77c8e1e7d4bf300a41a63ac9c8011ed8321a175ae4ed55f7d35175e3447e") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "165c160867899320be275c7b9751ee82372d2345e5620ef9ce5c790d7e6b0d52") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d8e70c4b8356775faf662b6f354593936afaa5df27f340eaf4374bcd5abf958c") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5015d5345e0f0a3fa779cdf6688fcc597e811f4ce7d343c185448b04c817d6b1") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
+$padObj = Join-Path $build "scorched_sdl3.obj"
+$padSessionObj = Join-Path $build "scorched_pad_session.obj"
+& clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj
+if ($LASTEXITCODE -ne 0) { throw "SDL3 x86 adapter compilation failed" }
+& clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_pad_session.c") -o $padSessionObj
+if ($LASTEXITCODE -ne 0) { throw "SDL3 x86 session compilation failed" }
+
 $def = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.def")).Path
 $dll = Join-Path $build "msi95.dll"
 $arguments = @(
     "/DLL", "/MACHINE:X86", "/NODEFAULTLIB", "/ENTRY:DllMain@12",
-    "/OUT:$dll", "/DEF:$def", $obj, $vkObj, $shadowObj,
+    "/OUT:$dll", "/DEF:$def", $obj, $vkObj, $shadowObj, $padObj, $padSessionObj,
     (Join-Path $build "kernel32.lib"),
     (Join-Path $build "user32.lib"),
     (Join-Path $build "gdi32.lib")
 )
 $apiAliases = @(
-    "CreateFileA@28", "GetTickCount@0", "QueryPerformanceCounter@4",
+    "CreateFileA@28", "GetTickCount@0", "GetTickCount64@0", "GetEnvironmentVariableW@12", "GetForegroundWindow@0", "QueryPerformanceCounter@4",
     "QueryPerformanceFrequency@4", "Sleep@4", "GetEnvironmentVariableA@12",
     "GetModuleHandleA@4", "GetProcAddress@8", "LoadLibraryExW@12", "FreeLibrary@4", "GetModuleHandleW@4", "IsWindow@4", "IsIconic@4",
     "WriteFile@20", "CloseHandle@4", "GetModuleFileNameA@12",

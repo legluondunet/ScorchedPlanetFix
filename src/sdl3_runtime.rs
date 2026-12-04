@@ -74,13 +74,20 @@ fn provision(root:&Path,bytes:&[u8],expected:&str)->Result<PathBuf,String>{
     ensure_exact(&dll,bytes)?;
     Ok(dll)
 }
-pub fn prepare_optional(root:&Path,mut log:impl FnMut(&str)){
+pub fn prepare_optional(root:&Path,mut log:impl FnMut(&str))->Option<PathBuf>{
     let result=option_env!("SCORCHED_SDL3_SHA256").ok_or("SDL3 is not embedded".to_string())
         .and_then(|expected|provision(root,DLL,expected));
     match result{
-        Ok(path)=>log(&format!("SDL3: bundled {VERSION} x86 verified at {}; input hook not active yet",path.display())),
-        Err(e)=>log(&format!("SDL3: optional runtime unavailable; keyboard/mouse unchanged: {e}")),
+        Ok(path)=>{log(&format!("SDL3: bundled {VERSION} x86 verified at {}",path.display()));Some(path)},
+        Err(e)=>{log(&format!("SDL3: optional runtime unavailable; keyboard/mouse unchanged: {e}"));None},
     }
+}
+
+// Never inherit an arbitrary SDL3 path from the invoking environment.
+// Only the verified normal-launch path grants permission to the renderer.
+pub fn configure_process(command:&mut std::process::Command,path:Option<&Path>){
+    command.env_remove("SCORCHED_SDL3_RUNTIME");
+    if let Some(path)=path{command.env("SCORCHED_SDL3_RUNTIME",path);}
 }
 
 #[cfg(test)]
@@ -136,6 +143,17 @@ mod tests{
         assert!(provision(&root,&bytes,&hash).is_err());
         assert!(path.join("SDL3.dll").is_dir());
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn launch_environment_requires_verified_path(){
+        let mut cmd=std::process::Command::new("test.exe");
+        cmd.env("SCORCHED_SDL3_RUNTIME","untrusted.dll");
+        configure_process(&mut cmd,None);
+        assert!(cmd.get_envs().any(|(k,v)|k=="SCORCHED_SDL3_RUNTIME"&&v.is_none()));
+        let path=Path::new(r"C:\game\SDL3.dll");
+        configure_process(&mut cmd,Some(path));
+        assert!(cmd.get_envs().any(|(k,v)|k=="SCORCHED_SDL3_RUNTIME"&&v==Some(path.as_os_str())));
+        configure_process(&mut cmd,None);
+        assert!(cmd.get_envs().any(|(k,v)|k=="SCORCHED_SDL3_RUNTIME"&&v.is_none()));
     }
     #[test] fn prior_experimental_state_layout_is_not_touched(){
         let root=fixture();let bytes=image();let hash=digest(&bytes);

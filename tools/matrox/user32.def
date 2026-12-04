@@ -21,3 +21,4 @@ EXPORTS
  GetSystemMetrics
  IsWindow
  IsIconic
+ GetForegroundWindow

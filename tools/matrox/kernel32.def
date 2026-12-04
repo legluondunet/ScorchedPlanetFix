@@ -24,3 +24,5 @@ EXPORTS
  MapViewOfFile
  UnmapViewOfFile
  GetCurrentThreadId
+ GetTickCount64
+ GetEnvironmentVariableW

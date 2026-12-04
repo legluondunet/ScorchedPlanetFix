@@ -17,6 +17,7 @@ int _fltused = 0; /* MSVC x86 floating-point support marker; no CRT */
 #include "msi_gpu_deferred_finish.h"
 #include "msi_gpu_bypass.h"
 #include "msi_gpu_pilot_storage.h"
+#include "../input/scorched_pad_session.h"
 typedef unsigned char BYTE;
 typedef unsigned short WORD;
 typedef unsigned int DWORD;
@@ -1597,6 +1598,15 @@ static void preview_open(void){
       buf[n]=0;logtext(buf);
     }
 }
+static void pad_report(const char *kind,unsigned id,unsigned held,unsigned pressed,unsigned released){
+    char buf[192];DWORD n=0;
+    putstr(buf,&n,"SDL3_PAD mode=observe event=");putstr(buf,&n,kind);
+    putstr(buf,&n," id=");putunsigned(buf,&n,id);
+    putstr(buf,&n," held=");puthex(buf,&n,held);
+    putstr(buf,&n," pressed=");puthex(buf,&n,pressed);
+    putstr(buf,&n," released=");puthex(buf,&n,released);
+    buf[n]=0;logtext(buf);
+}
 static void preview_present(void){
     if(!g_preview)return;
     DWORD preview_tick=GetTickCount();
@@ -1623,6 +1633,10 @@ static void preview_present(void){
         }
     }
     if(!g_preview)return;
+    /* Passive SDL3 sampling only after the outer message pump returns.
+     * No dispatch of game actions, no synthetic keys or cursor movement. */
+    if(g_endframe_depth==1u&&g_guest_callback_depth==0u&&!g_shutdown_started)
+        sc_pad_session_tick(g_preview,pad_report);
     /* Initialize lazily on the rendering thread, after window creation and
      * outside the guest message callback. Never draw GDI into a live Vulkan
      * swapchain. Failed initialization or presentation keeps native game
@@ -1662,6 +1676,7 @@ static void preview_present(void){
     }
 }
 static void clean(void){
+    sc_pad_session_stop(pad_report);
     gpu_capture_release();
     gpu_pilot_storage_destroy();
     vk_stop();
