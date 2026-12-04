@@ -57,31 +57,27 @@ static void test_route(void){
     JOYCAPSA caps;
     JOYINFOEX info={0};
     info.dwSize=sizeof(info);
-    sample=(ScPadSample){.id=10};
+    /* No SDL device: preserve native hardware, including a nonzero slot.
+     * No extra WinMM probes: no side effects on the original route. */
+    sample=(ScPadSample){0};
     real_count=2;real_result[0]=JOYERR_UNPLUGGED;real_result[1]=JOYERR_NOERROR;
     sc_pad_session_begin_early(NULL);
-    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==2);
+    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==0);
     assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==MMSYSERR_NODRIVER&&real_caps_calls==1);
     assert(sc_pad_native_poll(&original_api,fixture_window(),1,&info,NULL)==JOYERR_NOERROR);
-    real_result[1]=JOYERR_UNPLUGGED;
-    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==3);
+    sample.id=10;
+    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==1);
     sc_pad_session_stop(NULL);
 
-    /* Unknown native error must retain the original WinMM route. */
-    real_result[0]=JOYERR_PARMS;
-    sc_pad_session_begin_early(NULL);
-    assert(sc_pad_native_count(&original_api,NULL)==2);
-    assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==MMSYSERR_NODRIVER);
-    sc_pad_session_stop(NULL);
-
-    /* No connected native joystick: one SDL slot, stable capabilities. */
-    real_result[0]=JOYERR_UNPLUGGED;
+    /* A mapped SDL pad and a connected native joystick coexist, as in the
+     * physical Wine test. SDL owns one slot, not a second virtual device. */
     sc_pad_session_begin_early(NULL);
     assert(sc_pad_native_count(&original_api,NULL)==1);
     assert(sc_pad_native_count(&original_api,NULL)==1);
     assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==JOYERR_NOERROR);
     assert(caps.wXmin==0&&caps.wXmax==65534&&caps.wNumButtons==4);
     assert(sc_pad_native_caps(&original_api,1,&caps,sizeof(caps))==JOYERR_PARMS);
+    assert(real_calls==1&&real_caps_calls==1);
     info.dwFlags=0;
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
     info.dwFlags=0x83;
@@ -160,6 +156,26 @@ static void test_binding(void){
     assert(!native_route_active);
     sc_pad_session_stop(NULL);
     assert(!binding_installed);
+
+    /* Actual imported calls with a deterministic mapped SDL device. Even
+     * when native WinMM advertises slots, the game sees exactly one. */
+    sample=(ScPadSample){.id=12};
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed);
+    assert(fixture_import_count()==1&&native_route_active);
+    assert(fixture_import_caps(0,&caps,sizeof(caps))==JOYERR_NOERROR);
+    info.dwSize=sizeof(info);info.dwFlags=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
+    sample.lx=-32768;sample.buttons=SP_NORTH;
+    info.dwFlags=0x83;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
+    assert(info.dwXpos==0&&info.dwYpos==32767&&info.dwButtons==8);
+    foreground=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
+    assert(info.dwXpos==32767&&info.dwYpos==32767&&info.dwButtons==0);
+    foreground=1;
+    sc_pad_session_stop(NULL);
+    assert(!binding_installed&&fixture_import_count()==before);
 }
 
 int main(void){

@@ -96,3 +96,10 @@ First physical test, after the Windows build and packaging checks pass:
 5. For comparison or to recover the prior behavior, set NativeGamepadProbe=0 and restart. Log=0 restores ordinary logging behavior.
 
 The four-button map is provisional (south/east/west/north). Menu navigation, extra actions, trigger mappings and compatibility with other retail editions remain explicitly unqualified. A failure is useful diagnostic evidence; no need to test every controller or both engines in the first session.
+
+
+## Physical Matrox result and SDL-first experimental routing
+
+Physical log ScorchedPlanetFix(20261204-225121).log: Wine 11.19, Matrox, SDL ready and mapped pad id=1, all three game-local imports installed before native enumeration, native count=16 and slot 0 already exposed by WinMM. The earlier arbitration retained the original route (native_route_existing), so SDL samples were observation only. Observed SDL directional and south/north edges; 4136 frames, normal shutdown and native_binding_restored, SDL stopped. Actual in-game button effects cannot be inferred. No late binding in this session.
+
+NativeGamepadProbe=1 now explicitly prefers a mapped SDL device at the first intercepted enumeration, even when WinMM already exposes it. The verified game sees one logical slot zero through the same three imports; no extra native input route or system-wide device. If no mapped SDL device is found, pass through the original WinMM count/caps/poll untouched. No mid-session switch; late-binding rejection, focus neutralization, teardown and default-off behavior retained. Tests cover coexisting SDL/WinMM, native-only fallback, no late switch, and actual imported calls driving deterministic SDL axes/buttons. Next physical test should report native_route_sdl, then verify stick and the four provisional face buttons in gameplay. Windows #768 and foundation #16 passed for the previous build. This revision is pending CI; PR launcher-test label retained for the next single combined artifact.
