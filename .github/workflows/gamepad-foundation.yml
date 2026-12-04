@@ -1,0 +1,22 @@
+name: Scorched SDL3 input foundation
+on:
+  pull_request:
+    branches: [feature/matrox-vulkan-3d-proof]
+    paths: ['tools/input/**', '.github/workflows/gamepad-foundation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  input:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test semantic input state without a physical controller
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Werror tools/input/scorched_pad_test.c -o /tmp/scorched-pad-test
+          /tmp/scorched-pad-test
+      - name: Compile the shared Windows x86 SDL3 loader
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-i686-posix
+          i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -Wno-cast-function-type -D_WIN32_WINNT=0x0602 -c tools/input/scorched_sdl3.c -o /tmp/scorched-sdl3.o
