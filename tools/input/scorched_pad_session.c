@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "scorched_sdl3.h"
 #include "scorched_pad_session.h"
-#include "scorched_winmm.h"
+#include "scorched_native_winmm.h"
 
 static ScSdl3 pad;
 static unsigned attempted,reported,last_id,last_armed,last_focus;
 static wchar_t runtime_path[1024];
 static ScWinmmPort native_port;
 static unsigned native_selection_attempted;
+static unsigned native_requested,native_route_decided,native_route_active;
 /* Provisional physical button order only. Original four native action
  * meanings are not yet established. No semantic trigger assumption. */
 static const ScLegacyButtonMap native_map={{SP_SOUTH,SP_EAST,SP_WEST,SP_NORTH}};
@@ -32,7 +33,10 @@ void sc_pad_session_begin(ScPadReport report){
 void sc_pad_session_begin_early(ScPadReport report){
     wchar_t enabled[4]={0};
     DWORD n=GetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",enabled,4);
-    if(n==1u&&enabled[0]==L'1')sc_pad_session_begin(report);
+    if(n==1u&&enabled[0]==L'1'){
+        native_requested=1;
+        sc_pad_session_begin(report);
+    }
 }
 void sc_pad_session_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
@@ -77,6 +81,55 @@ int sc_pad_session_native_snapshot(void *window,unsigned *x,unsigned *y,unsigned
     *x=info.dwXpos;*y=info.dwYpos;*buttons=info.dwButtons;
     return 1;
 }
+
+/* Decide exactly once before the legacy game caches its capabilities.
+ * Existing connected WinMM hardware takes precedence, including an SDL
+ * device already exposed through Wine/Windows. Unknown errors are not
+ * evidence of an empty slot. Never add a second logical joystick. */
+UINT sc_pad_native_count(const ScNativeWinmm *original,ScPadReport report){
+    if(!original||!original->count||!original->caps||!original->poll)return 0;
+    if(!native_requested||!pad.module||pad.thread!=GetCurrentThreadId())
+        return original->count();
+    if(native_route_decided)return native_route_active?1u:original->count();
+    native_route_decided=1;
+    UINT count=original->count();
+    if(count>32u){
+        note(report,"native_route_unknown_count",count,(ScPadEdges){0});
+        return count;
+    }
+    for(UINT slot=0;slot<count;slot++){
+        JOYINFOEX info;
+        volatile unsigned char *bytes=(volatile unsigned char*)&info;
+        for(unsigned i=0;i<sizeof(info);i++)bytes[i]=0;
+        info.dwSize=sizeof(info);info.dwFlags=0;
+        MMRESULT status=original->poll(slot,&info);
+        if(status!=JOYERR_UNPLUGGED&&status!=MMSYSERR_NODRIVER&&status!=MMSYSERR_BADDEVICEID){
+            note(report,status==JOYERR_NOERROR?"native_route_existing":"native_route_unknown",slot,(ScPadEdges){0});
+            return count;
+        }
+    }
+    if(!sc_pad_session_select_native(0,report)){
+        note(report,"native_route_no_sdl",0,(ScPadEdges){0});
+        return count;
+    }
+    native_route_active=1;
+    note(report,"native_route_sdl",0,(ScPadEdges){0});
+    return 1;
+}
+MMRESULT sc_pad_native_caps(const ScNativeWinmm *original,UINT_PTR slot,LPJOYCAPSA caps,UINT size){
+    if(!native_route_active)return original&&original->caps?original->caps(slot,caps,size):MMSYSERR_NODRIVER;
+    if(!pad.module||pad.thread!=GetCurrentThreadId()||slot!=0)return JOYERR_PARMS;
+    return sc_winmm_caps(&native_port,0,caps,size);
+}
+MMRESULT sc_pad_native_poll(const ScNativeWinmm *original,void *window,UINT slot,LPJOYINFOEX info,ScPadReport report){
+    if(!native_route_active)return original&&original->poll?original->poll(slot,info):MMSYSERR_NODRIVER;
+    if(!pad.module||pad.thread!=GetCurrentThreadId()||slot!=0||!info||info->dwSize!=sizeof(*info))
+        return JOYERR_PARMS;
+    if(info->dwFlags!=0&&info->dwFlags!=0x83)return JOYERR_PARMS;
+    sc_pad_session_tick(window,report);
+    return sc_winmm_poll(&native_port,slot,info);
+}
+
 void sc_pad_session_stop(ScPadReport report){
     if(pad.module){
         ScPadEdges edges={0};
@@ -88,5 +141,6 @@ void sc_pad_session_stop(ScPadReport report){
     }
     sc_winmm_release(&native_port);
     native_selection_attempted=0;
+    native_requested=native_route_decided=native_route_active=0;
     attempted=reported=last_id=last_armed=last_focus=0;
 }

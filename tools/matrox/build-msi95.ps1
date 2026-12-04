@@ -67,10 +67,11 @@ $inputRoot = Join-Path $projectRoot "tools/input"
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "7f141b7d7c590a700cbc9bb13d007255abd8a3a87cec2c18dbeec22390bb1004") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c38e77c8e1e7d4bf300a41a63ac9c8011ed8321a175ae4ed55f7d35175e3447e") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9503dbb7f4b0b76773bf0959e6187f7ccbb0d21bc73b15a3f0588b6868093e9c") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "b55d4a8d2c5234b092425d2e7c4a8049ca4649a307ae5b69c5c8e6f9ceaeb323") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5bc86313fc6fb28ef1b95a6aac6d0f4ec4c574d61f683cd6540c4a798b9f3a8e") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "a97cfd7b6b34b4e55a6aeab3c19d30baca3a5526b38207bc9f0f3de780768e8a") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1fd851cca8236a794eb6acbe634cb6cf2219e3b6a4d34e8cb5fd8330165b9397") { throw "SDL3 WinMM source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_legacy_joy.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9f7433ae567c6649804024444983ca1b16978bfef3c486d5e72c6793f96a0413") { throw "SDL3 legacy joystick source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_native_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "6be01c042d5d82a3ce8cfe3b7ed558a21131aed1985b401baeab011962f0341f") { throw "SDL3 native WinMM dispatch source checksum mismatch" }
 $padObj = Join-Path $build "scorched_sdl3.obj"
 $padSessionObj = Join-Path $build "scorched_pad_session.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj

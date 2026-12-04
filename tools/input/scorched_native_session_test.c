@@ -41,6 +41,75 @@ static void expect(int available,unsigned x,unsigned y,unsigned buttons){
     assert(sc_pad_session_native_snapshot(fixture_window(),&a,&b,&c,NULL)==available);
     assert(a==x&&b==y&&c==buttons);
 }
+
+static UINT real_count;
+static MMRESULT real_result[32];
+static unsigned real_calls,real_caps_calls;
+static UINT WINAPI fixture_count(void){return real_count;}
+static MMRESULT WINAPI fixture_caps(UINT_PTR slot,LPJOYCAPSA caps,UINT size){
+    (void)slot;(void)caps;(void)size;++real_caps_calls;return MMSYSERR_NODRIVER;
+}
+static MMRESULT WINAPI fixture_poll(UINT slot,LPJOYINFOEX info){
+    assert(info&&slot<32u);++real_calls;return real_result[slot];
+}
+static const ScNativeWinmm original_api={fixture_count,fixture_caps,fixture_poll};
+static void test_route(void){
+    JOYCAPSA caps;
+    JOYINFOEX info={0};
+    info.dwSize=sizeof(info);
+    sample=(ScPadSample){.id=10};
+    real_count=2;real_result[0]=JOYERR_UNPLUGGED;real_result[1]=JOYERR_NOERROR;
+    sc_pad_session_begin_early(NULL);
+    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==2);
+    assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==MMSYSERR_NODRIVER&&real_caps_calls==1);
+    assert(sc_pad_native_poll(&original_api,fixture_window(),1,&info,NULL)==JOYERR_NOERROR);
+    real_result[1]=JOYERR_UNPLUGGED;
+    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==3);
+    sc_pad_session_stop(NULL);
+
+    /* Unknown native error must retain the original WinMM route. */
+    real_result[0]=JOYERR_PARMS;
+    sc_pad_session_begin_early(NULL);
+    assert(sc_pad_native_count(&original_api,NULL)==2);
+    assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==MMSYSERR_NODRIVER);
+    sc_pad_session_stop(NULL);
+
+    /* No connected native joystick: one SDL slot, stable capabilities. */
+    real_result[0]=JOYERR_UNPLUGGED;
+    sc_pad_session_begin_early(NULL);
+    assert(sc_pad_native_count(&original_api,NULL)==1);
+    assert(sc_pad_native_count(&original_api,NULL)==1);
+    assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==JOYERR_NOERROR);
+    assert(caps.wXmin==0&&caps.wXmax==65534&&caps.wNumButtons==4);
+    assert(sc_pad_native_caps(&original_api,1,&caps,sizeof(caps))==JOYERR_PARMS);
+    info.dwFlags=0;
+    assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
+    info.dwFlags=0x83;
+    sample.lx=32767;sample.buttons=SP_EAST;
+    assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
+    assert(info.dwXpos==65534&&info.dwYpos==32767&&info.dwButtons==2);
+    foreground=0;
+    assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
+    assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
+    foreground=1;
+    sample=(ScPadSample){0};
+    info.dwFlags=0;
+    assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_UNPLUGGED);
+    info.dwFlags=0x83;
+    assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
+    assert(!info.dwButtons&&info.dwXpos==32767);
+    assert(sc_pad_native_poll(&original_api,fixture_window(),1,&info,NULL)==JOYERR_PARMS);
+    sc_pad_session_stop(NULL);
+    assert(sc_pad_native_count(&original_api,NULL)==2);
+
+    /* Default/off: a ready passive SDL session must never claim a slot. */
+    assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
+    sample=(ScPadSample){.id=11};
+    sc_pad_session_tick(fixture_window(),NULL);
+    assert(sc_pad_native_count(&original_api,NULL)==2);
+    sc_pad_session_stop(NULL);
+}
+
 int main(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
@@ -111,6 +180,7 @@ int main(void){
     expect(1,32767,32767,0);
     sc_pad_session_stop(NULL);
     assert(initializations==3&&shutdowns==3);
+    test_route();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;
 }
