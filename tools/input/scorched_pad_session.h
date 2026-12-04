@@ -7,6 +7,8 @@
 typedef void (*ScPadReport)(const char*,unsigned,unsigned,unsigned,unsigned);
 void sc_pad_session_begin(ScPadReport report);
 void sc_pad_session_begin_early(ScPadReport report);
+/* Experimental verified-game entry: opt-in, game-local WinMM only. */
+void sc_pad_session_begin_game(void *window,ScPadReport report);
 void sc_pad_session_tick(void *window,ScPadReport report);
 /* Native bridge API: same-thread only. Explicit selection before the game's
  * capability cache is created; no global or OS joystick registration. */

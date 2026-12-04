@@ -2,6 +2,7 @@
 #include "scorched_sdl3.h"
 #include "scorched_pad_session.h"
 #include "scorched_native_winmm.h"
+#include "scorched_winmm_binding.h"
 
 static ScSdl3 pad;
 static unsigned attempted,reported,last_id,last_armed,last_focus;
@@ -9,6 +10,11 @@ static wchar_t runtime_path[1024];
 static ScWinmmPort native_port;
 static unsigned native_selection_attempted;
 static unsigned native_requested,native_route_decided,native_route_active;
+static ScWinmmBinding binding;
+static ScNativeWinmm binding_original;
+static HWND binding_window;
+static ScPadReport binding_report;
+static unsigned binding_attempted,binding_installed,binding_live,binding_seen_count,binding_late,binding_seen_caps,binding_seen_poll;
 /* Provisional physical button order only. Original four native action
  * meanings are not yet established. No semantic trigger assumption. */
 static const ScLegacyButtonMap native_map={{SP_SOUTH,SP_EAST,SP_WEST,SP_NORTH}};
@@ -41,6 +47,7 @@ void sc_pad_session_begin_early(ScPadReport report){
 void sc_pad_session_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    if(binding_live)binding_window=hwnd;
     unsigned foreground=hwnd&&GetForegroundWindow()==hwnd&&!IsIconic(hwnd);
     ScPadEdges edges={0};
     if(!attempted&&foreground)sc_pad_session_begin(report);
@@ -130,7 +137,87 @@ MMRESULT sc_pad_native_poll(const ScNativeWinmm *original,void *window,UINT slot
     return sc_winmm_poll(&native_port,slot,info);
 }
 
+
+/* The exact legacy import contract is observed, not inferred from SDL
+ * events. A first capability/position call before count is evidence of
+ * late attachment; do not switch routes for that session. */
+static UINT WINAPI sc_bound_count(void){
+    if(!binding_live||pad.thread!=GetCurrentThreadId())return binding_original.count();
+    unsigned first=!binding_seen_count;
+    binding_seen_count=1;
+    UINT result=binding_late?binding_original.count():sc_pad_native_count(&binding_original,binding_report);
+    if(first)note(binding_report,"native_call_count",result,(ScPadEdges){0});
+    return result;
+}
+static MMRESULT WINAPI sc_bound_caps(UINT_PTR slot,LPJOYCAPSA caps,UINT size){
+    if(!binding_live||pad.thread!=GetCurrentThreadId())return binding_original.caps(slot,caps,size);
+    if(!binding_seen_count&&!binding_late){
+        binding_late=1;note(binding_report,"native_binding_late",0,(ScPadEdges){0});
+    }
+    if(!binding_seen_caps){binding_seen_caps=1;note(binding_report,"native_call_caps",(unsigned)slot,(ScPadEdges){0});}
+    return sc_pad_native_caps(&binding_original,slot,caps,size);
+}
+static MMRESULT WINAPI sc_bound_poll(UINT slot,LPJOYINFOEX info){
+    if(!binding_live||pad.thread!=GetCurrentThreadId())return binding_original.poll(slot,info);
+    if(!binding_seen_count&&!binding_late){
+        binding_late=1;note(binding_report,"native_binding_late",0,(ScPadEdges){0});
+    }
+    if(!binding_seen_poll){binding_seen_poll=1;note(binding_report,"native_call_poll",slot,(ScPadEdges){0});}
+    return sc_pad_native_poll(&binding_original,binding_window,slot,info,binding_report);
+}
+void sc_pad_session_begin_game(void *window,ScPadReport report){
+    sc_pad_session_begin_early(report);
+    if(!native_requested||!pad.module||pad.thread!=GetCurrentThreadId()||binding_attempted)return;
+    binding_attempted=1;
+    binding_report=report;
+    binding_window=(HWND)window;
+    HMODULE exe=GetModuleHandleW(NULL),winmm=GetModuleHandleW(L"winmm.dll"),self=NULL;
+    if(!winmm||!sc_find_game_winmm((unsigned char*)exe,&binding)){
+        note(report,"native_binding_imports_unavailable",0,(ScPadEdges){0});return;
+    }
+    static const char *const names[3]={"joyGetNumDevs","joyGetDevCapsA","joyGetPosEx"};
+    for(unsigned i=0;i<3;i++){
+        binding.original[i]=(DWORD)(uintptr_t)GetProcAddress(winmm,names[i]);
+        if(!binding.original[i]||*binding.slot[i]!=binding.original[i]){
+            note(report,"native_binding_original_mismatch",i,(ScPadEdges){0});return;
+        }
+    }
+    binding_original.count=(UINT (WINAPI *)(void))(uintptr_t)binding.original[0];
+    binding_original.caps=(MMRESULT (WINAPI *)(UINT_PTR,LPJOYCAPSA,UINT))(uintptr_t)binding.original[1];
+    binding_original.poll=(MMRESULT (WINAPI *)(UINT,LPJOYINFOEX))(uintptr_t)binding.original[2];
+    binding.replacement[0]=(DWORD)(uintptr_t)sc_bound_count;
+    binding.replacement[1]=(DWORD)(uintptr_t)sc_bound_caps;
+    binding.replacement[2]=(DWORD)(uintptr_t)sc_bound_poll;
+    /* Keep wrapper code resident even if teardown cannot restore an IAT
+     * slot. No hook remains active after the session is stopped. */
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                         (LPCWSTR)(uintptr_t)sc_bound_count,&self)||
+       !sc_change_game_winmm(&binding,1)){
+        note(report,"native_binding_install_failed",0,(ScPadEdges){0});return;
+    }
+    binding_installed=binding_live=1;
+    note(report,"native_binding_installed",3,(ScPadEdges){0});
+}
+static void sc_stop_game_binding(ScPadReport report){
+    binding_live=0;
+    binding_window=NULL;
+    if(binding_installed){
+        if(!sc_change_game_winmm(&binding,0)){
+            note(report,"native_binding_restore_failed_passthrough",0,(ScPadEdges){0});
+            return;
+        }
+        binding_installed=0;
+        note(report,"native_binding_restored",3,(ScPadEdges){0});
+    }
+    binding_attempted=binding_seen_count=binding_late=binding_seen_caps=binding_seen_poll=0;
+    binding_report=NULL;
+}
+
 void sc_pad_session_stop(ScPadReport report){
+    if(pad.module&&pad.thread!=GetCurrentThreadId()){
+        note(report,"foreign_thread_stop_ignored",pad.id,(ScPadEdges){0});return;
+    }
+    sc_stop_game_binding(report);
     if(pad.module){
         ScPadEdges edges={0};
         unsigned old_id=pad.id;

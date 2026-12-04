@@ -26,3 +26,5 @@ EXPORTS
  GetCurrentThreadId
  GetTickCount64
  GetEnvironmentVariableW
+ VirtualProtect
+ GetModuleHandleExW

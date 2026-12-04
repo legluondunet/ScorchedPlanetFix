@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 # Use the directly reviewable, hash-locked C source committed to the repo.
 $source = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.c")).Path
-$expectedSourceHash = "fd9cfe1ebbd22b973d5000d5ed727c7118838fb8234725ac194a2fc2ebaf507d"
+$expectedSourceHash = "5cd318b423d31d1a1838e7cc4a5643354a4f942aca422a01afbe7407f128f2f4"
 $sourceHash = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($sourceHash -cne $expectedSourceHash) { throw "MSI95 source checksum mismatch: $sourceHash" }
 $waveHeaderHash = (Get-FileHash (Join-Path $sourceRoot "msi_gpu_batch.h") -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -67,11 +67,12 @@ $inputRoot = Join-Path $projectRoot "tools/input"
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "7f141b7d7c590a700cbc9bb13d007255abd8a3a87cec2c18dbeec22390bb1004") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c38e77c8e1e7d4bf300a41a63ac9c8011ed8321a175ae4ed55f7d35175e3447e") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9503dbb7f4b0b76773bf0959e6187f7ccbb0d21bc73b15a3f0588b6868093e9c") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5bc86313fc6fb28ef1b95a6aac6d0f4ec4c574d61f683cd6540c4a798b9f3a8e") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "a97cfd7b6b34b4e55a6aeab3c19d30baca3a5526b38207bc9f0f3de780768e8a") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "129d7f8d36792b28bffe526a01c14a2daf7f2297dde81e47acccc8b2da91accd") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "4ef9820f3f518e51a595d579c2d3f9550a5a9d9ff3f19cef03ceb9e6f568a841") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1fd851cca8236a794eb6acbe634cb6cf2219e3b6a4d34e8cb5fd8330165b9397") { throw "SDL3 WinMM source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_legacy_joy.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9f7433ae567c6649804024444983ca1b16978bfef3c486d5e72c6793f96a0413") { throw "SDL3 legacy joystick source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_native_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "6be01c042d5d82a3ce8cfe3b7ed558a21131aed1985b401baeab011962f0341f") { throw "SDL3 native WinMM dispatch source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm_binding.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "abb37b5d522cf16742fcd75f9cab9b3462f49cc48e4c82f47d08034b75636a3a") { throw "SDL3 WinMM binding source checksum mismatch" }
 $padObj = Join-Path $build "scorched_sdl3.obj"
 $padSessionObj = Join-Path $build "scorched_pad_session.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj
@@ -96,7 +97,7 @@ $apiAliases = @(
     "GetFileAttributesA@4", "GetLastError@0",
     "VirtualAlloc@16", "VirtualFree@12", "AddVectoredExceptionHandler@8",
     "CreateFileMappingA@24", "MapViewOfFile@20", "UnmapViewOfFile@4", "GetCurrentThreadId@0",
-    "VirtualQuery@12", "RegisterClassA@4", "CreateWindowExA@48",
+    "VirtualQuery@12", "VirtualProtect@16", "GetModuleHandleExW@12", "RegisterClassA@4", "CreateWindowExA@48",
     "ShowWindow@8", "UpdateWindow@4", "LoadImageA@24", "SendMessageA@16",
     "PeekMessageA@20",
     "TranslateMessage@4", "DispatchMessageA@4", "DefWindowProcA@16",

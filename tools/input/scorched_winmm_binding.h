@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Scorched Planet PE32 WinMM binding, for the verified game executable only.
+ * Never modifies an on-disk executable, system DLL or unrelated module.
+ * Included by the shared session implementation. */
+#ifndef SCORCHED_WINMM_BINDING_H
+#define SCORCHED_WINMM_BINDING_H
+_Static_assert(sizeof(void*)==4,"Scorched game binding is x86 only");
+
+typedef struct {
+    DWORD *slot[3];
+    DWORD original[3],replacement[3];
+} ScWinmmBinding;
+
+static void *sc_game_range(unsigned char *base,DWORD size,DWORD rva,SIZE_T length){
+    if(rva>size||length>size-rva||!length)return NULL;
+    MEMORY_BASIC_INFORMATION m;
+    unsigned char *p=base+rva;
+    if(VirtualQuery(p,&m,sizeof(m))!=sizeof(m)||m.AllocationBase!=base||
+       m.State!=MEM_COMMIT||(m.Protect&(PAGE_NOACCESS|PAGE_GUARD))||
+       (m.Protect&0xffu)==PAGE_EXECUTE)return NULL;
+    uintptr_t offset=(uintptr_t)p-(uintptr_t)m.BaseAddress;
+    if(offset>m.RegionSize||length>m.RegionSize-offset)return NULL;
+    return p;
+}
+static int sc_game_name(unsigned char *base,DWORD size,DWORD rva,const char *name,int fold){
+    for(DWORD i=0;i<64;i++){
+        if(rva>size||i>=size-rva)return 0;
+        const unsigned char *p=sc_game_range(base,size,rva+i,1);
+        if(!p)return 0;
+        unsigned char c=*p,w=(unsigned char)name[i];
+        if(fold&&c>='A'&&c<='Z')c+=32;
+        if(c!=w)return 0;
+        if(!w)return 1;
+    }
+    return 0;
+}
+static int sc_find_game_winmm(unsigned char *base,ScWinmmBinding *b){
+    if(!base||!b)return 0;
+    IMAGE_DOS_HEADER *dos=sc_game_range(base,4096,0,sizeof(*dos));
+    if(!dos||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<64||
+       dos->e_lfanew>4096-(LONG)sizeof(IMAGE_NT_HEADERS32))return 0;
+    IMAGE_NT_HEADERS32 *nt=sc_game_range(base,4096,(DWORD)dos->e_lfanew,sizeof(*nt));
+    if(!nt||nt->Signature!=IMAGE_NT_SIGNATURE||nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_I386||
+       nt->FileHeader.SizeOfOptionalHeader<sizeof(IMAGE_OPTIONAL_HEADER32)||
+       nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC||
+       nt->OptionalHeader.NumberOfRvaAndSizes<=IMAGE_DIRECTORY_ENTRY_IMPORT)return 0;
+    DWORD size=nt->OptionalHeader.SizeOfImage;
+    if(size<4096||size>32u*1024u*1024u)return 0;
+    IMAGE_DATA_DIRECTORY dir=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if(!dir.VirtualAddress||dir.VirtualAddress>size||dir.Size>size-dir.VirtualAddress)return 0;
+    DWORD *found[3]={NULL,NULL,NULL};
+    unsigned dlls=0,ended=0;
+    static const char *const names[3]={"joyGetNumDevs","joyGetDevCapsA","joyGetPosEx"};
+    for(DWORD i=0;i<dir.Size/sizeof(IMAGE_IMPORT_DESCRIPTOR)&&i<128u;i++){
+        IMAGE_IMPORT_DESCRIPTOR *d=sc_game_range(base,size,dir.VirtualAddress+i*sizeof(*d),sizeof(*d));
+        if(!d)return 0;
+        if(!d->Name&&!d->FirstThunk&&!d->OriginalFirstThunk){ended=1;break;}
+        if(!sc_game_name(base,size,d->Name,"winmm.dll",1))continue;
+        if(++dlls!=1||!d->OriginalFirstThunk||!d->FirstThunk||
+           (d->OriginalFirstThunk&3u)||(d->FirstThunk&3u))return 0;
+        unsigned thunk_end=0;
+        for(DWORD j=0;j<256u;j++){
+            DWORD delta=j*sizeof(DWORD);
+            if(d->OriginalFirstThunk>size||d->FirstThunk>size||
+               delta>size-d->OriginalFirstThunk||delta>size-d->FirstThunk)return 0;
+            DWORD *name=sc_game_range(base,size,d->OriginalFirstThunk+delta,sizeof(DWORD));
+            DWORD *slot=sc_game_range(base,size,d->FirstThunk+delta,sizeof(DWORD));
+            if(!name||!slot)return 0;
+            if(!*name){thunk_end=1;break;}
+            if(*name&IMAGE_ORDINAL_FLAG32)continue;
+            if(*name>size||size-*name<3u)return 0;
+            for(unsigned k=0;k<3;k++)if(sc_game_name(base,size,*name+2,names[k],0)){
+                if(found[k])return 0;
+                found[k]=slot;
+            }
+        }
+        if(!thunk_end)return 0;
+    }
+    if(!ended||dlls!=1||!found[0]||!found[1]||!found[2])return 0;
+    for(unsigned k=0;k<3;k++)b->slot[k]=found[k];
+    return 1;
+}
+/* All three slots must occupy one ordinary data page. Check every original
+ * pointer before changing anything, restore the original protection and
+ * roll back if restoration fails. Called only on the game's input thread. */
+static int sc_change_game_winmm(ScWinmmBinding *b,int install){
+    uintptr_t lo=(uintptr_t)b->slot[0],hi=lo;
+    for(unsigned i=0;i<3;i++){
+        if(!b->slot[i]||((uintptr_t)b->slot[i]&3u)||
+           *b->slot[i]!=(install?b->original[i]:b->replacement[i]))return 0;
+        uintptr_t p=(uintptr_t)b->slot[i];
+        if(p<lo)lo=p;
+        if(p>hi)hi=p;
+    }
+    if((lo>>12)!=(hi>>12))return 0;
+    MEMORY_BASIC_INFORMATION m;
+    SIZE_T length=hi-lo+sizeof(DWORD);
+    if(VirtualQuery((void*)lo,&m,sizeof(m))!=sizeof(m)||m.State!=MEM_COMMIT||
+       m.Type!=MEM_IMAGE||(m.Protect&PAGE_GUARD)||
+       (m.Protect!=PAGE_READONLY&&m.Protect!=PAGE_READWRITE&&m.Protect!=PAGE_WRITECOPY))return 0;
+    DWORD old,ignored;
+    if(!VirtualProtect((void*)lo,length,PAGE_READWRITE,&old))return 0;
+    for(unsigned i=0;i<3;i++)*b->slot[i]=install?b->replacement[i]:b->original[i];
+    if(VirtualProtect((void*)lo,length,old,&ignored))return 1;
+    for(unsigned i=0;i<3;i++)*b->slot[i]=install?b->original[i]:b->replacement[i];
+    (void)VirtualProtect((void*)lo,length,old,&ignored);
+    return 0;
+}
+#endif
