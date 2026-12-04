@@ -10,11 +10,20 @@ static unsigned foreground, minimized, polls, initializations, shutdowns;
 static HWND fixture_window(void){return (HWND)(uintptr_t)1;}
 static HWND fixture_foreground(void){return foreground?fixture_window():NULL;}
 static BOOL fixture_iconic(HWND h){assert(h==fixture_window());return (BOOL)minimized;}
+static unsigned escape_down,escape_up;
+static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
+    assert(h==fixture_window()&&foreground&&!minimized&&key==VK_ESCAPE);
+    if(msg==WM_KEYDOWN){assert((DWORD)flags==0x00010001u);++escape_down;}
+    else{assert(msg==WM_KEYUP&&(DWORD)flags==0xC0010001u);++escape_up;}
+    return TRUE;
+}
+#define PostMessageA fixture_post
 #define GetForegroundWindow fixture_foreground
 #define IsIconic fixture_iconic
 #include "scorched_pad_session.c"
 #undef GetForegroundWindow
 #undef IsIconic
+#undef PostMessageA
 
 int sc_sdl3_init(ScSdl3 *s,const wchar_t *path){
     assert(path&&lstrcmpW(path,L"C:\\test\\SDL3.dll")==0);
@@ -170,6 +179,37 @@ static void test_binding(void){
     info.dwFlags=0x83;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==0&&info.dwYpos==32767&&info.dwButtons==8);
+    /* Start may first be sampled in a native poll; only the outer
+     * boundary delivers it, once, without changing the four native bits. */
+    sample=(ScPadSample){.id=12,.buttons=SP_START};
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
+    assert(!info.dwButtons&&escape_pending&&!escape_down&&!escape_up);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==1&&escape_up==1&&!escape_pending);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==1&&escape_up==1);
+    sample.buttons=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_START;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==2&&escape_up==2);
+    sample.buttons=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_START;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&escape_pending);
+    foreground=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(!escape_pending&&escape_down==2&&escape_up==2);
+    foreground=1;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==2&&escape_up==2);
+    sample.buttons=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_START;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==3&&escape_up==3);
+    sample.buttons=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
     foreground=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&info.dwButtons==0);

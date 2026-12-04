@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! GameFrame adapter to the common native x86 SDL3 input session.
-//! Passive only: no game actions, keyboard events or cursor movement.
+//! SDL3 native joystick plus game-local queued Start/Escape.
 use std::ffi::{c_char,c_void,CStr};
 use std::sync::atomic::{AtomicU32,Ordering};
 
 type Report=extern "C" fn(*const c_char,u32,u32,u32,u32);
 unsafe extern "C" {
     fn sc_pad_session_begin_game(window:*mut c_void,report:Report);
-    fn sc_pad_session_tick(window:*mut c_void,report:Report);
+    fn sc_pad_session_outer_tick(window:*mut c_void,report:Report);
     fn sc_pad_session_stop(report:Report);
 }
 #[link(name="kernel32")]
@@ -47,7 +47,7 @@ pub fn tick(window:crate::win32::HWND){
     if OWNER.load(Ordering::Acquire)!=thread{return;}
     // A missing/destroyed adopted window neutralizes state; never use the
     // renderer's temporary fallback HWND as a game input destination.
-    unsafe{sc_pad_session_tick(hwnd,report);}
+    unsafe{sc_pad_session_outer_tick(hwnd,report);}
 }
 pub fn stop(){
     let thread=unsafe{GetCurrentThreadId()};

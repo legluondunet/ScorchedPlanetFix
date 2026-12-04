@@ -12,7 +12,8 @@ static unsigned native_selection_attempted;
 static unsigned native_requested,native_route_decided,native_route_active;
 static ScWinmmBinding binding;
 static ScNativeWinmm binding_original;
-static HWND binding_window;
+static HWND binding_window,escape_window;
+static unsigned escape_owner,escape_pending,escape_reports;
 static ScPadReport binding_report;
 static unsigned binding_attempted,binding_installed,binding_live,binding_seen_count,binding_late,binding_seen_caps,binding_seen_poll;
 /* Provisional physical button order only. Original four native action
@@ -52,7 +53,12 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     ScPadEdges edges={0};
     if(!attempted&&foreground)sc_pad_session_begin(report);
     if(!pad.module)return;
-    if(!sc_sdl3_poll(&pad,foreground,&edges))return;
+    if(!sc_sdl3_poll(&pad,foreground,&edges)){escape_pending=0;return;}
+    if(!foreground||!pad.state.armed||!native_route_active||!binding_live||
+       (escape_pending&&(escape_owner!=pad.id||escape_window!=hwnd)))escape_pending=0;
+    if(foreground&&pad.state.armed&&native_route_active&&binding_live&&(edges.pressed&SP_START)){
+        escape_pending=1;escape_owner=pad.id;escape_window=hwnd;
+    }
     if(native_port.reserved)
         sc_winmm_update(&native_port,pad.id!=0,&pad.state,&native_map);
     if((pad.id!=last_id||pad.state.armed!=last_armed||foreground!=last_focus||
@@ -60,6 +66,25 @@ void sc_pad_session_tick(void *window,ScPadReport report){
         ++reported;note(report,"sample",pad.id,edges);
     }
     last_id=pad.id;last_armed=pad.state.armed;last_focus=foreground;
+}
+/* Only the outer renderer boundary may consume a Start edge. A queued
+ * game-window Escape pair follows the ordinary message path, without
+ * synchronous re-entry into the guest callback or system-wide key events. */
+void sc_pad_session_outer_tick(void *window,ScPadReport report){
+    HWND hwnd=(HWND)window;
+    if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    sc_pad_session_tick(window,report);
+    if(!escape_pending)return;
+    escape_pending=0;
+    if(!native_route_active||!binding_live||!pad.state.armed||
+       !hwnd||hwnd!=escape_window||pad.id!=escape_owner||
+       GetForegroundWindow()!=hwnd||IsIconic(hwnd))return;
+    BOOL down=PostMessageA(hwnd,WM_KEYDOWN,VK_ESCAPE,(LPARAM)0x00010001u);
+    BOOL up=down?PostMessageA(hwnd,WM_KEYUP,VK_ESCAPE,(LPARAM)0xC0010001u):FALSE;
+    if(escape_reports<32u){
+        ++escape_reports;
+        note(report,down&&up?"escape_queued":"escape_queue_failed",pad.id,(ScPadEdges){0});
+    }
 }
 int sc_pad_session_select_native(unsigned slot,ScPadReport report){
     if(native_selection_attempted)return 0;
@@ -214,5 +239,6 @@ void sc_pad_session_stop(ScPadReport report){
     sc_winmm_release(&native_port);
     native_selection_attempted=0;
     native_requested=native_route_decided=native_route_active=0;
+    escape_pending=escape_owner=escape_reports=0;escape_window=NULL;
     attempted=reported=last_id=last_armed=last_focus=0;
 }

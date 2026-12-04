@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Renderer-neutral passive SDL3 hook. No Windows header dependency here.
+ * Renderer-neutral SDL3 session. No Windows header dependency here.
  * Call only on the owning game's outer input/render thread, never DllMain.
  * report(kind,id,held,pressed,released) receives bounded diagnostic events. */
 #ifndef SCORCHED_PAD_SESSION_H
@@ -10,6 +10,8 @@ void sc_pad_session_begin_early(ScPadReport report);
 /* Experimental verified-game entry: opt-in, game-local WinMM only. */
 void sc_pad_session_begin_game(void *window,ScPadReport report);
 void sc_pad_session_tick(void *window,ScPadReport report);
+/* Outer safe render/input boundary: consume the queued Start/Escape edge. */
+void sc_pad_session_outer_tick(void *window,ScPadReport report);
 /* Native bridge API: same-thread only. Explicit selection before the game's
  * capability cache is created; no global or OS joystick registration. */
 int sc_pad_session_select_native(unsigned slot,ScPadReport report);

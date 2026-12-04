@@ -1633,10 +1633,10 @@ static void preview_present(void){
         }
     }
     if(!g_preview)return;
-    /* Passive SDL3 sampling only after the outer message pump returns.
-     * No dispatch of game actions, no synthetic keys or cursor movement. */
+    /* SDL3 sample and queue Start/Escape only at the outer boundary.
+     * Never enter the original callback synchronously from rendering. */
     if(g_endframe_depth==1u&&g_guest_callback_depth==0u&&!g_shutdown_started)
-        sc_pad_session_tick(g_preview,pad_report);
+        sc_pad_session_outer_tick(g_preview,pad_report);
     /* Initialize lazily on the rendering thread, after window creation and
      * outside the guest message callback. Never draw GDI into a live Vulkan
      * swapchain. Failed initialization or presentation keeps native game
