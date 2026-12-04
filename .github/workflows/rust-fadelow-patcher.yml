@@ -135,6 +135,23 @@ jobs:
       - name: Rust build cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Build private x86 SDL3 input library for GameFrame
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'scorched-pad-lib'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $adapter = Join-Path $dir 'scorched_sdl3.obj'
+          $session = Join-Path $dir 'scorched_pad_session.obj'
+          $lib = Join-Path $dir 'scorched_pad.lib'
+          clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c tools/input/scorched_sdl3.c -o $adapter
+          if ($LASTEXITCODE -ne 0) { throw 'SDL3 adapter x86 compilation failed' }
+          clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c tools/input/scorched_pad_session.c -o $session
+          if ($LASTEXITCODE -ne 0) { throw 'SDL3 session x86 compilation failed' }
+          lld-link /lib /MACHINE:X86 "/OUT:$lib" $adapter $session
+          if ($LASTEXITCODE -ne 0) { throw 'SDL3 private static library failed' }
+          "SCORCHED_PAD_LIB_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Apply pinned Scorched-specific native window and 60 FPS fixes
         shell: pwsh
         run: |

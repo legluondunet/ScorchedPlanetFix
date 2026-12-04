@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! GameFrame adapter to the common native x86 SDL3 input session.
+//! Passive only: no game actions, keyboard events or cursor movement.
+use std::ffi::{c_char,c_void,CStr};
+use std::sync::atomic::{AtomicU32,Ordering};
+
+type Report=extern "C" fn(*const c_char,u32,u32,u32,u32);
+unsafe extern "C" {
+    fn sc_pad_session_tick(window:*mut c_void,report:Report);
+    fn sc_pad_session_stop(report:Report);
+}
+#[link(name="kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThreadId()->u32;
+}
+#[link(name="user32")]
+unsafe extern "system" {
+    fn GetWindowThreadProcessId(window:*mut c_void,pid:*mut u32)->u32;
+}
+static OWNER:AtomicU32=AtomicU32::new(0);
+
+extern "C" fn report(kind:*const c_char,id:u32,held:u32,pressed:u32,released:u32){
+    if kind.is_null(){return;}
+    let kind=unsafe{CStr::from_ptr(kind)}.to_string_lossy();
+    shim::log::write(format_args!(
+        "SDL3_PAD mode=observe event={kind} id={id} held=0x{held:08X} pressed=0x{pressed:08X} released=0x{released:08X}"
+    ));
+}
+
+pub fn tick(window:crate::win32::HWND){
+    let hwnd=window as *mut c_void;
+    let thread=unsafe{GetCurrentThreadId()};
+    if !hwnd.is_null(){
+        if unsafe{GetWindowThreadProcessId(hwnd,std::ptr::null_mut())}!=thread{return;}
+        let _=OWNER.compare_exchange(0,thread,Ordering::AcqRel,Ordering::Acquire);
+    }
+    if OWNER.load(Ordering::Acquire)!=thread{return;}
+    // A missing/destroyed adopted window neutralizes state; never use the
+    // renderer's temporary fallback HWND as a game input destination.
+    unsafe{sc_pad_session_tick(hwnd,report);}
+}
+pub fn stop(){
+    let thread=unsafe{GetCurrentThreadId()};
+    if OWNER.load(Ordering::Acquire)!=thread{return;}
+    unsafe{sc_pad_session_stop(report);}
+    OWNER.store(0,Ordering::Release);
+}

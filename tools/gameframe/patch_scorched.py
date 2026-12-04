@@ -607,7 +607,45 @@ mod tests {
             '            crate::gl::check(gl, "in the frame");',
             '            overlay.draw(gl, lfb, cw, ch, x0, y0, vw, vh);\n            crate::gl::check(gl, "in the frame");')
 
-    print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay")
+    # The exact same C input adapter used by Matrox is linked as a private
+    # static x86 library. This does not add a Glide export or a DLL import
+    # of SDL3; runtime loading is still optional and launcher-authorized.
+    replace("lib.rs", "#[cfg(windows)]\nmod window;",
+            "#[cfg(windows)]\nmod window;\n#[cfg(windows)]\nmod scorched_pad;")
+    replace("window.rs", "static ADOPTED: AtomicUsize = AtomicUsize::new(0);",
+            """static ADOPTED: AtomicUsize = AtomicUsize::new(0);
+pub fn scorched_pad_window() -> HWND {
+    let hwnd=ADOPTED.load(Ordering::Relaxed) as HWND;
+    if !hwnd.is_null() && unsafe { IsWindow(hwnd) }!=0 { hwnd }
+    else { null_mut() }
+}""")
+    replace("api/sst.rs",
+            "    push(Cmd::Swap);\n    flush();\n    limit_scorched_fps();",
+            "    crate::scorched_pad::tick(crate::window::scorched_pad_window());\n    push(Cmd::Swap);\n    flush();\n    limit_scorched_fps();")
+    replace("api/sst.rs", '    shim::call!("grGlideShutdown");\n    flush();',
+            '    shim::call!("grGlideShutdown");\n    crate::scorched_pad::stop();\n    flush();')
+    # Explicit native library search via a build script in this ephemeral
+    # checkout. No new Cargo crate or dependency resolution is needed.
+    build = ROOT.parent / "build.rs"
+    if build.exists():
+        raise RuntimeError("Unexpected upstream Glide build.rs")
+    build.write_text("""fn main() {
+    println!("cargo:rerun-if-env-changed=SCORCHED_PAD_LIB_DIR");
+    let path=std::env::var("SCORCHED_PAD_LIB_DIR")
+        .expect("Scorched SDL3 private static library directory missing");
+    let library=std::path::Path::new(&path).join("scorched_pad.lib");
+    assert!(library.is_file(), "Scorched SDL3 private static library missing");
+    println!("cargo:rerun-if-changed={}",library.display());
+    println!("cargo:rustc-link-search=native={path}");
+    println!("cargo:rustc-link-lib=static=scorched_pad");
+    println!("cargo:rustc-link-lib=kernel32");
+    println!("cargo:rustc-link-lib=user32");
+}
+""", encoding="utf-8")
+    (ROOT / "scorched_pad.rs").write_text(
+        (Path(__file__).resolve().parent / "scorched_pad.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
         text=(ROOT/file).read_text()
         if "ChangeDisplaySettings" in text:
