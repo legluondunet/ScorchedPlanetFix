@@ -18,13 +18,17 @@ static unsigned escape_owner,escape_pending,escape_reports;
 static unsigned extra_pending,pointer_reports,native_polls,native_value_reports;
 static DWORD pointer_tick;
 static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
+/* 9 means no camera selected by this session yet. */
+static unsigned camera_index=9u;
 static ScLegacyJoy last_native_value;
-static const unsigned extra_mask=SP_BACK|SP_LB|SP_RB|SP_RSTICK|SP_SOUTH|SP_EAST;
+static const unsigned extra_mask=SP_BACK|SP_RB|SP_RSTICK|SP_WEST|SP_NORTH|SP_LT|SP_RT;
 static ScPadReport binding_report;
 static unsigned binding_attempted,binding_installed,binding_live,binding_seen_count,binding_late,binding_seen_caps,binding_seen_poll;
-/* Provisional physical button order only. Original four native action
- * meanings are not yet established. No semantic trigger assumption. */
-static const ScLegacyButtonMap native_map={{SP_SOUTH,SP_EAST,SP_WEST,SP_NORTH}};
+/* Maintainer verified South = fire and East = acceleration with the
+ * previous face-button layout. Keep native fire, move acceleration to
+ * LB, and reserve West/North for their documented keyboard actions.
+ * Do not duplicate the unqualified third/fourth native actions. */
+static const ScLegacyButtonMap native_map={{SP_SOUTH,SP_LB,0,0}};
 
 static void note(ScPadReport report,const char *kind,unsigned id,ScPadEdges e){
     if(report)report(kind,id,e.held,e.pressed,e.released);
@@ -63,6 +67,7 @@ void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
     unsigned next=menu_hits>=2;
     if(next==menu_active)return;
     menu_active=next;menu_rearm=1;pointer_tick=0;
+    if(next)camera_index=9u;
     escape_pending=extra_pending=0;
     if(menu_reports<64u){++menu_reports;note(report,next?"menu_context_enter":"menu_context_leave",pad.id,(ScPadEdges){0});}
 }
@@ -85,7 +90,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
         escape_pending=extra_pending=0;
     }
     if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
-    unsigned allowed=menu_active?(SP_SOUTH|SP_EAST):(extra_mask&~(SP_SOUTH|SP_EAST));
+    unsigned allowed=menu_active?(SP_SOUTH|SP_EAST):extra_mask;
     if(foreground&&pad.state.armed&&!menu_rearm&&native_route_active&&binding_live&&
        (edges.pressed&(SP_START|allowed))){
         if(edges.pressed&SP_START)escape_pending=1;
@@ -94,15 +99,6 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     if(native_port.reserved){
         sc_winmm_update(&native_port,pad.id!=0,menu_active||menu_rearm?NULL:&pad.state,&native_map);
-        /* Experimental ergonomic aliases: L2/LT mirrors native face
-         * button 1 (South), R2/RT mirrors button 2 (East). Preserve all
-         * existing bindings and axes. Both trigger bits are held states,
-         * not one-shot messages; actual game action order needs physical
-         * verification. Menu/focus/neutral gates also apply to aliases. */
-        if(foreground&&!menu_active&&!menu_rearm&&pad.id&&pad.state.armed&&native_port.connected){
-            if(pad.state.analog&SP_LT)native_port.value.buttons|=1u;
-            if(pad.state.analog&SP_RT)native_port.value.buttons|=2u;
-        }
         if(native_waiting&&pad.id){
             native_waiting=0;
             note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});
@@ -156,12 +152,25 @@ static void pointer_click(HWND hwnd,ScPadReport report){
     BOOL up=down?PostMessageA(hwnd,WM_LBUTTONUP,0,coords):FALSE;
     note(report,down&&up?"pointer_click_queued":"pointer_click_failed",pad.id,(ScPadEdges){0});
 }
-static void queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadReport report){
-    if(GetAsyncKeyState((int)key)&0x8000)return;
+static BOOL queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadReport report){
+    if(GetAsyncKeyState((int)key)&0x8000)return FALSE;
     BOOL down=PostMessageA(hwnd,WM_KEYDOWN,key,(LPARAM)(scan|1u));
     BOOL up=down?PostMessageA(hwnd,WM_KEYUP,key,(LPARAM)(scan|0xC0000001u)):FALSE;
     if(escape_reports<64u){
         ++escape_reports;note(report,down&&up?event:"action_queue_failed",pad.id,(ScPadEdges){0});
+    }
+    return down&&up;
+}
+static void camera_step(HWND hwnd,unsigned extra,ScPadReport report){
+    unsigned direction=extra&(SP_LT|SP_RT);
+    if(!direction||direction==(SP_LT|SP_RT)||
+       (pad.state.held&(SP_LT|SP_RT))==(SP_LT|SP_RT))return;
+    unsigned next=camera_index>=9u?(direction==SP_LT?8u:0u):
+        (camera_index+(direction==SP_LT?8u:1u))%9u;
+    if(queue_key(hwnd,VK_F1+next,(0x3Bu+next)<<16,
+                 direction==SP_LT?"camera_previous_queued":"camera_next_queued",report)){
+        camera_index=next;
+        note(report,"camera_selected",next+1u,(ScPadEdges){0});
     }
 }
 /* Consume queued edges only at the outer renderer boundary, never within
@@ -188,11 +197,13 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         if(extra&SP_EAST)note(report,"menu_back_unverified",pad.id,(ScPadEdges){0});
         return;
     }
-    /* Shoulder buttons expose the documented default passenger hatch
-     * and vehicle transformation commands. Back/Share opens the map. */
-    if(extra&SP_LB)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
+    /* Face and shoulder actions use documented default bindings.
+     * LB acceleration and South fire remain independent held native bits. */
+    if(extra&SP_NORTH)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
+    if(extra&SP_WEST)queue_key(hwnd,VK_SPACE,0x00390000u,"turn_queued",report);
     if(extra&SP_RB)queue_key(hwnd,VK_END,0x014F0000u,"transform_queued",report);
     if(extra&SP_BACK)queue_key(hwnd,VK_TAB,0x000F0000u,"map_queued",report);
+    camera_step(hwnd,extra,report);
     if(extra&SP_RSTICK)pointer_click(hwnd,report);
 }
 int sc_pad_session_select_native(unsigned slot,ScPadReport report){
@@ -382,5 +393,6 @@ void sc_pad_session_stop(ScPadReport report){
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
     pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
     menu_active=menu_hits=menu_rearm=menu_reports=0;
+    camera_index=9u;
     attempted=reported=last_id=last_armed=last_focus=0;
 }

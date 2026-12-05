@@ -11,6 +11,7 @@ static HWND fixture_window(void){return (HWND)(uintptr_t)1;}
 static HWND fixture_foreground(void){return foreground?fixture_window():NULL;}
 static BOOL fixture_iconic(HWND h){assert(h==fixture_window());return (BOOL)minimized;}
 static unsigned escape_down,escape_up,extra_down,extra_up,pointer_moves,pointer_down,pointer_up;
+static unsigned hatch_down,turn_down,camera_down,camera_up,last_camera;
 static POINT fixture_cursor={100,100};
 static BOOL fixture_get_cursor(LPPOINT p){*p=fixture_cursor;return TRUE;}
 static BOOL fixture_screen(HWND h,LPPOINT p){assert(h==fixture_window());(void)p;return TRUE;}
@@ -25,8 +26,18 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
         if(msg==WM_KEYDOWN){assert((DWORD)flags==0x00010001u);++escape_down;}
         else{assert(msg==WM_KEYUP&&(DWORD)flags==0xC0010001u);++escape_up;}
     }else{
-        assert(key==VK_HOME||key==VK_END||key==VK_TAB);
-        if(msg==WM_KEYDOWN)++extra_down;
+        if(key>=VK_F1&&key<=VK_F9){
+            assert(((DWORD)flags&0x00ff0000u)==((0x3Bu+key-VK_F1)<<16));
+            if(msg==WM_KEYDOWN){++camera_down;last_camera=(unsigned)(key-VK_F1+1u);}
+            else{assert(msg==WM_KEYUP);++camera_up;}
+            return TRUE;
+        }
+        assert(key==VK_HOME||key==VK_END||key==VK_TAB||key==VK_SPACE);
+        if(msg==WM_KEYDOWN){
+            ++extra_down;
+            if(key==VK_HOME)++hatch_down;
+            if(key==VK_SPACE)++turn_down;
+        }
         else{assert(msg==WM_KEYUP);++extra_up;}
     }
     return TRUE;
@@ -116,7 +127,7 @@ static void test_route(void){
     info.dwFlags=0;
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
     info.dwFlags=0x83;
-    sample.lx=32767;sample.buttons=SP_EAST;
+    sample.lx=32767;sample.buttons=SP_LB;
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
     assert(info.dwXpos==65534&&info.dwYpos==32767&&info.dwButtons==2);
     foreground=0;
@@ -145,7 +156,7 @@ static void test_route(void){
     info.dwFlags=0x83;
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
-    sample=(ScPadSample){.id=13,.buttons=SP_EAST,.lx=32767};
+    sample=(ScPadSample){.id=13,.buttons=SP_LB,.lx=32767};
     info.dwFlags=0;
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR&&!native_waiting);
     info.dwFlags=0x83;
@@ -153,7 +164,7 @@ static void test_route(void){
     assert(info.dwXpos==32767&&!info.dwButtons);
     sample=(ScPadSample){.id=13};
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
-    sample.lx=32767;sample.buttons=SP_EAST;
+    sample.lx=32767;sample.buttons=SP_LB;
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
     assert(info.dwXpos==65534&&info.dwButtons==2);
     assert(sc_pad_native_count(&original_api,NULL)==1);
@@ -240,10 +251,10 @@ static void test_binding(void){
     assert(fixture_import_caps(0,&caps,sizeof(caps))==JOYERR_NOERROR);
     info.dwSize=sizeof(info);info.dwFlags=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
-    sample.lx=-32768;sample.buttons=SP_NORTH;
+    sample.lx=-32768;sample.buttons=SP_SOUTH;
     info.dwFlags=0x83;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
-    assert(info.dwXpos==0&&info.dwYpos==32767&&info.dwButtons==8);
+    assert(info.dwXpos==0&&info.dwYpos==32767&&info.dwButtons==1);
     /* Start may first be sampled in a native poll; only the outer
      * boundary delivers it, once, without changing the four native bits. */
     sample=(ScPadSample){.id=12,.buttons=SP_START};
@@ -278,11 +289,12 @@ static void test_binding(void){
     sample.rx=32767;sample.ry=-32768;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_moves==1&&fixture_cursor.x==114&&fixture_cursor.y==86);
-    sample.rx=sample.ry=0;sample.buttons=SP_RSTICK|SP_LB|SP_RB|SP_BACK;
+    sample.rx=sample.ry=0;sample.buttons=SP_RSTICK|SP_NORTH|SP_WEST|SP_RB|SP_BACK;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(pointer_down==1&&pointer_up==1&&extra_down==3&&extra_up==3);
+    assert(pointer_down==1&&pointer_up==1&&extra_down==4&&extra_up==4);
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(pointer_down==1&&pointer_up==1&&extra_down==3&&extra_up==3);
+    assert(pointer_down==1&&pointer_up==1&&extra_down==4&&extra_up==4);
     sample.buttons=0;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     /* A lone icon cannot establish a menu, even over many frames. */
@@ -297,11 +309,14 @@ static void test_binding(void){
     assert(menu_active&&menu_rearm);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(!menu_rearm);
-    /* Triggers never reach the native joystick in menu context. */
+    /* Flight actions and cameras are suppressed in menu context. */
+    sample.buttons=SP_LB|SP_NORTH|SP_WEST;
     sample.lt=sample.rt=32767;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
-    sample.lt=sample.rt=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(!camera_down&&hatch_down==1&&turn_down==1);
+    sample.buttons=0;sample.lt=sample.rt=0;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     /* Physical log: New Game and Quit each hide one of the two icons.
      * Remain in the same context indefinitely without rearming. */
@@ -317,7 +332,7 @@ static void test_binding(void){
     assert(pointer_down==2&&escape_down==3);
     sample.buttons=SP_RSTICK|SP_LB;
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(pointer_down==2&&extra_down==3);
+    assert(pointer_down==2&&extra_down==4);
     sc_pad_session_menu_evidence(2,NULL);
     for(unsigned i=0;i<120;i++)sc_pad_session_menu_evidence(1,NULL);
     assert(menu_active&&!menu_rearm);
@@ -333,33 +348,64 @@ static void test_binding(void){
     assert(info.dwXpos==65534&&info.dwButtons==1);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==2&&pointer_moves==2);
-    /* Steer and hold either trigger independently, then both. Face
-     * aliases combine with triggers rather than cancel each other. */
-    sample.buttons=0;sample.ly=-32768;sample.lt=32767;
+    /* Flight and fire are independent held native bits, never pulses. */
+    sample.buttons=SP_LB;sample.ly=-32768;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
-    assert(info.dwXpos==65534&&info.dwYpos==0&&info.dwButtons==1);
-    sample.rt=32767;
+    assert(info.dwXpos==65534&&info.dwYpos==0&&info.dwButtons==2);
+    sample.buttons=SP_LB|SP_SOUTH;
     for(unsigned i=0;i<8;i++){
         assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
         assert(info.dwXpos==65534&&info.dwYpos==0&&info.dwButtons==3);
+        sc_pad_session_outer_tick(fixture_window(),NULL);
     }
+    assert(hatch_down==1&&turn_down==1);
+    sample.buttons=SP_SOUTH;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==1);
+    sample.buttons=SP_LB;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
+    sample.buttons=SP_EAST;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    sample.buttons=SP_LB|SP_SOUTH;
+    sample.rt=32767;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(camera_down==1&&camera_up==1&&last_camera==1);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(camera_down==1);
+    sample.rt=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.lt=32767;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(camera_down==2&&camera_up==2&&last_camera==9);
     sample.lt=0;
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
-    sample.buttons=SP_EAST;sample.rt=0;
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
-    sample.buttons=0;
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==0);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.rt=32767;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(camera_down==3&&last_camera==1);
+    sample.rt=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
     sample.lt=sample.rt=32767;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(camera_down==3);
+    sample.lt=sample.rt=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    for(unsigned i=2;i<=9;i++){
+        sample.rt=32767;sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(last_camera==i);
+        sample.rt=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    }
+    assert(camera_down==11&&camera_up==11);
+    sample.buttons=SP_LB|SP_SOUTH;
     foreground=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&info.dwButtons==0);
     foreground=1;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==0);
-    sample.lt=sample.rt=sample.lx=sample.ly=0;
+    sample.buttons=0;sample.lx=sample.ly=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==0);
-    sample.rt=32767;
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
-    sample.rt=0;
+    sample.buttons=SP_LB|SP_SOUTH;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
+    sample.buttons=0;
     sc_pad_session_stop(NULL);
     assert(!binding_installed&&fixture_import_count()==before);
 }
@@ -388,7 +434,7 @@ int main(void){
     sample=(ScPadSample){.id=7};
     expect(1,32767,32767,0);
     sample=(ScPadSample){.id=7,.buttons=SP_SOUTH|SP_NORTH,.lx=32767,.ly=-32768};
-    expect(1,65534,0,9);
+    expect(1,65534,0,1);
 
     /* Alt-Tab or minimize clears controls; resume requires neutral. */
     foreground=0;
@@ -397,7 +443,7 @@ int main(void){
     expect(1,32767,32767,0);
     sample=(ScPadSample){.id=7};
     expect(1,32767,32767,0);
-    sample.buttons=SP_EAST;sample.ly=32767;
+    sample.buttons=SP_LB;sample.ly=32767;
     expect(1,32767,65534,2);
     minimized=1;
     expect(1,32767,32767,0);
@@ -406,7 +452,7 @@ int main(void){
     sample=(ScPadSample){.id=7};
     expect(1,32767,32767,0);
     sample.buttons=SP_WEST;
-    expect(1,32767,32767,4);
+    expect(1,32767,32767,0);
 
     /* Disconnect and replacement never leak the old controller's holds. */
     sample=(ScPadSample){0};
@@ -416,7 +462,7 @@ int main(void){
     sample.buttons=0;
     expect(1,32767,32767,0);
     sample.buttons=SP_NORTH;
-    expect(1,32767,32767,8);
+    expect(1,32767,32767,0);
     sc_pad_session_stop(NULL);
     assert(shutdowns==1);
     expect(0,32767,32767,0);
