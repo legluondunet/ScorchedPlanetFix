@@ -94,6 +94,15 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     if(native_port.reserved){
         sc_winmm_update(&native_port,pad.id!=0,menu_active||menu_rearm?NULL:&pad.state,&native_map);
+        /* Experimental ergonomic aliases: L2/LT mirrors native face
+         * button 1 (South), R2/RT mirrors button 2 (East). Preserve all
+         * existing bindings and axes. Both trigger bits are held states,
+         * not one-shot messages; actual game action order needs physical
+         * verification. Menu/focus/neutral gates also apply to aliases. */
+        if(foreground&&!menu_active&&!menu_rearm&&pad.id&&pad.state.armed&&native_port.connected){
+            if(pad.state.analog&SP_LT)native_port.value.buttons|=1u;
+            if(pad.state.analog&SP_RT)native_port.value.buttons|=2u;
+        }
         if(native_waiting&&pad.id){
             native_waiting=0;
             note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});

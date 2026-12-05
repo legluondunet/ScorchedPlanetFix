@@ -297,6 +297,12 @@ static void test_binding(void){
     assert(menu_active&&menu_rearm);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(!menu_rearm);
+    /* Triggers never reach the native joystick in menu context. */
+    sample.lt=sample.rt=32767;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
+    assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
+    sample.lt=sample.rt=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
     /* Physical log: New Game and Quit each hide one of the two icons.
      * Remain in the same context indefinitely without rearming. */
     for(unsigned i=0;i<120;i++)sc_pad_session_menu_evidence(1,NULL);
@@ -327,12 +333,33 @@ static void test_binding(void){
     assert(info.dwXpos==65534&&info.dwButtons==1);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==2&&pointer_moves==2);
-    sample.lx=0;sample.buttons=0;
-    sc_pad_session_outer_tick(fixture_window(),NULL);
+    /* Steer and hold either trigger independently, then both. Face
+     * aliases combine with triggers rather than cancel each other. */
+    sample.buttons=0;sample.ly=-32768;sample.lt=32767;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
+    assert(info.dwXpos==65534&&info.dwYpos==0&&info.dwButtons==1);
+    sample.rt=32767;
+    for(unsigned i=0;i<8;i++){
+        assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
+        assert(info.dwXpos==65534&&info.dwYpos==0&&info.dwButtons==3);
+    }
+    sample.lt=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
+    sample.buttons=SP_EAST;sample.rt=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
+    sample.buttons=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==0);
+    sample.lt=sample.rt=32767;
     foreground=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&info.dwButtons==0);
     foreground=1;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==0);
+    sample.lt=sample.rt=sample.lx=sample.ly=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==0);
+    sample.rt=32767;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
+    sample.rt=0;
     sc_pad_session_stop(NULL);
     assert(!binding_installed&&fixture_import_count()==before);
 }
