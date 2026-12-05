@@ -29,6 +29,9 @@ int main(void){
     expect(&s,1,&p,0,0,0); /* alt-tab: no stale held inputs */
     p=(ScPadSample){.id=7,.rx=9000};expect(&s,1,&p,0,0,0);
     p.rx=0;expect(&s,1,&p,0,0,0);
+    p.rx=32767;p.ry=-32768;expect(&s,1,&p,0,0,0);
+    assert(s.rx==32767&&s.ry==-32768);
+    p.rx=p.ry=0;
     p.lt=16000;expect(&s,1,&p,SP_LT,SP_LT,0);
     p.lt=9999;expect(&s,1,&p,0,0,SP_LT);
     p.buttons=SP_EAST;expect(&s,1,&p,SP_EAST,SP_EAST,0);

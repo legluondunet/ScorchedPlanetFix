@@ -23,3 +23,8 @@ EXPORTS
  IsIconic
  GetForegroundWindow
  PostMessageA
+ GetCursorPos
+ SetCursorPos
+ ScreenToClient
+ ClientToScreen
+ GetAsyncKeyState

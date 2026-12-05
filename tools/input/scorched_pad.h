@@ -18,7 +18,7 @@ typedef struct {
     uint32_t owner,held,analog;unsigned armed;
     /* Retain native axis precision and the physical D-pad separately from
      * digitized directions. Cleared on focus loss or controller change. */
-    int16_t lx,ly;
+    int16_t lx,ly,rx,ry;
     uint32_t physical;
 } ScPadState;
 typedef struct {uint32_t held,pressed,released;} ScPadEdges;
@@ -51,7 +51,7 @@ static inline ScPadEdges sc_pad_step(ScPadState *s,int foreground,const ScPadSam
                 sc_pad_direction(p->ly,s->analog,SP_UP,SP_DOWN)|
                 sc_pad_trigger(p->lt,s->analog,SP_LT)|sc_pad_trigger(p->rt,s->analog,SP_RT);
             s->analog=analog;
-            s->lx=p->lx;s->ly=p->ly;
+            s->lx=p->lx;s->ly=p->ly;s->rx=p->rx;s->ry=p->ry;
             s->physical=p->buttons&SP_BUTTONS;
             next=(p->buttons&SP_BUTTONS)|analog;
             /* A D-pad and a stick represent the same semantic direction.

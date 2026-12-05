@@ -10,20 +10,46 @@ static unsigned foreground, minimized, polls, initializations, shutdowns;
 static HWND fixture_window(void){return (HWND)(uintptr_t)1;}
 static HWND fixture_foreground(void){return foreground?fixture_window():NULL;}
 static BOOL fixture_iconic(HWND h){assert(h==fixture_window());return (BOOL)minimized;}
-static unsigned escape_down,escape_up;
+static unsigned escape_down,escape_up,extra_down,extra_up,pointer_moves,pointer_down,pointer_up;
+static POINT fixture_cursor={100,100};
+static BOOL fixture_get_cursor(LPPOINT p){*p=fixture_cursor;return TRUE;}
+static BOOL fixture_screen(HWND h,LPPOINT p){assert(h==fixture_window());(void)p;return TRUE;}
+static BOOL fixture_rect(HWND h,LPRECT r){assert(h==fixture_window());*r=(RECT){0,0,640,480};return TRUE;}
+static BOOL fixture_set_cursor(int x,int y){fixture_cursor=(POINT){x,y};++pointer_moves;return TRUE;}
+static SHORT fixture_async(int key){(void)key;return 0;}
 static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
-    assert(h==fixture_window()&&foreground&&!minimized&&key==VK_ESCAPE);
-    if(msg==WM_KEYDOWN){assert((DWORD)flags==0x00010001u);++escape_down;}
-    else{assert(msg==WM_KEYUP&&(DWORD)flags==0xC0010001u);++escape_up;}
+    assert(h==fixture_window()&&foreground&&!minimized);
+    if(msg==WM_LBUTTONDOWN){assert(key==MK_LBUTTON);++pointer_down;return TRUE;}
+    if(msg==WM_LBUTTONUP){assert(!key);++pointer_up;return TRUE;}
+    if(key==VK_ESCAPE){
+        if(msg==WM_KEYDOWN){assert((DWORD)flags==0x00010001u);++escape_down;}
+        else{assert(msg==WM_KEYUP&&(DWORD)flags==0xC0010001u);++escape_up;}
+    }else{
+        assert(key==VK_HOME||key==VK_END||key==VK_TAB);
+        if(msg==WM_KEYDOWN)++extra_down;
+        else{assert(msg==WM_KEYUP);++extra_up;}
+    }
     return TRUE;
 }
 #define PostMessageA fixture_post
+#define GetCursorPos fixture_get_cursor
+#define ScreenToClient fixture_screen
+#define ClientToScreen fixture_screen
+#define GetClientRect fixture_rect
+#define SetCursorPos fixture_set_cursor
+#define GetAsyncKeyState fixture_async
 #define GetForegroundWindow fixture_foreground
 #define IsIconic fixture_iconic
 #include "scorched_pad_session.c"
 #undef GetForegroundWindow
 #undef IsIconic
 #undef PostMessageA
+#undef GetCursorPos
+#undef ScreenToClient
+#undef ClientToScreen
+#undef GetClientRect
+#undef SetCursorPos
+#undef GetAsyncKeyState
 
 int sc_sdl3_init(ScSdl3 *s,const wchar_t *path){
     assert(path&&lstrcmpW(path,L"C:\\test\\SDL3.dll")==0);
@@ -208,6 +234,16 @@ static void test_binding(void){
     sample.buttons=SP_START;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(escape_down==3&&escape_up==3);
+    sample.buttons=0;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.rx=32767;sample.ry=-32768;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_moves==1&&fixture_cursor.x==114&&fixture_cursor.y==86);
+    sample.rx=sample.ry=0;sample.buttons=SP_RSTICK|SP_LB|SP_RB|SP_BACK;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_down==1&&pointer_up==1&&extra_down==3&&extra_up==3);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_down==1&&pointer_up==1&&extra_down==3&&extra_up==3);
     sample.buttons=0;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     foreground=0;

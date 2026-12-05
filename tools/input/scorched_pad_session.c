@@ -14,6 +14,10 @@ static ScWinmmBinding binding;
 static ScNativeWinmm binding_original;
 static HWND binding_window,escape_window;
 static unsigned escape_owner,escape_pending,escape_reports;
+static unsigned extra_pending,pointer_reports,native_polls,native_value_reports;
+static DWORD pointer_tick;
+static ScLegacyJoy last_native_value;
+static const unsigned extra_mask=SP_BACK|SP_LB|SP_RB|SP_RSTICK;
 static ScPadReport binding_report;
 static unsigned binding_attempted,binding_installed,binding_live,binding_seen_count,binding_late,binding_seen_caps,binding_seen_poll;
 /* Provisional physical button order only. Original four native action
@@ -53,11 +57,16 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     ScPadEdges edges={0};
     if(!attempted&&foreground)sc_pad_session_begin(report);
     if(!pad.module)return;
-    if(!sc_sdl3_poll(&pad,foreground,&edges)){escape_pending=0;return;}
+    if(!sc_sdl3_poll(&pad,foreground,&edges)){escape_pending=extra_pending=0;return;}
     if(!foreground||!pad.state.armed||!native_route_active||!binding_live||
-       (escape_pending&&(escape_owner!=pad.id||escape_window!=hwnd)))escape_pending=0;
-    if(foreground&&pad.state.armed&&native_route_active&&binding_live&&(edges.pressed&SP_START)){
-        escape_pending=1;escape_owner=pad.id;escape_window=hwnd;
+       ((escape_pending||extra_pending)&&(escape_owner!=pad.id||escape_window!=hwnd))){
+        escape_pending=extra_pending=0;
+    }
+    if(foreground&&pad.state.armed&&native_route_active&&binding_live&&
+       (edges.pressed&(SP_START|extra_mask))){
+        if(edges.pressed&SP_START)escape_pending=1;
+        extra_pending|=edges.pressed&extra_mask;
+        escape_owner=pad.id;escape_window=hwnd;
     }
     if(native_port.reserved)
         sc_winmm_update(&native_port,pad.id!=0,&pad.state,&native_map);
@@ -67,24 +76,76 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     last_id=pad.id;last_armed=pad.state.armed;last_focus=foreground;
 }
-/* Only the outer renderer boundary may consume a Start edge. A queued
- * game-window Escape pair follows the ordinary message path, without
- * synchronous re-entry into the guest callback or system-wide key events. */
+/* Independent pointer control: right stick only, never left stick. Move
+ * the ordinary mouse cursor only inside the foreground game client area.
+ * R3 queues a single click at the current position. This is an explicit
+ * fallback, not an inferred menu/gameplay state. */
+static int pointer_step(int value){
+    int sign=value<0?-1:1;
+    int magnitude=value<0?-value:value;
+    if(magnitude<=8000)return 0;
+    return sign*(1+(magnitude-8001)*13/24767);
+}
+static int pointer_position(HWND hwnd,POINT *point,RECT *rect){
+    return GetCursorPos(point)&&ScreenToClient(hwnd,point)&&
+           GetClientRect(hwnd,rect)&&rect->right>rect->left&&rect->bottom>rect->top&&
+           rect->right<=32767&&rect->bottom<=32767;
+}
+static LONG pointer_clamp(LONG x,LONG lo,LONG hi){return x<lo?lo:x>=hi?hi-1:x;}
+static void pointer_move(HWND hwnd,ScPadReport report){
+    int dx=pointer_step(pad.state.rx),dy=pointer_step(pad.state.ry);
+    if(!dx&&!dy)return;
+    DWORD now=GetTickCount();
+    if(pointer_tick&&now-pointer_tick<16u)return;
+    pointer_tick=now;
+    POINT p;RECT r;
+    if(!pointer_position(hwnd,&p,&r))return;
+    p.x=pointer_clamp(p.x+dx,r.left,r.right);
+    p.y=pointer_clamp(p.y+dy,r.top,r.bottom);
+    if(!ClientToScreen(hwnd,&p)||GetForegroundWindow()!=hwnd||IsIconic(hwnd))return;
+    if(SetCursorPos(p.x,p.y)&&pointer_reports<16u){
+        ++pointer_reports;note(report,"pointer_move",pad.id,(ScPadEdges){0});
+    }
+}
+static void pointer_click(HWND hwnd,ScPadReport report){
+    POINT p;RECT r;
+    if(!pointer_position(hwnd,&p,&r)||p.x<r.left||p.x>=r.right||
+       p.y<r.top||p.y>=r.bottom||(GetAsyncKeyState(VK_LBUTTON)&0x8000))return;
+    LPARAM coords=(LPARAM)(((DWORD)p.y<<16)|((DWORD)p.x&0xffffu));
+    BOOL down=PostMessageA(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,coords);
+    BOOL up=down?PostMessageA(hwnd,WM_LBUTTONUP,0,coords):FALSE;
+    note(report,down&&up?"pointer_click_queued":"pointer_click_failed",pad.id,(ScPadEdges){0});
+}
+static void queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadReport report){
+    if(GetAsyncKeyState((int)key)&0x8000)return;
+    BOOL down=PostMessageA(hwnd,WM_KEYDOWN,key,(LPARAM)(scan|1u));
+    BOOL up=down?PostMessageA(hwnd,WM_KEYUP,key,(LPARAM)(scan|0xC0000001u)):FALSE;
+    if(escape_reports<64u){
+        ++escape_reports;note(report,down&&up?event:"action_queue_failed",pad.id,(ScPadEdges){0});
+    }
+}
+/* Consume queued edges only at the outer renderer boundary, never within
+ * the original game's joystick call. Default keyboard bindings are
+ * supplemental only; original axes/four buttons remain unchanged. */
 void sc_pad_session_outer_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
     sc_pad_session_tick(window,report);
-    if(!escape_pending)return;
-    escape_pending=0;
-    if(!native_route_active||!binding_live||!pad.state.armed||
-       !hwnd||hwnd!=escape_window||pad.id!=escape_owner||
-       GetForegroundWindow()!=hwnd||IsIconic(hwnd))return;
-    BOOL down=PostMessageA(hwnd,WM_KEYDOWN,VK_ESCAPE,(LPARAM)0x00010001u);
-    BOOL up=down?PostMessageA(hwnd,WM_KEYUP,VK_ESCAPE,(LPARAM)0xC0010001u):FALSE;
-    if(escape_reports<32u){
-        ++escape_reports;
-        note(report,down&&up?"escape_queued":"escape_queue_failed",pad.id,(ScPadEdges){0});
+    unsigned escape=escape_pending,extra=extra_pending;
+    escape_pending=extra_pending=0;
+    if(!native_route_active||!binding_live||!pad.state.armed||!hwnd||
+       GetForegroundWindow()!=hwnd||IsIconic(hwnd)){
+        pointer_tick=0;return;
     }
+    pointer_move(hwnd,report);
+    if(hwnd!=escape_window||pad.id!=escape_owner)return;
+    if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
+    /* Shoulder buttons expose the documented default passenger hatch
+     * and vehicle transformation commands. Back/Share opens the map. */
+    if(extra&SP_LB)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
+    if(extra&SP_RB)queue_key(hwnd,VK_END,0x014F0000u,"transform_queued",report);
+    if(extra&SP_BACK)queue_key(hwnd,VK_TAB,0x000F0000u,"map_queued",report);
+    if(extra&SP_RSTICK)pointer_click(hwnd,report);
 }
 int sc_pad_session_select_native(unsigned slot,ScPadReport report){
     if(native_selection_attempted)return 0;
@@ -144,7 +205,19 @@ MMRESULT sc_pad_native_poll(const ScNativeWinmm *original,void *window,UINT slot
         return JOYERR_PARMS;
     if(info->dwFlags!=0&&info->dwFlags!=0x83)return JOYERR_PARMS;
     sc_pad_session_tick(window,report);
-    return sc_winmm_poll(&native_port,slot,info);
+    MMRESULT result=sc_winmm_poll(&native_port,slot,info);
+    if(result==JOYERR_NOERROR&&info->dwFlags==0x83){
+        ++native_polls;
+        ScLegacyJoy value={info->dwXpos,info->dwYpos,info->dwButtons};
+        if(native_value_reports<64u&&(native_polls==1||
+           value.x!=last_native_value.x||value.y!=last_native_value.y||
+           value.buttons!=last_native_value.buttons)){
+            ++native_value_reports;
+            note(report,"native_poll_values",native_polls,(ScPadEdges){value.x,value.y,value.buttons});
+        }
+        last_native_value=value;
+    }
+    return result;
 }
 
 
@@ -227,6 +300,7 @@ void sc_pad_session_stop(ScPadReport report){
     if(pad.module&&pad.thread!=GetCurrentThreadId()){
         note(report,"foreign_thread_stop_ignored",pad.id,(ScPadEdges){0});return;
     }
+    if(native_polls)note(report,"native_poll_total",native_polls,(ScPadEdges){0});
     sc_stop_game_binding(report);
     if(pad.module){
         ScPadEdges edges={0};
@@ -239,6 +313,7 @@ void sc_pad_session_stop(ScPadReport report){
     sc_winmm_release(&native_port);
     native_selection_attempted=0;
     native_requested=native_route_decided=native_route_active=0;
-    escape_pending=escape_owner=escape_reports=0;escape_window=NULL;
+    escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
+    pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
     attempted=reported=last_id=last_armed=last_focus=0;
 }
