@@ -10,6 +10,7 @@ static wchar_t runtime_path[1024];
 static ScWinmmPort native_port;
 static unsigned native_selection_attempted;
 static unsigned native_requested,native_route_decided,native_route_active;
+static unsigned native_waiting;
 static ScWinmmBinding binding;
 static ScNativeWinmm binding_original;
 static HWND binding_window,escape_window;
@@ -68,8 +69,13 @@ void sc_pad_session_tick(void *window,ScPadReport report){
         extra_pending|=edges.pressed&extra_mask;
         escape_owner=pad.id;escape_window=hwnd;
     }
-    if(native_port.reserved)
+    if(native_port.reserved){
         sc_winmm_update(&native_port,pad.id!=0,&pad.state,&native_map);
+        if(native_waiting&&pad.id){
+            native_waiting=0;
+            note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});
+        }
+    }
     if((pad.id!=last_id||pad.state.armed!=last_armed||foreground!=last_focus||
         edges.pressed||edges.released)&&reported<128u){
         ++reported;note(report,"sample",pad.id,edges);
@@ -176,24 +182,42 @@ int sc_pad_session_native_snapshot(void *window,unsigned *x,unsigned *y,unsigned
     return 1;
 }
 
-/* Opt-in SDL mode: prefer the mapped SDL controller before the game caches
- * capabilities. Expose exactly one slot through these three game-local
- * calls, never combine native and SDL samples. If SDL is absent, preserve
- * the complete original WinMM route. Freeze this choice until teardown. */
+/* Preserve existing or ambiguous native-only hardware when no mapped SDL
+ * device is present. If every native slot is explicitly absent, reserve
+ * one stable logical SDL slot before the game caches its capabilities.
+ * Discovery remains unplugged until a physical mapped pad appears. */
+static int native_slots_empty(const ScNativeWinmm *original,UINT count){
+    if(count>32u)return 0;
+    for(UINT slot=0;slot<count;slot++){
+        JOYINFOEX info;
+        volatile unsigned char *p=(volatile unsigned char*)&info;
+        for(unsigned i=0;i<sizeof(info);i++)p[i]=0;
+        info.dwSize=sizeof(info);info.dwFlags=0;
+        MMRESULT status=original->poll(slot,&info);
+        if(status!=JOYERR_UNPLUGGED&&status!=MMSYSERR_NODRIVER&&status!=MMSYSERR_BADDEVICEID)
+            return 0;
+    }
+    return 1;
+}
 UINT sc_pad_native_count(const ScNativeWinmm *original,ScPadReport report){
     if(!original||!original->count||!original->caps||!original->poll)return 0;
     if(!native_requested||!pad.module||pad.thread!=GetCurrentThreadId())
         return original->count();
     if(native_route_decided)return native_route_active?1u:original->count();
     native_route_decided=1;
-    if(!sc_pad_session_select_native(0,report)){
-        UINT count=original->count();
-        note(report,"native_route_no_sdl",count,(ScPadEdges){0});
-        return count;
+    if(sc_pad_session_select_native(0,report)){
+        native_route_active=1;
+        note(report,"native_route_sdl",0,(ScPadEdges){0});
+        return 1;
     }
-    native_route_active=1;
-    note(report,"native_route_sdl",0,(ScPadEdges){0});
-    return 1;
+    UINT count=original->count();
+    if(native_slots_empty(original,count)&&sc_winmm_reserve(&native_port,0)){
+        native_route_active=native_waiting=1;
+        note(report,"native_route_waiting",0,(ScPadEdges){0});
+        return 1;
+    }
+    note(report,"native_route_no_sdl",count,(ScPadEdges){0});
+    return count;
 }
 MMRESULT sc_pad_native_caps(const ScNativeWinmm *original,UINT_PTR slot,LPJOYCAPSA caps,UINT size){
     if(!native_route_active)return original&&original->caps?original->caps(slot,caps,size):MMSYSERR_NODRIVER;
@@ -313,7 +337,7 @@ void sc_pad_session_stop(ScPadReport report){
     }
     sc_winmm_release(&native_port);
     native_selection_attempted=0;
-    native_requested=native_route_decided=native_route_active=0;
+    native_requested=native_route_decided=native_route_active=native_waiting=0;
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
     pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
     attempted=reported=last_id=last_armed=last_focus=0;
