@@ -7,12 +7,15 @@
 #include "scorched_pad.h"
 /* SDL3 public cdecl ABI subset. One instance, one game thread.
  * A future caller supplies the launcher's absolute, authenticated DLL path.
- * This module is NOT yet loaded by either renderer. */
+ * Track mapped devices, with one active owner at a time. */
+#define SC_SDL3_MAX_PADS 8u
+typedef struct {void *handle;uint32_t id,intent;unsigned armed;} ScSdl3Device;
 typedef struct {
     HMODULE module;
     DWORD thread;
-    void *pad;
+    void *pad; /* alias of the selected slot, never separately closed */
     uint32_t id;
+    ScSdl3Device devices[SC_SDL3_MAX_PADS];
     ULONGLONG next_scan;
     ScPadState state;
     void (__cdecl *main_ready)(void);

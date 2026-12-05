@@ -45,48 +45,117 @@ fail:
     FreeLibrary(s->module);reset_adapter(s);return 0;
 }
 #undef SC_LOAD
+static void close_slot(ScSdl3 *s,ScSdl3Device *d){
+    if(d->handle)s->close(d->handle);
+    if(s->id==d->id){s->id=0;s->pad=NULL;}
+    d->handle=NULL;d->id=d->intent=d->armed=0;
+}
 static void close_pad(ScSdl3 *s){
-    if(s->pad)s->close(s->pad);
+    for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++)close_slot(s,&s->devices[i]);
     s->pad=NULL;s->id=0;s->next_scan=0;
+}
+static ScPadSample read_pad(ScSdl3 *s,ScSdl3Device *d){
+    ScPadSample p={0};p.id=d->id;
+    for(int i=0;i<15;i++)if(s->button(d->handle,i))p.buttons|=1u<<i;
+    p.lx=s->axis(d->handle,0);p.ly=s->axis(d->handle,1);
+    p.rx=s->axis(d->handle,2);p.ry=s->axis(d->handle,3);
+    p.lt=s->axis(d->handle,4);p.rt=s->axis(d->handle,5);
+    return p;
+}
+/* Intent hysteresis: a newly pressed ordinary button or an axis crossing
+ * 16000 after returning below 10000. Guide never claims ownership. */
+static uint32_t intent_axis(int v,uint32_t prev,uint32_t neg,uint32_t pos){
+    if(v<=-((prev&neg)?10000:16000))return neg;
+    if(v>=((prev&pos)?10000:16000))return pos;
+    return 0;
+}
+static uint32_t intent_bits(const ScPadSample *p,uint32_t prev){
+    return (p->buttons&SP_BUTTONS&~SP_GUIDE)|
+        intent_axis(p->lx,prev,1u<<15,1u<<16)|
+        intent_axis(p->ly,prev,1u<<17,1u<<18)|
+        intent_axis(p->rx,prev,1u<<19,1u<<20)|
+        intent_axis(p->ry,prev,1u<<21,1u<<22)|
+        (p->lt>=((prev&(1u<<23))?10000:16000)?1u<<23:0)|
+        (p->rt>=((prev&(1u<<24))?10000:16000)?1u<<24:0);
+}
+static void scan_pads(ScSdl3 *s){
+    int n=0;uint32_t *ids=s->list(&n);
+    if(!ids)return;
+    for(int i=0;i<n;i++){
+        if(!ids[i])continue;
+        ScSdl3Device *empty=NULL;unsigned found=0;
+        for(unsigned j=0;j<SC_SDL3_MAX_PADS;j++){
+            ScSdl3Device *d=&s->devices[j];
+            if(d->id==ids[i]){found=1;break;}
+            if(!d->handle&&!empty)empty=d;
+        }
+        if(found||!empty)continue;
+        void *h=s->open(ids[i]);
+        if(h){empty->handle=h;empty->id=ids[i];empty->intent=empty->armed=0;}
+    }
+    s->free_list(ids);
 }
 int sc_sdl3_poll(ScSdl3 *s,int foreground,ScPadEdges *out){
     if(!out)return 0;
     *out=(ScPadEdges){0};
     if(!s||!s->module||s->thread!=GetCurrentThreadId())return 0;
     if(!foreground){
+        for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++)
+            s->devices[i].armed=s->devices[i].intent=0;
         *out=sc_pad_step(&s->state,0,NULL);
         return 1;
     }
     s->update();
-    if(s->pad&&!s->connected(s->pad)){
-        close_pad(s);
-        /* Publish old releases before selecting a replacement. */
-        *out=sc_pad_step(&s->state,1,NULL);
-        return 1;
-    }
-    ULONGLONG now=GetTickCount64();
-    if(!s->pad&&now>=s->next_scan){
-        s->next_scan=now+250u;
-        int n=0;uint32_t *ids=s->list(&n);
-        if(ids){
-            /* Keep an existing owner; otherwise try mapped pads in SDL
-             * enumeration order. Unknown raw joysticks are not guessed. */
-            for(int i=0;i<n&&!s->pad;i++)if(ids[i]){
-                s->pad=s->open(ids[i]);if(s->pad)s->id=ids[i];
-            }
-            s->free_list(ids);
+    unsigned lost=0;
+    for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++){
+        ScSdl3Device *d=&s->devices[i];
+        if(d->handle&&!s->connected(d->handle)){
+            if(d->id==s->id)lost=1;
+            close_slot(s,d);
         }
     }
-    if(!s->pad){*out=sc_pad_step(&s->state,1,NULL);return 1;}
-    ScPadSample p={0};p.id=s->id;
-    for(int i=0;i<15;i++)if(s->button(s->pad,i))p.buttons|=1u<<i;
-    p.lx=s->axis(s->pad,0);p.ly=s->axis(s->pad,1);
-    p.rx=s->axis(s->pad,2);p.ry=s->axis(s->pad,3);
-    p.lt=s->axis(s->pad,4);p.rt=s->axis(s->pad,5);
-    if(!s->connected(s->pad)){
-        close_pad(s);*out=sc_pad_step(&s->state,1,NULL);return 1;
+    ULONGLONG now=GetTickCount64();
+    if(now>=s->next_scan||lost){s->next_scan=now+250u;scan_pads(s);}
+    ScSdl3Device *first=NULL,*owner=NULL,*candidate=NULL;
+    ScPadSample first_sample={0},owner_sample={0},candidate_sample={0};
+    unsigned owner_edge=0;
+    for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++){
+        ScSdl3Device *d=&s->devices[i];
+        if(!d->handle)continue;
+        ScPadSample p=read_pad(s,d);
+        if(!s->connected(d->handle)){
+            if(s->id==d->id)lost=1;
+            close_slot(s,d);continue;
+        }
+        uint32_t next=intent_bits(&p,d->intent);
+        unsigned edge=d->armed&&(next&~d->intent)!=0;
+        if(!d->armed&&sc_pad_neutral(&p))d->armed=1;
+        d->intent=next;
+        if(!first){first=d;first_sample=p;}
+        if(d->id==s->id){owner=d;owner_sample=p;owner_edge=edge;}
+        else if(edge&&!candidate){candidate=d;candidate_sample=p;}
     }
-    *out=sc_pad_step(&s->state,1,&p);
+    if(lost){
+        /* Always publish a neutral sample on owner removal. A connected
+         * fallback remains eligible on the very next poll. */
+        *out=sc_pad_step(&s->state,1,NULL);return 1;
+    }
+    if(candidate&&!owner_edge){
+        uint32_t previous=s->state.held;
+        s->id=candidate->id;s->pad=candidate->handle;
+        s->state=(ScPadState){0};s->state.owner=s->id;s->state.armed=1;
+        *out=sc_pad_step(&s->state,1,&candidate_sample);
+        /* Distinct physical owners: old release and new press remain
+         * distinct even when both hold the same semantic button. */
+        out->released|=previous;
+        return 1;
+    }
+    if(!owner&&first){
+        owner=first;owner_sample=first_sample;
+        s->id=owner->id;s->pad=owner->handle;
+    }
+    if(!owner){*out=sc_pad_step(&s->state,1,NULL);return 1;}
+    *out=sc_pad_step(&s->state,1,&owner_sample);
     return 1;
 }
 int sc_sdl3_shutdown(ScSdl3 *s,ScPadEdges *out){

@@ -84,7 +84,8 @@ static int pointer_step(int value){
     int sign=value<0?-1:1;
     int magnitude=value<0?-value:value;
     if(magnitude<=8000)return 0;
-    return sign*(1+(magnitude-8001)*13/24767);
+    if(magnitude>32767)magnitude=32767;
+    return sign*(1+(magnitude-8001)*13/24766);
 }
 static int pointer_position(HWND hwnd,POINT *point,RECT *rect){
     return GetCursorPos(point)&&ScreenToClient(hwnd,point)&&

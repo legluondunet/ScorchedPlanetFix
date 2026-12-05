@@ -59,7 +59,11 @@ jobs:
           i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -D_WIN32_WINNT=0x0602 -static-libgcc tools/input/scorched_winmm_test.c -o /tmp/scorched-sdl3/winmm-test.exe
           i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -Wno-cast-function-type -D_WIN32_WINNT=0x0602 -municode -static-libgcc tools/input/scorched_sdl3.c tools/input/scorched_pad_session.c tools/input/scorched_session_smoke.c -o /tmp/scorched-sdl3/session-test.exe
           i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -D_WIN32_WINNT=0x0602 -static-libgcc -fno-lto tools/input/scorched_native_session_test.c tools/input/scorched_winmm_import_caller.c -o /tmp/scorched-sdl3/native-session-test.exe -lwinmm
+          i686-w64-mingw32-gcc-posix -std=c11 -O2 -Wall -Wextra -Werror -Wno-cast-function-type -D_WIN32_WINNT=0x0602 -static-libgcc tools/input/scorched_sdl3_multi_test.c -o /tmp/scorched-sdl3/multi-test.exe
           xvfb-run -a timeout 120s wineboot -u
+          xvfb-run -a timeout 60s wine /tmp/scorched-sdl3/multi-test.exe > /tmp/scorched-sdl3/multi.log 2>&1 || { cat /tmp/scorched-sdl3/multi.log; exit 1; }
+          cat /tmp/scorched-sdl3/multi.log
+          grep -q 'SCORCHED_SDL3_MULTI_PAD_PASS' /tmp/scorched-sdl3/multi.log
           xvfb-run -a timeout 90s wine /tmp/scorched-sdl3/smoke.exe 'Z:\tmp\scorched-sdl3\SDL3.dll' > /tmp/scorched-sdl3/smoke.log 2>&1 || { cat /tmp/scorched-sdl3/smoke.log; exit 1; }
           cat /tmp/scorched-sdl3/smoke.log
           grep -q 'SCORCHED_SDL3_LIFECYCLE_PASS cycles=2' /tmp/scorched-sdl3/smoke.log
