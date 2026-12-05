@@ -51,12 +51,15 @@ void sc_pad_session_begin_early(ScPadReport report){
         sc_pad_session_begin(report);
     }
 }
-/* Renderers supply fresh positive evidence, not an inference from pad use.
- * Enter after two samples; leave immediately on loss. No inherited holds
- * or pending actions across a context transition. */
+/* Positive evidence requires the title and surviving icons. Two strong
+ * samples enter the menu; one surviving icon maintains it through a
+ * popup or hover, but cannot independently enter it. Missing title/all
+ * icons leaves immediately. No holds leak across context transitions. */
 void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
-    if(evidence){if(menu_hits<2)++menu_hits;}else menu_hits=0;
+    if(evidence>=2u){if(menu_hits<2)++menu_hits;}
+    else if(evidence==1u&&menu_active)menu_hits=2;
+    else menu_hits=0;
     unsigned next=menu_hits>=2;
     if(next==menu_active)return;
     menu_active=next;menu_rearm=1;pointer_tick=0;

@@ -285,12 +285,22 @@ static void test_binding(void){
     assert(pointer_down==1&&pointer_up==1&&extra_down==3&&extra_up==3);
     sample.buttons=0;
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    sc_pad_session_menu_evidence(1,NULL);
+    /* A lone icon cannot establish a menu, even over many frames. */
+    for(unsigned i=0;i<120;i++)sc_pad_session_menu_evidence(1,NULL);
+    assert(!menu_active);
+    sc_pad_session_menu_evidence(2,NULL);
     assert(!menu_active);
     sc_pad_session_menu_evidence(1,NULL);
+    assert(!menu_active);
+    sc_pad_session_menu_evidence(2,NULL);
+    sc_pad_session_menu_evidence(2,NULL);
     assert(menu_active&&menu_rearm);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(!menu_rearm);
+    /* Physical log: New Game and Quit each hide one of the two icons.
+     * Remain in the same context indefinitely without rearming. */
+    for(unsigned i=0;i<120;i++)sc_pad_session_menu_evidence(1,NULL);
+    assert(menu_active&&!menu_rearm);
     sample.lx=32767;sample.ly=-32768;sample.buttons=SP_SOUTH;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
@@ -302,6 +312,9 @@ static void test_binding(void){
     sample.buttons=SP_RSTICK|SP_LB;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==2&&extra_down==3);
+    sc_pad_session_menu_evidence(2,NULL);
+    for(unsigned i=0;i<120;i++)sc_pad_session_menu_evidence(1,NULL);
+    assert(menu_active&&!menu_rearm);
     sc_pad_session_menu_evidence(0,NULL);
     assert(!menu_active&&menu_rearm);
     sample.lx=32767;sample.buttons=SP_SOUTH;

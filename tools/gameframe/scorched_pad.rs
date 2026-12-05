@@ -21,7 +21,7 @@ unsafe extern "system" {
 }
 static OWNER:AtomicU32=AtomicU32::new(0);
 static MENU_EVIDENCE:AtomicU32=AtomicU32::new(0);
-pub fn menu_evidence(yes:bool){MENU_EVIDENCE.store(yes as u32,Ordering::Release);}
+pub fn menu_evidence(icons:u32){MENU_EVIDENCE.store(icons,Ordering::Release);}
 
 extern "C" fn report(kind:*const c_char,id:u32,held:u32,pressed:u32,released:u32){
     if kind.is_null(){return;}

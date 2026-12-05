@@ -459,13 +459,16 @@ unsafe fn color_fraction(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32,
 /// The heading stays visible while popups cover individual menu buttons.
 /// A new recognition needs two independent corner icons; while already in
 /// the root menu, one surviving icon plus the title maintains recognition.
-fn matches_menu(title:f32,globe:f32,new_game:f32,quit:f32,already_visible:bool)->bool{
-    if title<=0.16{return false;}
-    let corners=(globe>0.07) as u8+(new_game>0.08) as u8+(quit>0.08) as u8;
-    corners>=if already_visible {1}else{2}
+fn menu_icons(title:f32,globe:f32,new_game:f32,quit:f32)->u32{
+    if title<=0.16{return 0;}
+    (globe>0.07) as u32+(new_game>0.08) as u32+(quit>0.08) as u32
 }
-unsafe fn root_menu(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32,already_visible:bool)->bool{
-    if vw<640||vh<480{return false;}
+#[cfg(test)]
+fn matches_menu(title:f32,globe:f32,new_game:f32,quit:f32,already_visible:bool)->bool{
+    menu_icons(title,globe,new_game,quit)>=if already_visible {1}else{2}
+}
+unsafe fn root_menu(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32)->u32{
+    if vw<640||vh<480{return 0;}
     unsafe{(gl.BindFramebuffer)(READ_FRAMEBUFFER,0);}
     // Stable title plus surviving corner icons: popups and hovered buttons
     // can obscure the globe, New Game or Quit individually.
@@ -479,7 +482,7 @@ unsafe fn root_menu(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32,already_vis
         log!("SCORCHED_MENU_OVERLAY: scores title={:.2} globe={:.2} new={:.2} quit={:.2}",
             yellow,globe,new_game,quit);
     }
-    matches_menu(yellow,globe,new_game,quit,already_visible)
+    menu_icons(yellow,globe,new_game,quit)
 }
 impl MenuOverlay {
     pub fn new()->Self{
@@ -490,7 +493,7 @@ impl MenuOverlay {
     }
     pub unsafe fn draw(&mut self,gl:&Gl,lfb:&Program,
                        cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
-        crate::scorched_pad::menu_evidence(false);
+        crate::scorched_pad::menu_evidence(0);
         if cw<=0||ch<=0{return;}
         self.ticks=self.ticks.wrapping_add(1);
         // Hidden: sample every 3 frames; visible: sample every frame.
@@ -498,8 +501,9 @@ impl MenuOverlay {
         // Loss of the title and menu anchors for 4 frames hides the label
         // well before a video or mission is meaningfully visible.
         if self.visible||self.ticks%3==0 {
-            let is_menu=unsafe{root_menu(gl,cw,ch,x0,y0,vw,vh,self.visible)};
-            crate::scorched_pad::menu_evidence(is_menu&&self.visible);
+            let icons=unsafe{root_menu(gl,cw,ch,x0,y0,vw,vh)};
+            let is_menu=icons>=if self.visible {1}else{2};
+            if self.visible{crate::scorched_pad::menu_evidence(icons);}
             if is_menu {
                 self.hits=self.hits.saturating_add(1);
                 self.misses=0;
@@ -580,6 +584,11 @@ mod tests {
         // Gameplay/video without the menu title must never match.
         assert!(!matches_menu(0.00,0.40,0.70,0.70,true));
         assert!(!matches_menu(0.98,0.00,0.00,0.00,true));
+        // Physical Matrox popup score patterns; same shared evidence contract.
+        assert_eq!(menu_icons(1.0,0.0,1.0,1.0),2);
+        assert_eq!(menu_icons(1.0,0.0,0.0,1.0),1);
+        assert_eq!(menu_icons(1.0,0.0,1.0,0.0),1);
+        assert_eq!(menu_icons(0.0,0.0,1.0,1.0),0);
     }
 }
 ''', encoding="utf-8")

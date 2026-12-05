@@ -1631,7 +1631,7 @@ static unsigned pad_menu_evidence(void){
         lognum("PAD_MENU_RGB565 title_hits=",title,"globe_hits=",globe);
         lognum("PAD_MENU_RGB565 new_hits=",new_game,"quit_hits=",quit);
     }
-    return title>=5u&&((globe>=3u)+(new_game>=3u)+(quit>=3u))>=2;
+    return title>=5u?(unsigned)((globe>=3u)+(new_game>=3u)+(quit>=3u)):0u;
 }
 static void preview_present(void){
     if(!g_preview)return;

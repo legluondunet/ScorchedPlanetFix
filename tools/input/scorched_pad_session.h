@@ -10,7 +10,8 @@ void sc_pad_session_begin_early(ScPadReport report);
 /* Experimental verified-game entry: opt-in, game-local WinMM only. */
 void sc_pad_session_begin_game(void *window,ScPadReport report);
 void sc_pad_session_tick(void *window,ScPadReport report);
-/* Fresh root-menu evidence at the outer boundary; false on unknown scenes. */
+/* Fresh root-menu evidence: 0=absent, 1=title and one icon (maintain
+ * only), 2 or 3=title and multiple icons (eligible for entry). */
 void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report);
 /* Outer safe render/input boundary: consume the queued Start/Escape edge. */
 void sc_pad_session_outer_tick(void *window,ScPadReport report);
