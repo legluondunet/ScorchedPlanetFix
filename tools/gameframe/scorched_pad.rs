@@ -8,6 +8,7 @@ type Report=extern "C" fn(*const c_char,u32,u32,u32,u32);
 unsafe extern "C" {
     fn sc_pad_session_begin_game(window:*mut c_void,report:Report);
     fn sc_pad_session_outer_tick(window:*mut c_void,report:Report);
+    fn sc_pad_session_menu_evidence(evidence:u32,report:Report);
     fn sc_pad_session_stop(report:Report);
 }
 #[link(name="kernel32")]
@@ -19,6 +20,8 @@ unsafe extern "system" {
     fn GetWindowThreadProcessId(window:*mut c_void,pid:*mut u32)->u32;
 }
 static OWNER:AtomicU32=AtomicU32::new(0);
+static MENU_EVIDENCE:AtomicU32=AtomicU32::new(0);
+pub fn menu_evidence(yes:bool){MENU_EVIDENCE.store(yes as u32,Ordering::Release);}
 
 extern "C" fn report(kind:*const c_char,id:u32,held:u32,pressed:u32,released:u32){
     if kind.is_null(){return;}
@@ -47,11 +50,15 @@ pub fn tick(window:crate::win32::HWND){
     if OWNER.load(Ordering::Acquire)!=thread{return;}
     // A missing/destroyed adopted window neutralizes state; never use the
     // renderer's temporary fallback HWND as a game input destination.
-    unsafe{sc_pad_session_outer_tick(hwnd,report);}
+    unsafe{
+        sc_pad_session_menu_evidence(MENU_EVIDENCE.swap(0,Ordering::AcqRel),report);
+        sc_pad_session_outer_tick(hwnd,report);
+    }
 }
 pub fn stop(){
     let thread=unsafe{GetCurrentThreadId()};
     if OWNER.load(Ordering::Acquire)!=thread{return;}
     unsafe{sc_pad_session_stop(report);}
+    MENU_EVIDENCE.store(0,Ordering::Release);
     OWNER.store(0,Ordering::Release);
 }

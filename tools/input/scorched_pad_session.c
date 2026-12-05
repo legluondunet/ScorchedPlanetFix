@@ -17,8 +17,9 @@ static HWND binding_window,escape_window;
 static unsigned escape_owner,escape_pending,escape_reports;
 static unsigned extra_pending,pointer_reports,native_polls,native_value_reports;
 static DWORD pointer_tick;
+static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
 static ScLegacyJoy last_native_value;
-static const unsigned extra_mask=SP_BACK|SP_LB|SP_RB|SP_RSTICK;
+static const unsigned extra_mask=SP_BACK|SP_LB|SP_RB|SP_RSTICK|SP_SOUTH|SP_EAST;
 static ScPadReport binding_report;
 static unsigned binding_attempted,binding_installed,binding_live,binding_seen_count,binding_late,binding_seen_caps,binding_seen_poll;
 /* Provisional physical button order only. Original four native action
@@ -50,6 +51,23 @@ void sc_pad_session_begin_early(ScPadReport report){
         sc_pad_session_begin(report);
     }
 }
+/* Renderers supply fresh positive evidence, not an inference from pad use.
+ * Enter after two samples; leave immediately on loss. No inherited holds
+ * or pending actions across a context transition. */
+void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
+    if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    if(evidence){if(menu_hits<2)++menu_hits;}else menu_hits=0;
+    unsigned next=menu_hits>=2;
+    if(next==menu_active)return;
+    menu_active=next;menu_rearm=1;pointer_tick=0;
+    escape_pending=extra_pending=0;
+    if(menu_reports<64u){++menu_reports;note(report,next?"menu_context_enter":"menu_context_leave",pad.id,(ScPadEdges){0});}
+}
+static unsigned context_neutral(void){
+    return !pad.state.held&&pad.state.lx>-8000&&pad.state.lx<8000&&
+        pad.state.ly>-8000&&pad.state.ly<8000&&pad.state.rx>-8000&&pad.state.rx<8000&&
+        pad.state.ry>-8000&&pad.state.ry<8000;
+}
 void sc_pad_session_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
@@ -63,14 +81,16 @@ void sc_pad_session_tick(void *window,ScPadReport report){
        ((escape_pending||extra_pending)&&(escape_owner!=pad.id||escape_window!=hwnd))){
         escape_pending=extra_pending=0;
     }
-    if(foreground&&pad.state.armed&&native_route_active&&binding_live&&
-       (edges.pressed&(SP_START|extra_mask))){
+    if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
+    unsigned allowed=menu_active?(SP_SOUTH|SP_EAST):(extra_mask&~(SP_SOUTH|SP_EAST));
+    if(foreground&&pad.state.armed&&!menu_rearm&&native_route_active&&binding_live&&
+       (edges.pressed&(SP_START|allowed))){
         if(edges.pressed&SP_START)escape_pending=1;
-        extra_pending|=edges.pressed&extra_mask;
+        extra_pending|=edges.pressed&allowed;
         escape_owner=pad.id;escape_window=hwnd;
     }
     if(native_port.reserved){
-        sc_winmm_update(&native_port,pad.id!=0,&pad.state,&native_map);
+        sc_winmm_update(&native_port,pad.id!=0,menu_active||menu_rearm?NULL:&pad.state,&native_map);
         if(native_waiting&&pad.id){
             native_waiting=0;
             note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});
@@ -100,7 +120,8 @@ static int pointer_position(HWND hwnd,POINT *point,RECT *rect){
 }
 static LONG pointer_clamp(LONG x,LONG lo,LONG hi){return x<lo?lo:x>=hi?hi-1:x;}
 static void pointer_move(HWND hwnd,ScPadReport report){
-    int dx=pointer_step(pad.state.rx),dy=pointer_step(pad.state.ry);
+    int dx=pointer_step(menu_active?pad.state.lx:pad.state.rx);
+    int dy=pointer_step(menu_active?pad.state.ly:pad.state.ry);
     if(!dx&&!dy)return;
     DWORD now=GetTickCount();
     if(pointer_tick&&now-pointer_tick<16u)return;
@@ -144,9 +165,17 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
        GetForegroundWindow()!=hwnd||IsIconic(hwnd)){
         pointer_tick=0;return;
     }
+    if(menu_rearm)return;
     pointer_move(hwnd,report);
     if(hwnd!=escape_window||pad.id!=escape_owner)return;
     if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
+    if(menu_active){
+        if(!escape&&(extra&SP_SOUTH)&&!(extra&SP_EAST))pointer_click(hwnd,report);
+        /* The visual root fingerprint cannot distinguish all popups. Never
+         * guess a cancel action that could quit the root menu. */
+        if(extra&SP_EAST)note(report,"menu_back_unverified",pad.id,(ScPadEdges){0});
+        return;
+    }
     /* Shoulder buttons expose the documented default passenger hatch
      * and vehicle transformation commands. Back/Share opens the map. */
     if(extra&SP_LB)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
@@ -340,5 +369,6 @@ void sc_pad_session_stop(ScPadReport report){
     native_requested=native_route_decided=native_route_active=native_waiting=0;
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
     pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
+    menu_active=menu_hits=menu_rearm=menu_reports=0;
     attempted=reported=last_id=last_armed=last_focus=0;
 }

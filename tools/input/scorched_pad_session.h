@@ -10,6 +10,8 @@ void sc_pad_session_begin_early(ScPadReport report);
 /* Experimental verified-game entry: opt-in, game-local WinMM only. */
 void sc_pad_session_begin_game(void *window,ScPadReport report);
 void sc_pad_session_tick(void *window,ScPadReport report);
+/* Fresh root-menu evidence at the outer boundary; false on unknown scenes. */
+void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report);
 /* Outer safe render/input boundary: consume the queued Start/Escape edge. */
 void sc_pad_session_outer_tick(void *window,ScPadReport report);
 /* Native bridge API: same-thread only. Explicit selection before the game's

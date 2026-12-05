@@ -490,7 +490,8 @@ impl MenuOverlay {
     }
     pub unsafe fn draw(&mut self,gl:&Gl,lfb:&Program,
                        cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
-        if self.bitmap.is_empty()||self.width<=0||cw<=0||ch<=0{return;}
+        crate::scorched_pad::menu_evidence(false);
+        if cw<=0||ch<=0{return;}
         self.ticks=self.ticks.wrapping_add(1);
         // Hidden: sample every 3 frames; visible: sample every frame.
         // Short hover/transition flickers are ignored for up to 3 frames.
@@ -498,6 +499,7 @@ impl MenuOverlay {
         // well before a video or mission is meaningfully visible.
         if self.visible||self.ticks%3==0 {
             let is_menu=unsafe{root_menu(gl,cw,ch,x0,y0,vw,vh,self.visible)};
+            crate::scorched_pad::menu_evidence(is_menu&&self.visible);
             if is_menu {
                 self.hits=self.hits.saturating_add(1);
                 self.misses=0;
@@ -511,7 +513,7 @@ impl MenuOverlay {
                 log!("SCORCHED_MENU_OVERLAY: visible={now}");
             }
         }
-        if !self.visible{return;}
+        if !self.visible||self.bitmap.is_empty()||self.width<=0{return;}
         unsafe {
             if self.tex==0 {
                 (gl.GenTextures)(1,&mut self.tex);

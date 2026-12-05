@@ -1607,6 +1607,32 @@ static void pad_report(const char *kind,unsigned id,unsigned held,unsigned press
     putstr(buf,&n," released=");puthex(buf,&n,released);
     buf[n]=0;logtext(buf);
 }
+/* Port the existing 3dfx root-menu color anchors to the native RGB565
+ * 640x400 framebuffer. Same normalized positions, conservative two-icon
+ * entry; no classification from draw counts or frame rate. */
+static unsigned pad_menu_color(unsigned x,unsigned y,unsigned kind){
+    const WORD *pixels=(const WORD*)g_color;
+    unsigned hits=0;
+    for(unsigned dy=0;dy<5u;dy++)for(unsigned dx=0;dx<6u;dx++){
+        unsigned c=pixels[(y+dy)*640u+x+dx];
+        unsigned r=((c>>11)&31u)*255u/31u,g=((c>>5)&63u)*255u/63u,b=(c&31u)*255u/31u;
+        if(kind==0u?(r>140u&&g>75u&&b<80u):
+           kind==1u?(b>85u&&b*5u>r*6u&&g>15u):
+                     (r>165u&&g>150u&&b>130u))++hits;
+    }
+    return hits;
+}
+static unsigned pad_menu_evidence(void){
+    if(!g_color||g_info.msiColor.BytesPerPixel!=2||
+       g_info.msiColor.Pitch!=1280||g_info.msiColor.MemSize!=512000)return 0;
+    unsigned title=pad_menu_color(186,52,0),globe=pad_menu_color(553,160,1);
+    unsigned new_game=pad_menu_color(60,158,2),quit=pad_menu_color(553,301,2);
+    if(g_frames%120u==0){
+        lognum("PAD_MENU_RGB565 title_hits=",title,"globe_hits=",globe);
+        lognum("PAD_MENU_RGB565 new_hits=",new_game,"quit_hits=",quit);
+    }
+    return title>=5u&&((globe>=3u)+(new_game>=3u)+(quit>=3u))>=2;
+}
 static void preview_present(void){
     if(!g_preview)return;
     DWORD preview_tick=GetTickCount();
@@ -1635,8 +1661,10 @@ static void preview_present(void){
     if(!g_preview)return;
     /* SDL3 sample and queue Start/Escape only at the outer boundary.
      * Never enter the original callback synchronously from rendering. */
-    if(g_endframe_depth==1u&&g_guest_callback_depth==0u&&!g_shutdown_started)
+    if(g_endframe_depth==1u&&g_guest_callback_depth==0u&&!g_shutdown_started){
+        sc_pad_session_menu_evidence(pad_menu_evidence(),pad_report);
         sc_pad_session_outer_tick(g_preview,pad_report);
+    }
     /* Initialize lazily on the rendering thread, after window creation and
      * outside the guest message callback. Never draw GDI into a live Vulkan
      * swapchain. Failed initialization or presentation keeps native game
