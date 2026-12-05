@@ -21,3 +21,10 @@ EXPORTS
  GetSystemMetrics
  IsWindow
  IsIconic
+ GetForegroundWindow
+ PostMessageA
+ GetCursorPos
+ SetCursorPos
+ ScreenToClient
+ ClientToScreen
+ GetAsyncKeyState

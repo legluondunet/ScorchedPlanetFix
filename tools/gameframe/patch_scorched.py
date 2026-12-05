@@ -459,13 +459,16 @@ unsafe fn color_fraction(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32,
 /// The heading stays visible while popups cover individual menu buttons.
 /// A new recognition needs two independent corner icons; while already in
 /// the root menu, one surviving icon plus the title maintains recognition.
-fn matches_menu(title:f32,globe:f32,new_game:f32,quit:f32,already_visible:bool)->bool{
-    if title<=0.16{return false;}
-    let corners=(globe>0.07) as u8+(new_game>0.08) as u8+(quit>0.08) as u8;
-    corners>=if already_visible {1}else{2}
+fn menu_icons(title:f32,globe:f32,new_game:f32,quit:f32)->u32{
+    if title<=0.16{return 0;}
+    (globe>0.07) as u32+(new_game>0.08) as u32+(quit>0.08) as u32
 }
-unsafe fn root_menu(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32,already_visible:bool)->bool{
-    if vw<640||vh<480{return false;}
+#[cfg(test)]
+fn matches_menu(title:f32,globe:f32,new_game:f32,quit:f32,already_visible:bool)->bool{
+    menu_icons(title,globe,new_game,quit)>=if already_visible {1}else{2}
+}
+unsafe fn root_menu(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32)->u32{
+    if vw<640||vh<480{return 0;}
     unsafe{(gl.BindFramebuffer)(READ_FRAMEBUFFER,0);}
     // Stable title plus surviving corner icons: popups and hovered buttons
     // can obscure the globe, New Game or Quit individually.
@@ -479,7 +482,7 @@ unsafe fn root_menu(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32,already_vis
         log!("SCORCHED_MENU_OVERLAY: scores title={:.2} globe={:.2} new={:.2} quit={:.2}",
             yellow,globe,new_game,quit);
     }
-    matches_menu(yellow,globe,new_game,quit,already_visible)
+    menu_icons(yellow,globe,new_game,quit)
 }
 impl MenuOverlay {
     pub fn new()->Self{
@@ -490,14 +493,17 @@ impl MenuOverlay {
     }
     pub unsafe fn draw(&mut self,gl:&Gl,lfb:&Program,
                        cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
-        if self.bitmap.is_empty()||self.width<=0||cw<=0||ch<=0{return;}
+        crate::scorched_pad::menu_evidence(0);
+        if cw<=0||ch<=0{return;}
         self.ticks=self.ticks.wrapping_add(1);
         // Hidden: sample every 3 frames; visible: sample every frame.
         // Short hover/transition flickers are ignored for up to 3 frames.
         // Loss of the title and menu anchors for 4 frames hides the label
         // well before a video or mission is meaningfully visible.
         if self.visible||self.ticks%3==0 {
-            let is_menu=unsafe{root_menu(gl,cw,ch,x0,y0,vw,vh,self.visible)};
+            let icons=unsafe{root_menu(gl,cw,ch,x0,y0,vw,vh)};
+            let is_menu=icons>=if self.visible {1}else{2};
+            if self.visible{crate::scorched_pad::menu_evidence(icons);}
             if is_menu {
                 self.hits=self.hits.saturating_add(1);
                 self.misses=0;
@@ -511,7 +517,7 @@ impl MenuOverlay {
                 log!("SCORCHED_MENU_OVERLAY: visible={now}");
             }
         }
-        if !self.visible{return;}
+        if !self.visible||self.bitmap.is_empty()||self.width<=0{return;}
         unsafe {
             if self.tex==0 {
                 (gl.GenTextures)(1,&mut self.tex);
@@ -578,6 +584,11 @@ mod tests {
         // Gameplay/video without the menu title must never match.
         assert!(!matches_menu(0.00,0.40,0.70,0.70,true));
         assert!(!matches_menu(0.98,0.00,0.00,0.00,true));
+        // Physical Matrox popup score patterns; same shared evidence contract.
+        assert_eq!(menu_icons(1.0,0.0,1.0,1.0),2);
+        assert_eq!(menu_icons(1.0,0.0,0.0,1.0),1);
+        assert_eq!(menu_icons(1.0,0.0,1.0,0.0),1);
+        assert_eq!(menu_icons(0.0,0.0,1.0,1.0),0);
     }
 }
 ''', encoding="utf-8")
@@ -607,7 +618,47 @@ mod tests {
             '            crate::gl::check(gl, "in the frame");',
             '            overlay.draw(gl, lfb, cw, ch, x0, y0, vw, vh);\n            crate::gl::check(gl, "in the frame");')
 
-    print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay")
+    # The exact same C input adapter used by Matrox is linked as a private
+    # static x86 library. This does not add a Glide export or a DLL import
+    # of SDL3; runtime loading is still optional and launcher-authorized.
+    replace("lib.rs", "#[cfg(windows)]\nmod window;",
+            "#[cfg(windows)]\nmod window;\n#[cfg(windows)]\nmod scorched_pad;")
+    replace("window.rs", "static ADOPTED: AtomicUsize = AtomicUsize::new(0);",
+            """static ADOPTED: AtomicUsize = AtomicUsize::new(0);
+pub fn scorched_pad_window() -> HWND {
+    let hwnd=ADOPTED.load(Ordering::Relaxed) as HWND;
+    if !hwnd.is_null() && unsafe { IsWindow(hwnd) }!=0 { hwnd }
+    else { null_mut() }
+}""")
+    replace("api/sst.rs",
+            "    push(Cmd::Swap);\n    flush();\n    limit_scorched_fps();",
+            "    crate::scorched_pad::tick(crate::window::scorched_pad_window());\n    push(Cmd::Swap);\n    flush();\n    limit_scorched_fps();")
+    replace("api/sst.rs", '    shim::call!("grGlideInit");',
+            '    shim::call!("grGlideInit");\n    crate::scorched_pad::begin_early();')
+    replace("api/sst.rs", '    shim::call!("grGlideShutdown");\n    flush();',
+            '    shim::call!("grGlideShutdown");\n    crate::scorched_pad::stop();\n    flush();')
+    # Explicit native library search via a build script in this ephemeral
+    # checkout. No new Cargo crate or dependency resolution is needed.
+    build = ROOT.parent / "build.rs"
+    if build.exists():
+        raise RuntimeError("Unexpected upstream Glide build.rs")
+    build.write_text("""fn main() {
+    println!("cargo:rerun-if-env-changed=SCORCHED_PAD_LIB_DIR");
+    let path=std::env::var("SCORCHED_PAD_LIB_DIR")
+        .expect("Scorched SDL3 private static library directory missing");
+    let library=std::path::Path::new(&path).join("scorched_pad.lib");
+    assert!(library.is_file(), "Scorched SDL3 private static library missing");
+    println!("cargo:rerun-if-changed={}",library.display());
+    println!("cargo:rustc-link-search=native={path}");
+    println!("cargo:rustc-link-lib=static=scorched_pad");
+    println!("cargo:rustc-link-lib=kernel32");
+    println!("cargo:rustc-link-lib=user32");
+}
+""", encoding="utf-8")
+    (ROOT / "scorched_pad.rs").write_text(
+        (Path(__file__).resolve().parent / "scorched_pad.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
         text=(ROOT/file).read_text()
         if "ChangeDisplaySettings" in text:

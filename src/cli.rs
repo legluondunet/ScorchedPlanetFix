@@ -299,7 +299,8 @@ fn matrox_play(root: &Path, logger: &Logger,
     emit(logger, &mut sink, "Starting Matrox MSI95 backend (shared INI FPSLimit; no diagnostic time limit)...");
     let first=layout::first_launch_pending(root)?;
     configure_renderer_log(root,logger,first)?;
-    let mut child = matrox_runtime::spawn(root,first)?;
+    let sdl3=crate::sdl3_runtime::prepare_optional(root,|message|logger.write(message));
+    let mut child = matrox_runtime::spawn(root,first,sdl3.as_deref())?;
     emit(logger, &mut sink, &format!("Matrox game started, PID {}.", child.id()));
     let result=wait_for_game(&mut child, logger, sink);
     finish_first_launch(root,logger,first,result)
@@ -325,7 +326,8 @@ fn verify_and_play(root: &Path, logger: &Logger,
     gameframe::ensure_glide(root,&game,|message|logger.write(message))?;
     let first=layout::first_launch_pending(root)?;
     configure_renderer_log(root,logger,first)?;
-    let mut child=verify::launch_preverified(report,&game,logger.session_id(),first,
+    let sdl3=crate::sdl3_runtime::prepare_optional(root,|message|logger.write(message));
+    let mut child=verify::launch_preverified(report,&game,logger.session_id(),first,sdl3.as_deref(),
         |message|logger.write(message))?;
     emit(logger, &mut sink, &format!(
         "Game started, PID {} (full verification successful).", child.id()));
@@ -365,6 +367,7 @@ fn launch_unchecked(root: &Path, logger: &Logger,
     gameframe::configure_process_unchecked(&mut command, &game, logger.session_id(),
         |message| logger.write(message))?;
     configure_renderer_log(root,logger,false)?;
+    crate::sdl3_runtime::configure_process(&mut command,None);
     let mut child = command.spawn()
         .map_err(|e| format!("Unable to launch unchecked game {}: {e}", executable.display()))?;
     emit(logger, &mut sink,

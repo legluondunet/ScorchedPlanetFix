@@ -212,12 +212,16 @@ pub fn verify_game_assets(folder:&Path,log:impl FnMut(&str))->Result<Report,Stri
 /// Consume the report from an already completed, full game-data audit.
 /// The wrapper is independently validated immediately before spawning.
 pub fn launch_preverified(report:Report,folder:&Path,session_id:&str,
-                           force_first_log:bool,mut log:impl FnMut(&str))->Result<Child,String>{
+                           force_first_log:bool,sdl3:Option<&Path>,mut log:impl FnMut(&str))->Result<Child,String>{
     log(&format!("LAUNCH: verified {} immutable files for {} before starting game",
         report.checked_files,report.edition));
     let mut command=Command::new(&report.executable);
     command.current_dir(folder);
     gameframe::configure_process(&mut command,folder,session_id,force_first_log,|message|log(message))?;
+    crate::sdl3_runtime::configure_process(&mut command,sdl3);
+    if let Some(root)=folder.parent(){
+        crate::sdl3_runtime::configure_early_probe(&mut command,root,sdl3,report.edition=="EN/ES/IT 1.06");
+    }
     command.spawn()
         .map_err(|e|format!("Unable to launch {}: {e}",report.executable.display()))
 }

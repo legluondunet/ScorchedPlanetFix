@@ -1,0 +1,398 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "scorched_sdl3.h"
+#include "scorched_pad_session.h"
+#include "scorched_native_winmm.h"
+#include "scorched_winmm_binding.h"
+
+static ScSdl3 pad;
+static unsigned attempted,reported,last_id,last_armed,last_focus;
+static wchar_t runtime_path[1024];
+static ScWinmmPort native_port;
+static unsigned native_selection_attempted;
+static unsigned native_requested,native_route_decided,native_route_active;
+static unsigned native_waiting;
+static ScWinmmBinding binding;
+static ScNativeWinmm binding_original;
+static HWND binding_window,escape_window;
+static unsigned escape_owner,escape_pending,escape_reports;
+static unsigned extra_pending,pointer_reports,native_polls,native_value_reports;
+static DWORD pointer_tick;
+static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
+/* 9 means no camera selected by this session yet. */
+static unsigned camera_index=9u;
+static ScLegacyJoy last_native_value;
+static const unsigned extra_mask=SP_BACK|SP_RB|SP_RSTICK|SP_WEST|SP_NORTH|SP_LT|SP_RT;
+static ScPadReport binding_report;
+static unsigned binding_attempted,binding_installed,binding_live,binding_seen_count,binding_late,binding_seen_caps,binding_seen_poll;
+/* Maintainer verified South = fire and East = acceleration with the
+ * previous face-button layout. Keep native fire, move acceleration to
+ * LB, and reserve West/North for their documented keyboard actions.
+ * Do not duplicate the unqualified third/fourth native actions. */
+static const ScLegacyButtonMap native_map={{SP_SOUTH,SP_LB,0,0}};
+
+static void note(ScPadReport report,const char *kind,unsigned id,ScPadEdges e){
+    if(report)report(kind,id,e.held,e.pressed,e.released);
+}
+void sc_pad_session_begin(ScPadReport report){
+    if(attempted)return;
+    ScPadEdges edges={0};
+    attempted=1;
+        DWORD n=GetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",runtime_path,
+            (DWORD)(sizeof(runtime_path)/sizeof(runtime_path[0])));
+        if(!n||n>=sizeof(runtime_path)/sizeof(runtime_path[0])){
+            note(report,"unavailable",0,edges);return;
+        }
+        if(!sc_sdl3_init(&pad,runtime_path)){
+            note(report,"init_failed",0,edges);return;
+        }
+        note(report,"ready",0,edges);
+}
+void sc_pad_session_begin_early(ScPadReport report){
+    wchar_t enabled[4]={0};
+    DWORD n=GetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",enabled,4);
+    if(n==1u&&enabled[0]==L'1'){
+        native_requested=1;
+        sc_pad_session_begin(report);
+    }
+}
+/* Positive evidence requires the title and surviving icons. Two strong
+ * samples enter the menu; one surviving icon maintains it through a
+ * popup or hover, but cannot independently enter it. Missing title/all
+ * icons leaves immediately. No holds leak across context transitions. */
+void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
+    if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    if(evidence>=2u){if(menu_hits<2)++menu_hits;}
+    else if(evidence==1u&&menu_active)menu_hits=2;
+    else menu_hits=0;
+    unsigned next=menu_hits>=2;
+    if(next==menu_active)return;
+    menu_active=next;menu_rearm=1;pointer_tick=0;
+    if(next)camera_index=9u;
+    escape_pending=extra_pending=0;
+    if(menu_reports<64u){++menu_reports;note(report,next?"menu_context_enter":"menu_context_leave",pad.id,(ScPadEdges){0});}
+}
+static unsigned context_neutral(void){
+    return !pad.state.held&&pad.state.lx>-8000&&pad.state.lx<8000&&
+        pad.state.ly>-8000&&pad.state.ly<8000&&pad.state.rx>-8000&&pad.state.rx<8000&&
+        pad.state.ry>-8000&&pad.state.ry<8000;
+}
+void sc_pad_session_tick(void *window,ScPadReport report){
+    HWND hwnd=(HWND)window;
+    if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    if(binding_live)binding_window=hwnd;
+    unsigned foreground=hwnd&&GetForegroundWindow()==hwnd&&!IsIconic(hwnd);
+    ScPadEdges edges={0};
+    if(!attempted&&foreground)sc_pad_session_begin(report);
+    if(!pad.module)return;
+    if(!sc_sdl3_poll(&pad,foreground,&edges)){escape_pending=extra_pending=0;return;}
+    if(!foreground||!pad.state.armed||!native_route_active||!binding_live||
+       ((escape_pending||extra_pending)&&(escape_owner!=pad.id||escape_window!=hwnd))){
+        escape_pending=extra_pending=0;
+    }
+    if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
+    unsigned allowed=menu_active?(SP_SOUTH|SP_EAST):extra_mask;
+    if(foreground&&pad.state.armed&&!menu_rearm&&native_route_active&&binding_live&&
+       (edges.pressed&(SP_START|allowed))){
+        if(edges.pressed&SP_START)escape_pending=1;
+        extra_pending|=edges.pressed&allowed;
+        escape_owner=pad.id;escape_window=hwnd;
+    }
+    if(native_port.reserved){
+        sc_winmm_update(&native_port,pad.id!=0,menu_active||menu_rearm?NULL:&pad.state,&native_map);
+        if(native_waiting&&pad.id){
+            native_waiting=0;
+            note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});
+        }
+    }
+    if((pad.id!=last_id||pad.state.armed!=last_armed||foreground!=last_focus||
+        edges.pressed||edges.released)&&reported<128u){
+        ++reported;note(report,"sample",pad.id,edges);
+    }
+    last_id=pad.id;last_armed=pad.state.armed;last_focus=foreground;
+}
+/* Independent pointer control: right stick only, never left stick. Move
+ * the ordinary mouse cursor only inside the foreground game client area.
+ * R3 queues a single click at the current position. This is an explicit
+ * fallback, not an inferred menu/gameplay state. */
+static int pointer_step(int value){
+    int sign=value<0?-1:1;
+    int magnitude=value<0?-value:value;
+    if(magnitude<=8000)return 0;
+    if(magnitude>32767)magnitude=32767;
+    return sign*(1+(magnitude-8001)*13/24766);
+}
+static int pointer_position(HWND hwnd,POINT *point,RECT *rect){
+    return GetCursorPos(point)&&ScreenToClient(hwnd,point)&&
+           GetClientRect(hwnd,rect)&&rect->right>rect->left&&rect->bottom>rect->top&&
+           rect->right<=32767&&rect->bottom<=32767;
+}
+static LONG pointer_clamp(LONG x,LONG lo,LONG hi){return x<lo?lo:x>=hi?hi-1:x;}
+static void pointer_move(HWND hwnd,ScPadReport report){
+    int dx=pointer_step(menu_active?pad.state.lx:pad.state.rx);
+    int dy=pointer_step(menu_active?pad.state.ly:pad.state.ry);
+    if(!dx&&!dy)return;
+    DWORD now=GetTickCount();
+    if(pointer_tick&&now-pointer_tick<16u)return;
+    pointer_tick=now;
+    POINT p;RECT r;
+    if(!pointer_position(hwnd,&p,&r))return;
+    p.x=pointer_clamp(p.x+dx,r.left,r.right);
+    p.y=pointer_clamp(p.y+dy,r.top,r.bottom);
+    if(!ClientToScreen(hwnd,&p)||GetForegroundWindow()!=hwnd||IsIconic(hwnd))return;
+    if(SetCursorPos(p.x,p.y)&&pointer_reports<16u){
+        ++pointer_reports;note(report,"pointer_move",pad.id,(ScPadEdges){0});
+    }
+}
+static void pointer_click(HWND hwnd,ScPadReport report){
+    POINT p;RECT r;
+    if(!pointer_position(hwnd,&p,&r)||p.x<r.left||p.x>=r.right||
+       p.y<r.top||p.y>=r.bottom||(GetAsyncKeyState(VK_LBUTTON)&0x8000))return;
+    LPARAM coords=(LPARAM)(((DWORD)p.y<<16)|((DWORD)p.x&0xffffu));
+    BOOL down=PostMessageA(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,coords);
+    BOOL up=down?PostMessageA(hwnd,WM_LBUTTONUP,0,coords):FALSE;
+    note(report,down&&up?"pointer_click_queued":"pointer_click_failed",pad.id,(ScPadEdges){0});
+}
+static BOOL queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadReport report){
+    if(GetAsyncKeyState((int)key)&0x8000)return FALSE;
+    BOOL down=PostMessageA(hwnd,WM_KEYDOWN,key,(LPARAM)(scan|1u));
+    BOOL up=down?PostMessageA(hwnd,WM_KEYUP,key,(LPARAM)(scan|0xC0000001u)):FALSE;
+    if(escape_reports<64u){
+        ++escape_reports;note(report,down&&up?event:"action_queue_failed",pad.id,(ScPadEdges){0});
+    }
+    return down&&up;
+}
+static void camera_step(HWND hwnd,unsigned extra,ScPadReport report){
+    unsigned direction=extra&(SP_LT|SP_RT);
+    if(!direction||direction==(SP_LT|SP_RT)||
+       (pad.state.held&(SP_LT|SP_RT))==(SP_LT|SP_RT))return;
+    unsigned next=camera_index>=9u?(direction==SP_LT?8u:0u):
+        (camera_index+(direction==SP_LT?8u:1u))%9u;
+    if(queue_key(hwnd,VK_F1+next,(0x3Bu+next)<<16,
+                 direction==SP_LT?"camera_previous_queued":"camera_next_queued",report)){
+        camera_index=next;
+        note(report,"camera_selected",next+1u,(ScPadEdges){0});
+    }
+}
+/* Consume queued edges only at the outer renderer boundary, never within
+ * the original game's joystick call. Default keyboard bindings are
+ * supplemental only; original axes/four buttons remain unchanged. */
+void sc_pad_session_outer_tick(void *window,ScPadReport report){
+    HWND hwnd=(HWND)window;
+    if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    sc_pad_session_tick(window,report);
+    unsigned escape=escape_pending,extra=extra_pending;
+    escape_pending=extra_pending=0;
+    if(!native_route_active||!binding_live||!pad.state.armed||!hwnd||
+       GetForegroundWindow()!=hwnd||IsIconic(hwnd)){
+        pointer_tick=0;return;
+    }
+    if(menu_rearm)return;
+    pointer_move(hwnd,report);
+    if(hwnd!=escape_window||pad.id!=escape_owner)return;
+    if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
+    if(menu_active){
+        if(!escape&&(extra&SP_SOUTH)&&!(extra&SP_EAST))pointer_click(hwnd,report);
+        /* The visual root fingerprint cannot distinguish all popups. Never
+         * guess a cancel action that could quit the root menu. */
+        if(extra&SP_EAST)note(report,"menu_back_unverified",pad.id,(ScPadEdges){0});
+        return;
+    }
+    /* Face and shoulder actions use documented default bindings.
+     * LB acceleration and South fire remain independent held native bits. */
+    if(extra&SP_NORTH)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
+    if(extra&SP_WEST)queue_key(hwnd,VK_SPACE,0x00390000u,"turn_queued",report);
+    if(extra&SP_RB)queue_key(hwnd,VK_END,0x014F0000u,"transform_queued",report);
+    if(extra&SP_BACK)queue_key(hwnd,VK_TAB,0x000F0000u,"map_queued",report);
+    camera_step(hwnd,extra,report);
+    if(extra&SP_RSTICK)pointer_click(hwnd,report);
+}
+int sc_pad_session_select_native(unsigned slot,ScPadReport report){
+    if(native_selection_attempted)return 0;
+    if(!pad.module||pad.thread!=GetCurrentThreadId()||slot>=32u)return 0;
+    native_selection_attempted=1;
+    ScPadEdges edges={0};
+    /* Enumerate once before capabilities are cached, even if the native
+     * window has not become foreground yet. Never publish this first sample
+     * as gameplay: immediately clear and require neutral rearming. */
+    if(!sc_sdl3_poll(&pad,1,&edges))return 0;
+    unsigned connected=pad.id!=0;
+    if(!sc_sdl3_poll(&pad,0,&edges)||!connected)return 0;
+    if(!sc_winmm_reserve(&native_port,slot))return 0;
+    sc_winmm_update(&native_port,connected,&pad.state,&native_map);
+    note(report,"native_selected",pad.id,(ScPadEdges){0});
+    return 1;
+}
+int sc_pad_session_native_snapshot(void *window,unsigned *x,unsigned *y,unsigned *buttons,ScPadReport report){
+    if(!x||!y||!buttons)return 0;
+    *x=*y=SC_JOY_CENTER;*buttons=0;
+    if(!pad.module||pad.thread!=GetCurrentThreadId()||!native_port.reserved)return 0;
+    sc_pad_session_tick(window,report);
+    JOYINFOEX info;
+    info.dwSize=sizeof(info);info.dwFlags=0x83;
+    if(sc_winmm_poll(&native_port,native_port.slot,&info)!=JOYERR_NOERROR)return 0;
+    *x=info.dwXpos;*y=info.dwYpos;*buttons=info.dwButtons;
+    return 1;
+}
+
+/* Preserve existing or ambiguous native-only hardware when no mapped SDL
+ * device is present. If every native slot is explicitly absent, reserve
+ * one stable logical SDL slot before the game caches its capabilities.
+ * Discovery remains unplugged until a physical mapped pad appears. */
+static int native_slots_empty(const ScNativeWinmm *original,UINT count){
+    if(count>32u)return 0;
+    for(UINT slot=0;slot<count;slot++){
+        JOYINFOEX info;
+        volatile unsigned char *p=(volatile unsigned char*)&info;
+        for(unsigned i=0;i<sizeof(info);i++)p[i]=0;
+        info.dwSize=sizeof(info);info.dwFlags=0;
+        MMRESULT status=original->poll(slot,&info);
+        if(status!=JOYERR_UNPLUGGED&&status!=MMSYSERR_NODRIVER&&status!=MMSYSERR_BADDEVICEID)
+            return 0;
+    }
+    return 1;
+}
+UINT sc_pad_native_count(const ScNativeWinmm *original,ScPadReport report){
+    if(!original||!original->count||!original->caps||!original->poll)return 0;
+    if(!native_requested||!pad.module||pad.thread!=GetCurrentThreadId())
+        return original->count();
+    if(native_route_decided)return native_route_active?1u:original->count();
+    native_route_decided=1;
+    if(sc_pad_session_select_native(0,report)){
+        native_route_active=1;
+        note(report,"native_route_sdl",0,(ScPadEdges){0});
+        return 1;
+    }
+    UINT count=original->count();
+    if(native_slots_empty(original,count)&&sc_winmm_reserve(&native_port,0)){
+        native_route_active=native_waiting=1;
+        note(report,"native_route_waiting",0,(ScPadEdges){0});
+        return 1;
+    }
+    note(report,"native_route_no_sdl",count,(ScPadEdges){0});
+    return count;
+}
+MMRESULT sc_pad_native_caps(const ScNativeWinmm *original,UINT_PTR slot,LPJOYCAPSA caps,UINT size){
+    if(!native_route_active)return original&&original->caps?original->caps(slot,caps,size):MMSYSERR_NODRIVER;
+    if(!pad.module||pad.thread!=GetCurrentThreadId()||slot!=0)return JOYERR_PARMS;
+    return sc_winmm_caps(&native_port,0,caps,size);
+}
+MMRESULT sc_pad_native_poll(const ScNativeWinmm *original,void *window,UINT slot,LPJOYINFOEX info,ScPadReport report){
+    if(!native_route_active)return original&&original->poll?original->poll(slot,info):MMSYSERR_NODRIVER;
+    if(!pad.module||pad.thread!=GetCurrentThreadId()||slot!=0||!info||info->dwSize!=sizeof(*info))
+        return JOYERR_PARMS;
+    if(info->dwFlags!=0&&info->dwFlags!=0x83)return JOYERR_PARMS;
+    sc_pad_session_tick(window,report);
+    MMRESULT result=sc_winmm_poll(&native_port,slot,info);
+    if(result==JOYERR_NOERROR&&info->dwFlags==0x83){
+        ++native_polls;
+        ScLegacyJoy value={info->dwXpos,info->dwYpos,info->dwButtons};
+        if(native_value_reports<64u&&(native_polls==1||
+           value.x!=last_native_value.x||value.y!=last_native_value.y||
+           value.buttons!=last_native_value.buttons)){
+            ++native_value_reports;
+            note(report,"native_poll_values",native_polls,(ScPadEdges){value.x,value.y,value.buttons});
+        }
+        last_native_value=value;
+    }
+    return result;
+}
+
+
+/* The exact legacy import contract is observed, not inferred from SDL
+ * events. A first capability/position call before count is evidence of
+ * late attachment; do not switch routes for that session. */
+static UINT WINAPI sc_bound_count(void){
+    if(!binding_live||pad.thread!=GetCurrentThreadId())return binding_original.count();
+    unsigned first=!binding_seen_count;
+    binding_seen_count=1;
+    UINT result=binding_late?binding_original.count():sc_pad_native_count(&binding_original,binding_report);
+    if(first)note(binding_report,"native_call_count",result,(ScPadEdges){0});
+    return result;
+}
+static MMRESULT WINAPI sc_bound_caps(UINT_PTR slot,LPJOYCAPSA caps,UINT size){
+    if(!binding_live||pad.thread!=GetCurrentThreadId())return binding_original.caps(slot,caps,size);
+    if(!binding_seen_count&&!binding_late){
+        binding_late=1;note(binding_report,"native_binding_late",0,(ScPadEdges){0});
+    }
+    if(!binding_seen_caps){binding_seen_caps=1;note(binding_report,"native_call_caps",(unsigned)slot,(ScPadEdges){0});}
+    return sc_pad_native_caps(&binding_original,slot,caps,size);
+}
+static MMRESULT WINAPI sc_bound_poll(UINT slot,LPJOYINFOEX info){
+    if(!binding_live||pad.thread!=GetCurrentThreadId())return binding_original.poll(slot,info);
+    if(!binding_seen_count&&!binding_late){
+        binding_late=1;note(binding_report,"native_binding_late",0,(ScPadEdges){0});
+    }
+    if(!binding_seen_poll){binding_seen_poll=1;note(binding_report,"native_call_poll",slot,(ScPadEdges){0});}
+    return sc_pad_native_poll(&binding_original,binding_window,slot,info,binding_report);
+}
+void sc_pad_session_begin_game(void *window,ScPadReport report){
+    sc_pad_session_begin_early(report);
+    if(!native_requested||!pad.module||pad.thread!=GetCurrentThreadId()||binding_attempted)return;
+    binding_attempted=1;
+    binding_report=report;
+    binding_window=(HWND)window;
+    HMODULE exe=GetModuleHandleW(NULL),winmm=GetModuleHandleW(L"winmm.dll"),self=NULL;
+    if(!winmm||!sc_find_game_winmm((unsigned char*)exe,&binding)){
+        note(report,"native_binding_imports_unavailable",0,(ScPadEdges){0});return;
+    }
+    static const char *const names[3]={"joyGetNumDevs","joyGetDevCapsA","joyGetPosEx"};
+    for(unsigned i=0;i<3;i++){
+        binding.original[i]=(DWORD)(uintptr_t)GetProcAddress(winmm,names[i]);
+        if(!binding.original[i]||*binding.slot[i]!=binding.original[i]){
+            note(report,"native_binding_original_mismatch",i,(ScPadEdges){0});return;
+        }
+    }
+    binding_original.count=(UINT (WINAPI *)(void))(uintptr_t)binding.original[0];
+    binding_original.caps=(MMRESULT (WINAPI *)(UINT_PTR,LPJOYCAPSA,UINT))(uintptr_t)binding.original[1];
+    binding_original.poll=(MMRESULT (WINAPI *)(UINT,LPJOYINFOEX))(uintptr_t)binding.original[2];
+    binding.replacement[0]=(DWORD)(uintptr_t)sc_bound_count;
+    binding.replacement[1]=(DWORD)(uintptr_t)sc_bound_caps;
+    binding.replacement[2]=(DWORD)(uintptr_t)sc_bound_poll;
+    /* Keep wrapper code resident even if teardown cannot restore an IAT
+     * slot. No hook remains active after the session is stopped. */
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                         (LPCWSTR)(uintptr_t)sc_bound_count,&self)||
+       !sc_change_game_winmm(&binding,1)){
+        note(report,"native_binding_install_failed",0,(ScPadEdges){0});return;
+    }
+    binding_installed=binding_live=1;
+    note(report,"native_binding_installed",3,(ScPadEdges){0});
+}
+static void sc_stop_game_binding(ScPadReport report){
+    binding_live=0;
+    binding_window=NULL;
+    if(binding_installed){
+        if(!sc_change_game_winmm(&binding,0)){
+            note(report,"native_binding_restore_failed_passthrough",0,(ScPadEdges){0});
+            return;
+        }
+        binding_installed=0;
+        note(report,"native_binding_restored",3,(ScPadEdges){0});
+    }
+    binding_attempted=binding_seen_count=binding_late=binding_seen_caps=binding_seen_poll=0;
+    binding_report=NULL;
+}
+
+void sc_pad_session_stop(ScPadReport report){
+    if(pad.module&&pad.thread!=GetCurrentThreadId()){
+        note(report,"foreign_thread_stop_ignored",pad.id,(ScPadEdges){0});return;
+    }
+    if(native_polls)note(report,"native_poll_total",native_polls,(ScPadEdges){0});
+    sc_stop_game_binding(report);
+    if(pad.module){
+        ScPadEdges edges={0};
+        unsigned old_id=pad.id;
+        if(!sc_sdl3_shutdown(&pad,&edges)){
+            note(report,"foreign_thread_stop_ignored",old_id,edges);return;
+        }
+        note(report,"stopped",old_id,edges);
+    }
+    sc_winmm_release(&native_port);
+    native_selection_attempted=0;
+    native_requested=native_route_decided=native_route_active=native_waiting=0;
+    escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
+    pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
+    menu_active=menu_hits=menu_rearm=menu_reports=0;
+    camera_index=9u;
+    attempted=reported=last_id=last_armed=last_focus=0;
+}

@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 # Use the directly reviewable, hash-locked C source committed to the repo.
 $source = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.c")).Path
-$expectedSourceHash = "aaca5988f77701a44a28a2fe6232fd89b8703191642fad62a14647afafcd2e02"
+$expectedSourceHash = "407dfad17665b14c018a471c77a52351b4f4a5469fe157b266b999a64e184aed"
 $sourceHash = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($sourceHash -cne $expectedSourceHash) { throw "MSI95 source checksum mismatch: $sourceHash" }
 $waveHeaderHash = (Get-FileHash (Join-Path $sourceRoot "msi_gpu_batch.h") -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -63,29 +63,46 @@ $shadowObj = Join-Path $build "msi_vk_shadow_bridge.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector "-I$vkRoot/include" -c (Join-Path $sourceRoot "msi_vk_shadow_bridge.c") -o $shadowObj
 if ($LASTEXITCODE -ne 0) { throw "Vulkan shadow x86 compilation failed" }
 
+$inputRoot = Join-Path $projectRoot "tools/input"
+if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "52afc8889ee014b74e0e35c7390673158312dc523569269da62095f60ffcbeff") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "e5298bf9a4d2cd354b8c4b4635b8ce40033f50a123a734f81c28a66a4438764c") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5686f60cbc8b8ab3fd27d3017eb0e4724dd97a4df3ed22f05cd78a7ed08bf9e5") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "e31573d675edf7f72182b6860bf9b15a0c372fbe43471d6351d1cf8d267bd703") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9e74d667e86d33819416ea4f4a8745d8c69425e23b67d465ca9b2bf359644777") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1fd851cca8236a794eb6acbe634cb6cf2219e3b6a4d34e8cb5fd8330165b9397") { throw "SDL3 WinMM source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_legacy_joy.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9f7433ae567c6649804024444983ca1b16978bfef3c486d5e72c6793f96a0413") { throw "SDL3 legacy joystick source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_native_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "6be01c042d5d82a3ce8cfe3b7ed558a21131aed1985b401baeab011962f0341f") { throw "SDL3 native WinMM dispatch source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm_binding.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "abb37b5d522cf16742fcd75f9cab9b3462f49cc48e4c82f47d08034b75636a3a") { throw "SDL3 WinMM binding source checksum mismatch" }
+$padObj = Join-Path $build "scorched_sdl3.obj"
+$padSessionObj = Join-Path $build "scorched_pad_session.obj"
+& clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj
+if ($LASTEXITCODE -ne 0) { throw "SDL3 x86 adapter compilation failed" }
+& clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_pad_session.c") -o $padSessionObj
+if ($LASTEXITCODE -ne 0) { throw "SDL3 x86 session compilation failed" }
+
 $def = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.def")).Path
 $dll = Join-Path $build "msi95.dll"
 $arguments = @(
     "/DLL", "/MACHINE:X86", "/NODEFAULTLIB", "/ENTRY:DllMain@12",
-    "/OUT:$dll", "/DEF:$def", $obj, $vkObj, $shadowObj,
+    "/OUT:$dll", "/DEF:$def", $obj, $vkObj, $shadowObj, $padObj, $padSessionObj,
     (Join-Path $build "kernel32.lib"),
     (Join-Path $build "user32.lib"),
     (Join-Path $build "gdi32.lib")
 )
 $apiAliases = @(
-    "CreateFileA@28", "GetTickCount@0", "QueryPerformanceCounter@4",
+    "CreateFileA@28", "GetTickCount@0", "GetTickCount64@0", "GetEnvironmentVariableW@12", "GetForegroundWindow@0", "PostMessageA@16", "QueryPerformanceCounter@4",
     "QueryPerformanceFrequency@4", "Sleep@4", "GetEnvironmentVariableA@12",
     "GetModuleHandleA@4", "GetProcAddress@8", "LoadLibraryExW@12", "FreeLibrary@4", "GetModuleHandleW@4", "IsWindow@4", "IsIconic@4",
     "WriteFile@20", "CloseHandle@4", "GetModuleFileNameA@12",
     "GetFileAttributesA@4", "GetLastError@0",
     "VirtualAlloc@16", "VirtualFree@12", "AddVectoredExceptionHandler@8",
     "CreateFileMappingA@24", "MapViewOfFile@20", "UnmapViewOfFile@4", "GetCurrentThreadId@0",
-    "VirtualQuery@12", "RegisterClassA@4", "CreateWindowExA@48",
+    "VirtualQuery@12", "VirtualProtect@16", "GetModuleHandleExW@12", "RegisterClassA@4", "CreateWindowExA@48",
     "ShowWindow@8", "UpdateWindow@4", "LoadImageA@24", "SendMessageA@16",
     "PeekMessageA@20",
     "TranslateMessage@4", "DispatchMessageA@4", "DefWindowProcA@16",
     "CallWindowProcA@20", "GetDC@4", "ReleaseDC@8",
-    "GetClientRect@8", "AdjustWindowRect@12", "GetSystemMetrics@4",
+    "GetClientRect@8", "GetCursorPos@4", "SetCursorPos@8", "ScreenToClient@8", "ClientToScreen@8", "GetAsyncKeyState@4", "AdjustWindowRect@12", "GetSystemMetrics@4",
     "DestroyWindow@4", "BeginPaint@8", "EndPaint@8",
     "StretchDIBits@52", "PatBlt@24", "SetStretchBltMode@8", "SetBrushOrgEx@16"
 )

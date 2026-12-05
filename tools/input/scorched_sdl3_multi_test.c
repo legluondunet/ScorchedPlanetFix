@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Exercise the production SDL adapter with deterministic mapped pads. */
+#include "scorched_sdl3.h"
+#include <assert.h>
+#include <stdio.h>
+static ULONGLONG clock_ms;
+static ULONGLONG fixture_clock(void){return clock_ms;}
+#define GetTickCount64 fixture_clock
+#include "scorched_sdl3.c"
+#undef GetTickCount64
+static ScPadSample samples[2];
+static unsigned attached[2],opens,closes;
+static uint32_t ids[2];
+static unsigned index_of(void *h){return (unsigned)((uintptr_t)h-1u);}
+static void __cdecl update(void){}
+static uint32_t *__cdecl list(int *n){*n=0;for(unsigned i=0;i<2;i++)if(attached[i])ids[(*n)++]=i+1;return ids;}
+static void __cdecl free_ids(void *p){assert(p==ids);}
+static void *__cdecl open_pad(uint32_t id){assert(id>=1&&id<=2);++opens;return (void*)(uintptr_t)id;}
+static void __cdecl close_fixture(void *h){assert(index_of(h)<2);++closes;}
+static bool __cdecl connected(void *h){return attached[index_of(h)]!=0;}
+static bool __cdecl button(void *h,int i){return (samples[index_of(h)].buttons&(1u<<i))!=0;}
+static int16_t __cdecl axis(void *h,int i){
+    ScPadSample *p=&samples[index_of(h)];
+    switch(i){case 0:return p->lx;case 1:return p->ly;case 2:return p->rx;case 3:return p->ry;case 4:return p->lt;default:return p->rt;}
+}
+static ScPadEdges poll(ScSdl3 *s,int foreground){ScPadEdges e;clock_ms+=20;assert(sc_sdl3_poll(s,foreground,&e));return e;}
+int main(void){
+    ScSdl3 s={0};
+    s.module=(HMODULE)(uintptr_t)1;s.thread=GetCurrentThreadId();
+    s.update=update;s.list=list;s.free_list=free_ids;s.open=open_pad;s.close=close_fixture;
+    s.connected=connected;s.button=button;s.axis=axis;
+    attached[0]=attached[1]=1;
+    samples[1].buttons=SP_EAST; /* held at connect: cannot steal */
+    assert(!poll(&s,1).held&&s.id==1&&opens==2);
+    assert(!poll(&s,1).held&&s.id==1);
+    samples[1].buttons=0;poll(&s,1);
+    samples[0].buttons=SP_SOUTH;assert(poll(&s,1).pressed==SP_SOUTH);
+    samples[1].lx=9000;assert(poll(&s,1).held==SP_SOUTH&&s.id==1);
+    samples[1].lx=0;samples[1].buttons=SP_NORTH;
+    ScPadEdges e=poll(&s,1);assert(s.id==2&&e.held==SP_NORTH&&e.pressed==SP_NORTH&&e.released==SP_SOUTH);
+    assert(poll(&s,1).held==SP_NORTH&&s.id==2); /* old held input cannot steal */
+    samples[0].buttons=0;poll(&s,1);
+    samples[0].rx=20000;e=poll(&s,1);assert(s.id==1&&e.released==SP_NORTH&&s.state.rx==20000);
+    samples[0].rx=0;poll(&s,1);
+    samples[1].buttons=0;poll(&s,1);
+    samples[1].buttons=SP_START;assert(poll(&s,1).pressed==SP_START&&s.id==2);
+    e=poll(&s,0);assert(e.released==SP_START);
+    samples[0].buttons=SP_SOUTH;assert(!poll(&s,1).held&&s.id==2);
+    samples[0].buttons=samples[1].buttons=0;poll(&s,1);
+    samples[0].buttons=SP_WEST;assert(poll(&s,1).pressed==SP_WEST&&s.id==1);
+    attached[0]=0;assert(poll(&s,1).released==SP_WEST&&s.id==0&&closes==1);
+    assert(!poll(&s,1).held&&s.id==2);
+    samples[1].buttons=SP_EAST;assert(poll(&s,1).pressed==SP_EAST);
+    attached[0]=1;samples[0].buttons=SP_WEST;clock_ms+=300;
+    assert(poll(&s,1).held==SP_EAST&&s.id==2&&opens==3);
+    samples[0].buttons=0;poll(&s,1);
+    samples[0].buttons=SP_EAST;e=poll(&s,1);
+    assert(s.id==1&&e.pressed==SP_EAST&&e.released==SP_EAST);
+    close_pad(&s);assert(closes==3&&!s.id&&!s.pad);
+    puts("SCORCHED_SDL3_MULTI_PAD_PASS");return 0;
+}

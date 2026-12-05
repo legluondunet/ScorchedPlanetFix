@@ -387,18 +387,20 @@ fn configure(command: &mut Command,root:&Path,force_first_log:bool)->Result<(),S
     command.env("MATROX_MSI_LOG",if configured.log || force_first_log{"1"}else{"0"});
     Ok(())
 }
-pub fn spawn(root: &Path,force_first_log:bool)->Result<Child,String> {
+pub fn spawn(root: &Path,force_first_log:bool,sdl3:Option<&Path>)->Result<Child,String> {
     verify_prepared(root)?;
-    spawn_impl(root,force_first_log)
+    spawn_impl(root,force_first_log,sdl3)
 }
 pub fn spawn_unchecked(root: &Path)->Result<Child,String> {
-    spawn_impl(root,false)
+    spawn_impl(root,false,None)
 }
-fn spawn_impl(root: &Path,force_first_log:bool)->Result<Child,String> {
+fn spawn_impl(root: &Path,force_first_log:bool,sdl3:Option<&Path>)->Result<Child,String> {
     let game=root.join(GAME_FOLDER);
     let mut command=Command::new(game.join("splanetw.exe"));
     command.current_dir(&game);
     configure(&mut command,root,force_first_log)?;
+    crate::sdl3_runtime::configure_process(&mut command,sdl3);
+    crate::sdl3_runtime::configure_early_probe(&mut command,root,sdl3,true);
     command.spawn().map_err(|e|format!("Cannot launch Matrox Mystique OEM: {e}"))
 }
 

@@ -17,6 +17,7 @@ int _fltused = 0; /* MSVC x86 floating-point support marker; no CRT */
 #include "msi_gpu_deferred_finish.h"
 #include "msi_gpu_bypass.h"
 #include "msi_gpu_pilot_storage.h"
+#include "../input/scorched_pad_session.h"
 typedef unsigned char BYTE;
 typedef unsigned short WORD;
 typedef unsigned int DWORD;
@@ -1597,6 +1598,41 @@ static void preview_open(void){
       buf[n]=0;logtext(buf);
     }
 }
+static void pad_report(const char *kind,unsigned id,unsigned held,unsigned pressed,unsigned released){
+    char buf[192];DWORD n=0;
+    putstr(buf,&n,"SDL3_PAD mode=observe event=");putstr(buf,&n,kind);
+    putstr(buf,&n," id=");putunsigned(buf,&n,id);
+    putstr(buf,&n," held=");puthex(buf,&n,held);
+    putstr(buf,&n," pressed=");puthex(buf,&n,pressed);
+    putstr(buf,&n," released=");puthex(buf,&n,released);
+    buf[n]=0;logtext(buf);
+}
+/* Port the existing 3dfx root-menu color anchors to the native RGB565
+ * 640x400 framebuffer. Same normalized positions, conservative two-icon
+ * entry; no classification from draw counts or frame rate. */
+static unsigned pad_menu_color(unsigned x,unsigned y,unsigned kind){
+    const WORD *pixels=(const WORD*)g_color;
+    unsigned hits=0;
+    for(unsigned dy=0;dy<5u;dy++)for(unsigned dx=0;dx<6u;dx++){
+        unsigned c=pixels[(y+dy)*640u+x+dx];
+        unsigned r=((c>>11)&31u)*255u/31u,g=((c>>5)&63u)*255u/63u,b=(c&31u)*255u/31u;
+        if(kind==0u?(r>140u&&g>75u&&b<80u):
+           kind==1u?(b>85u&&b*5u>r*6u&&g>15u):
+                     (r>165u&&g>150u&&b>130u))++hits;
+    }
+    return hits;
+}
+static unsigned pad_menu_evidence(void){
+    if(!g_color||g_info.msiColor.BytesPerPixel!=2||
+       g_info.msiColor.Pitch!=1280||g_info.msiColor.MemSize!=512000)return 0;
+    unsigned title=pad_menu_color(186,52,0),globe=pad_menu_color(553,160,1);
+    unsigned new_game=pad_menu_color(60,158,2),quit=pad_menu_color(553,301,2);
+    if(g_frames%120u==0){
+        lognum("PAD_MENU_RGB565 title_hits=",title,"globe_hits=",globe);
+        lognum("PAD_MENU_RGB565 new_hits=",new_game,"quit_hits=",quit);
+    }
+    return title>=5u?(unsigned)((globe>=3u)+(new_game>=3u)+(quit>=3u)):0u;
+}
 static void preview_present(void){
     if(!g_preview)return;
     DWORD preview_tick=GetTickCount();
@@ -1623,6 +1659,12 @@ static void preview_present(void){
         }
     }
     if(!g_preview)return;
+    /* SDL3 sample and queue Start/Escape only at the outer boundary.
+     * Never enter the original callback synchronously from rendering. */
+    if(g_endframe_depth==1u&&g_guest_callback_depth==0u&&!g_shutdown_started){
+        sc_pad_session_menu_evidence(pad_menu_evidence(),pad_report);
+        sc_pad_session_outer_tick(g_preview,pad_report);
+    }
     /* Initialize lazily on the rendering thread, after window creation and
      * outside the guest message callback. Never draw GDI into a live Vulkan
      * swapchain. Failed initialization or presentation keeps native game
@@ -1662,6 +1704,7 @@ static void preview_present(void){
     }
 }
 static void clean(void){
+    sc_pad_session_stop(pad_report);
     gpu_capture_release();
     gpu_pilot_storage_destroy();
     vk_stop();
@@ -3268,6 +3311,7 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     }
     logtext("msiInit OK: allocated RAM framebuffer, Z buffer, texture cache");
     preview_open();
+    sc_pad_session_begin_game(g_preview,pad_report);
     return &g_info;
 }
 BOOL __cdecl msiExit(void){
