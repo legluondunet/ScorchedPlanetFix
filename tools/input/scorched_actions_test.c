@@ -1,57 +1,61 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
 #include <stdio.h>
-#include "scorched_actions.h"
-static void check(ScActionState *s,ScActionContext ctx,uint32_t id,unsigned ready,uint32_t b,
-                  uint32_t h,uint32_t p,uint32_t r,uint32_t pulses){
-    ScActions a=sc_actions_step(s,ctx,id,ready,b);
-    assert(a.held==h&&a.pressed==p&&a.released==r&&a.pulses==pulses);
-}
+#include "scorched_layout.h"
 int main(void){
-    ScActionState s={0};
-    const ScActionContext g=SC_CONTEXT_GAMEPLAY,m=SC_CONTEXT_MENU;
-    check(&s,SC_CONTEXT_UNKNOWN,1,1,SP_SOUTH,0,0,0,0);
-    check(&s,g,1,1,SP_SOUTH,0,0,0,0);
-    check(&s,g,1,1,0,0,0,0,0);
-    check(&s,g,1,1,SP_UP|SP_LT|SP_RT,SC_ACT_UP|SC_ACT_ACCELERATE|SC_ACT_FIRE,SC_ACT_UP|SC_ACT_ACCELERATE|SC_ACT_FIRE,0,0);
-    check(&s,g,1,1,SP_UP|SP_LT|SP_RT|SP_SOUTH,SC_ACT_UP|SC_ACT_ACCELERATE|SC_ACT_FIRE,0,0,SC_ACT_TRANSFORM);
-    check(&s,g,1,1,SP_UP|SP_LT|SP_RT|SP_SOUTH,SC_ACT_UP|SC_ACT_ACCELERATE|SC_ACT_FIRE,0,0,0);
-    check(&s,g,1,1,SP_WEST|SP_NORTH|SP_EAST,0,0,SC_ACT_UP|SC_ACT_ACCELERATE|SC_ACT_FIRE,SC_ACT_HATCH|SC_ACT_MAP|SC_ACT_TURN);
-    check(&s,g,1,1,SP_LB|SP_RB,0,0,0,0);
-    check(&s,g,1,1,0,0,0,0,0);
-    check(&s,g,1,1,SP_RB|SP_START,0,0,0,SC_ACT_CAMERA_NEXT|SC_ACT_PAUSE);
-    check(&s,g,1,1,SP_LEFT|SP_RIGHT|SP_UP|SP_DOWN,0,0,0,0);
-    check(&s,g,1,1,SP_LEFT|SP_RT,SC_ACT_LEFT|SC_ACT_FIRE,SC_ACT_LEFT|SC_ACT_FIRE,0,0);
-    check(&s,m,1,1,SP_LEFT|SP_RT|SP_SOUTH,0,0,SC_ACT_LEFT|SC_ACT_FIRE,0);
-    check(&s,m,1,1,SP_SOUTH,0,0,0,0); /* no transform -> confirm bleed */
-    check(&s,m,1,1,0,0,0,0,0);
-    check(&s,m,1,1,SP_DOWN|SP_SOUTH,SC_ACT_DOWN,SC_ACT_DOWN,0,SC_ACT_CONFIRM);
-    check(&s,m,1,1,SP_DOWN|SP_SOUTH,SC_ACT_DOWN,0,0,0);
-    check(&s,m,1,1,SP_EAST|SP_LT|SP_RT,0,0,SC_ACT_DOWN,SC_ACT_BACK);
-    check(&s,m,1,1,0,0,0,0,0);
-    check(&s,m,1,1,SP_SOUTH|SP_EAST,0,0,0,0);
-    check(&s,m,1,0,SP_UP,0,0,0,0);
-    check(&s,m,1,1,SP_UP,0,0,0,0);
-    check(&s,m,1,1,0,0,0,0,0);
-    check(&s,m,1,1,SP_UP,SC_ACT_UP,SC_ACT_UP,0,0);
-    check(&s,m,2,1,SP_UP,0,0,SC_ACT_UP,0);
-    check(&s,m,2,1,0,0,0,0,0);
-    check(&s,m,2,1,SP_UP,SC_ACT_UP,SC_ACT_UP,0,0);
-    check(&s,SC_CONTEXT_UNKNOWN,2,1,SP_UP,0,0,SC_ACT_UP,0);
-    check(&s,g,2,1,0,0,0,0,0);
-    check(&s,g,2,1,SP_RT,SC_ACT_FIRE,SC_ACT_FIRE,0,0);
-    check(&s,g,0,1,SP_RT,0,0,SC_ACT_FIRE,0);
-    assert(sc_action_default_vk(SC_ACT_UP)==0x26);
-    assert(sc_action_default_vk(SC_ACT_DOWN)==0x28);
-    assert(sc_action_default_vk(SC_ACT_LEFT)==0x25);
-    assert(sc_action_default_vk(SC_ACT_RIGHT)==0x27);
-    assert(sc_action_default_vk(SC_ACT_ACCELERATE)==0x10);
-    assert(sc_action_default_vk(SC_ACT_FIRE)==0x11);
-    assert(sc_action_default_vk(SC_ACT_TRANSFORM)==0x23);
-    assert(sc_action_default_vk(SC_ACT_HATCH)==0x24);
-    assert(sc_action_default_vk(SC_ACT_MAP)==0x09);
-    assert(sc_action_default_vk(SC_ACT_TURN)==0x20);
-    assert(!sc_action_default_vk(SC_ACT_CONFIRM)&&!sc_action_default_vk(SC_ACT_BACK));
-    assert(!sc_action_default_vk(SC_ACT_PAUSE)&&!sc_action_default_vk(SC_ACT_CAMERA_NEXT));
-    puts("SCORCHED_ACTION_POLICY_PASS");return 0;
+    ScLayoutState s={0};
+    ScPadState p={.owner=1,.armed=1,.lx=32767,.ly=-32768,.held=SP_UP|SP_RIGHT};
+    ScLegacyJoy value;
+    assert(!sc_layout_gameplay(&s,&p,SP_UP|SP_RIGHT,100));
+    p.physical=SP_UP|SP_SOUTH;p.held|=SP_SOUTH|SP_RT;p.analog=SP_RT;
+    assert(sc_layout_gameplay(&s,&p,SP_SOUTH|SP_RT,101)==SP_UP);
+    ScPadState native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value));
+    assert(value.x==SC_JOY_MAX&&value.y==SC_JOY_MIN&&value.buttons==3);
+    p.ly=0;p.physical=SP_DOWN|SP_SOUTH;
+    assert(sc_layout_gameplay(&s,&p,SP_DOWN,102)==SP_DOWN);
+    native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value));
+    assert(value.y==SC_JOY_CENTER&&value.buttons==3);
+    p.physical=SP_UP|SP_DOWN;
+    assert(!sc_layout_gameplay(&s,&p,SP_UP,102));
+    p.physical=0;p.analog=SP_RT;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==2);
+    p.physical=SP_SOUTH;p.analog=0;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==1);
+    p.held=0;p.physical=0;
+    p.rx=16000;
+    assert(sc_layout_gameplay(&s,&p,0,103)==SC_LAYOUT_TARGET);
+    p.rx=10000;
+    assert(!sc_layout_gameplay(&s,&p,0,104));
+    p.rx=9999;
+    assert(!sc_layout_gameplay(&s,&p,0,105));
+    p.rx=0;p.ry=-16000;
+    assert(sc_layout_gameplay(&s,&p,0,106)==SC_LAYOUT_TARGET);
+    p.rx=p.ry=0;
+    p.physical=SP_LB;p.held=SP_LB|SP_LT;
+    assert(!sc_layout_gameplay(&s,&p,SP_LB|SP_LT,200));
+    p.physical=0;p.held=0;
+    assert(sc_layout_gameplay(&s,&p,0,300)==(SC_LAYOUT_ITEM_NEXT|SC_LAYOUT_WEAPON_NEXT));
+    p.physical=SP_LB;p.held=SP_LB|SP_LT;
+    assert(!sc_layout_gameplay(&s,&p,SP_LB|SP_LT,400));
+    assert(!sc_layout_gameplay(&s,&p,0,849));
+    assert(sc_layout_gameplay(&s,&p,0,850)==(SC_LAYOUT_ITEM_PREV|SC_LAYOUT_WEAPON_PREV));
+    assert(!sc_layout_gameplay(&s,&p,0,2000));
+    p.physical=0;p.held=0;
+    assert(!sc_layout_gameplay(&s,&p,0,3000));
+    p.held=SP_LT;
+    assert(!sc_layout_gameplay(&s,&p,SP_LT,UINT32_MAX-200u));
+    p.held=0;
+    assert(sc_layout_gameplay(&s,&p,0,300)==SC_LAYOUT_WEAPON_PREV);
+    p.held=SP_LT;
+    assert(!sc_layout_gameplay(&s,&p,SP_LT,400));
+    s=(ScLayoutState){0};p.held=0; /* cancel on context/focus/owner change */
+    assert(!sc_layout_gameplay(&s,&p,0,410));
+    assert(sc_layout_weapon_index(10,0)==0&&sc_layout_weapon_index(10,1)==9);
+    for(unsigned i=0;i<10;i++){
+        assert(sc_layout_weapon_index(i,0)==(i+1u)%10u);
+        assert(sc_layout_weapon_index(i,1)==(i+9u)%10u);
+    }
+    puts("SCORCHED_ACTIVE_LAYOUT_PASS");return 0;
 }

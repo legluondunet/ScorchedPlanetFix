@@ -13,7 +13,7 @@ void sc_pad_session_tick(void *window,ScPadReport report);
 /* Fresh root-menu evidence: 0=absent, 1=title and one icon (maintain
  * only), 2 or 3=title and multiple icons (eligible for entry). */
 void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report);
-/* Outer safe render/input boundary: consume the queued Start/Escape edge. */
+/* Outer safe render/input boundary: consume queued menu and gameplay edges. */
 void sc_pad_session_outer_tick(void *window,ScPadReport report);
 /* Native bridge API: same-thread only. Explicit selection before the game's
  * capability cache is created; no global or OS joystick registration. */

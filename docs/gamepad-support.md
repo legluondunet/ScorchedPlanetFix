@@ -135,3 +135,27 @@ Maintainer reports difficulty flying and firing simultaneously (ScorchedPlanetFi
 ## Maintainer-approved shared controller layout
 
 The physical tester confirmed the original SDL South/Cross/A fires and East/Circle/B accelerates. Replace the untested trigger aliases with the approved layout: left stick/D-pad steer; South/Cross/A fire (also native intro advance and menu confirm); LB/L1 acceleration (native button 2); West/Square/X turn 180 degrees (Space); North/Triangle/Y passenger hatch/civilians (Home); RB/R1 transform (End); Share/Back map (Tab); Start/Options Escape; LT/L2 previous camera, RT/R2 next camera (F1-F9). The native mask exposes only the two confirmed actions, not the previously unqualified third/fourth slots, so West/North cannot produce duplicate native and keyboard actions. Held fire and acceleration are independent while steering. Supplemental actions use existing game-local queued key pairs. Camera cycle wraps, uses one edge per press, cancels opposite simultaneous triggers, starts at F1 (next) or F9 (previous) after reset; it tracks the last successfully queued controller camera, not an authoritative engine camera index. Keyboard camera changes may desynchronize this provisional cycle. Menu evidence and rearm suppress flight actions and camera pulses; Circle/B menu cancel remains unqualified and is not activated. No original keyboard configuration change. Regression tests exercise simultaneous steering/fire/acceleration, separate release, key actions, camera wrap/hold/opposite/menu gates, focus rearm and removal of old unverified native bits. Existing provisional semantic proposal in scorched_actions.h is not the active session map. CI and physical verification pending.
+
+## Revised shared layout (2026-12-18)
+
+The maintainer's new form supersedes the earlier camera-cycle layout. Both renderers use the same active `scorched_layout.h` / `scorched_pad_session.c` policy; the old semantic proposal is historical only. The original keyboard/mouse bindings and NativeGamepadProbe opt-in remain unchanged.
+
+| Physical control (PlayStation / Xbox) | Mission | Recognized menu |
+| --- | --- | --- |
+| Left stick | Analog steering (only) | Mouse pointer |
+| R2 / RT | Native held acceleration; double pulls forward two native acceleration presses | — |
+| Cross / A | Native held fire (also existing native intro advance path) | Single left click |
+| R1 / RB | Takeoff / land (End) | — |
+| R3 / RS | Turn 180° (Space) | — |
+| Square / X | Lock target (L) | — |
+| Right stick | Select target (T), one pulse per deflection then return to center | — |
+| Triangle / Y | Call civilians / open hatch (Home) | — |
+| L2 / LT | Short press: next weapon; 450 ms hold: previous weapon (0–9) | — |
+| L1 / LB | Short press: next item (]); 450 ms hold: previous item ([) | — |
+| D-pad Up | Map (Tab) | — |
+| D-pad Down | Drop item (Enter) | — |
+| Options / Start | Escape | Escape |
+| Circle / B | — | Reserved for Back; awaiting safe cancel evidence |
+| Other controller buttons | Unassigned | Unassigned |
+
+Conflict resolution for the duplicate L1/L2 bindings is provisional pending the maintainer's choice of short versus long press. Drop item is provisionally moved to free D-pad Down to avoid triggering Enter whenever firing. The right stick/R3 mouse fallback is removed to avoid target-selection/turn conflicts; an unrecognized menu may still need a real mouse. The D-pad no longer overrides native analog steering; Up and Down are read from physical buttons, not digitized left-stick directions. Camera keys and remaining uncommon actions stay keyboard-only. No synthetic keyboard accelerator/fire is sent; two R2 pulls are represented as two independent native acceleration presses, but the original engine's turbo behavior must be verified (no claim that two native events necessarily activate keyboard turbo). A's existing native intro path is preserved, not replaced with unconditional Enter in gameplay. Circle/B is deliberately not allowed to send an unqualified Escape that could quit the root menu. Weapon numbers wrap from 0 to 9, starting at 0/9 for next/previous after a menu reset; the index is the last successfully queued controller number, not an engine state and can desynchronize if the keyboard changes weapon. Inventory bracket defaults and numeric keys need real-game verification, including French keyboard layout. No physical input is injected outside the foreground game window; gestures cancel on focus, owner, or recognized context transitions. CI tests exercise production layout gestures and the existing WinMM fixture; physical verification of both editions remains necessary.

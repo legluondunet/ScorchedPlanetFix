@@ -3,6 +3,7 @@
 #include "scorched_pad_session.h"
 #include "scorched_native_winmm.h"
 #include "scorched_winmm_binding.h"
+#include "scorched_layout.h"
 
 static ScSdl3 pad;
 static unsigned attempted,reported,last_id,last_armed,last_focus;
@@ -18,18 +19,12 @@ static unsigned escape_owner,escape_pending,escape_reports;
 static unsigned extra_pending,pointer_reports,native_polls,native_value_reports;
 static DWORD pointer_tick;
 static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
-/* 9 means no camera selected by this session yet. */
-static unsigned camera_index=9u;
+static ScLayoutState layout;
+static HWND layout_window;
+static unsigned layout_owner,weapon_index=SC_LAYOUT_WEAPON_COUNT;
 static ScLegacyJoy last_native_value;
-static const unsigned extra_mask=SP_BACK|SP_RB|SP_RSTICK|SP_WEST|SP_NORTH|SP_LT|SP_RT;
 static ScPadReport binding_report;
 static unsigned binding_attempted,binding_installed,binding_live,binding_seen_count,binding_late,binding_seen_caps,binding_seen_poll;
-/* Maintainer verified South = fire and East = acceleration with the
- * previous face-button layout. Keep native fire, move acceleration to
- * LB, and reserve West/North for their documented keyboard actions.
- * Do not duplicate the unqualified third/fourth native actions. */
-static const ScLegacyButtonMap native_map={{SP_SOUTH,SP_LB,0,0}};
-
 static void note(ScPadReport report,const char *kind,unsigned id,ScPadEdges e){
     if(report)report(kind,id,e.held,e.pressed,e.released);
 }
@@ -67,12 +62,13 @@ void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
     unsigned next=menu_hits>=2;
     if(next==menu_active)return;
     menu_active=next;menu_rearm=1;pointer_tick=0;
-    if(next)camera_index=9u;
+    layout=(ScLayoutState){0};
+    if(next)weapon_index=SC_LAYOUT_WEAPON_COUNT;
     escape_pending=extra_pending=0;
     if(menu_reports<64u){++menu_reports;note(report,next?"menu_context_enter":"menu_context_leave",pad.id,(ScPadEdges){0});}
 }
 static unsigned context_neutral(void){
-    return !pad.state.held&&pad.state.lx>-8000&&pad.state.lx<8000&&
+    return !pad.state.held&&!pad.state.physical&&pad.state.lx>-8000&&pad.state.lx<8000&&
         pad.state.ly>-8000&&pad.state.ly<8000&&pad.state.rx>-8000&&pad.state.rx<8000&&
         pad.state.ry>-8000&&pad.state.ry<8000;
 }
@@ -84,21 +80,29 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     ScPadEdges edges={0};
     if(!attempted&&foreground)sc_pad_session_begin(report);
     if(!pad.module)return;
-    if(!sc_sdl3_poll(&pad,foreground,&edges)){escape_pending=extra_pending=0;return;}
-    if(!foreground||!pad.state.armed||!native_route_active||!binding_live||
-       ((escape_pending||extra_pending)&&(escape_owner!=pad.id||escape_window!=hwnd))){
-        escape_pending=extra_pending=0;
+    if(!sc_sdl3_poll(&pad,foreground,&edges)){
+        escape_pending=extra_pending=0;layout=(ScLayoutState){0};
+        if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,&sc_layout_native_map);
+        return;
+    }
+    unsigned usable=foreground&&pad.state.armed&&native_route_active&&binding_live;
+    if(!usable||layout_owner!=pad.id||layout_window!=hwnd){
+        escape_pending=extra_pending=0;layout=(ScLayoutState){0};
+        layout_owner=pad.id;layout_window=hwnd;
     }
     if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
-    unsigned allowed=menu_active?(SP_SOUTH|SP_EAST):extra_mask;
-    if(foreground&&pad.state.armed&&!menu_rearm&&native_route_active&&binding_live&&
-       (edges.pressed&(SP_START|allowed))){
-        if(edges.pressed&SP_START)escape_pending=1;
-        extra_pending|=edges.pressed&allowed;
-        escape_owner=pad.id;escape_window=hwnd;
+    if(usable&&!menu_rearm){
+        unsigned actions=menu_active?edges.pressed&(SP_SOUTH|SP_EAST):
+            sc_layout_gameplay(&layout,&pad.state,edges.pressed,GetTickCount());
+        if((edges.pressed&SP_START)||actions){
+            if(edges.pressed&SP_START)escape_pending=1;
+            extra_pending|=actions;
+            escape_owner=pad.id;escape_window=hwnd;
+        }
     }
     if(native_port.reserved){
-        sc_winmm_update(&native_port,pad.id!=0,menu_active||menu_rearm?NULL:&pad.state,&native_map);
+        ScPadState native=sc_layout_native(&pad.state);
+        sc_winmm_update(&native_port,pad.id!=0,menu_active||menu_rearm?NULL:&native,&sc_layout_native_map);
         if(native_waiting&&pad.id){
             native_waiting=0;
             note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});
@@ -110,10 +114,8 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     last_id=pad.id;last_armed=pad.state.armed;last_focus=foreground;
 }
-/* Independent pointer control: right stick only, never left stick. Move
- * the ordinary mouse cursor only inside the foreground game client area.
- * R3 queues a single click at the current position. This is an explicit
- * fallback, not an inferred menu/gameplay state. */
+/* Only recognized menus own the cursor. The right stick and R3 are
+ * reserved for gameplay and must not also move/click the mouse. */
 static int pointer_step(int value){
     int sign=value<0?-1:1;
     int magnitude=value<0?-value:value;
@@ -128,8 +130,8 @@ static int pointer_position(HWND hwnd,POINT *point,RECT *rect){
 }
 static LONG pointer_clamp(LONG x,LONG lo,LONG hi){return x<lo?lo:x>=hi?hi-1:x;}
 static void pointer_move(HWND hwnd,ScPadReport report){
-    int dx=pointer_step(menu_active?pad.state.lx:pad.state.rx);
-    int dy=pointer_step(menu_active?pad.state.ly:pad.state.ry);
+    int dx=pointer_step(pad.state.lx);
+    int dy=pointer_step(pad.state.ly);
     if(!dx&&!dy)return;
     DWORD now=GetTickCount();
     if(pointer_tick&&now-pointer_tick<16u)return;
@@ -161,21 +163,20 @@ static BOOL queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadRepor
     }
     return down&&up;
 }
-static void camera_step(HWND hwnd,unsigned extra,ScPadReport report){
-    unsigned direction=extra&(SP_LT|SP_RT);
-    if(!direction||direction==(SP_LT|SP_RT)||
-       (pad.state.held&(SP_LT|SP_RT))==(SP_LT|SP_RT))return;
-    unsigned next=camera_index>=9u?(direction==SP_LT?8u:0u):
-        (camera_index+(direction==SP_LT?8u:1u))%9u;
-    if(queue_key(hwnd,VK_F1+next,(0x3Bu+next)<<16,
-                 direction==SP_LT?"camera_previous_queued":"camera_next_queued",report)){
-        camera_index=next;
-        note(report,"camera_selected",next+1u,(ScPadEdges){0});
+static void weapon_step(HWND hwnd,unsigned extra,ScPadReport report){
+    unsigned direction=extra&(SC_LAYOUT_WEAPON_NEXT|SC_LAYOUT_WEAPON_PREV);
+    if(!direction||direction==(SC_LAYOUT_WEAPON_NEXT|SC_LAYOUT_WEAPON_PREV))return;
+    unsigned previous=direction==SC_LAYOUT_WEAPON_PREV;
+    unsigned next=sc_layout_weapon_index(weapon_index,previous);
+    DWORD scan=(next?next+1u:0x0Bu)<<16;
+    if(queue_key(hwnd,'0'+next,scan,previous?"weapon_previous_queued":"weapon_next_queued",report)){
+        weapon_index=next;
+        note(report,"weapon_requested",next,(ScPadEdges){0});
     }
 }
 /* Consume queued edges only at the outer renderer boundary, never within
  * the original game's joystick call. Default keyboard bindings are
- * supplemental only; original axes/four buttons remain unchanged. */
+ * supplemental only; steering and two native buttons remain independent. */
 void sc_pad_session_outer_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
@@ -187,7 +188,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         pointer_tick=0;return;
     }
     if(menu_rearm)return;
-    pointer_move(hwnd,report);
+    if(menu_active)pointer_move(hwnd,report);
     if(hwnd!=escape_window||pad.id!=escape_owner)return;
     if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
     if(menu_active){
@@ -197,14 +198,20 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         if(extra&SP_EAST)note(report,"menu_back_unverified",pad.id,(ScPadEdges){0});
         return;
     }
-    /* Face and shoulder actions use documented default bindings.
-     * LB acceleration and South fire remain independent held native bits. */
+    /* Start wins over supplemental gameplay pulses in the same frame. */
+    if(escape)return;
     if(extra&SP_NORTH)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
-    if(extra&SP_WEST)queue_key(hwnd,VK_SPACE,0x00390000u,"turn_queued",report);
+    if(extra&SP_RSTICK)queue_key(hwnd,VK_SPACE,0x00390000u,"turn_queued",report);
+    if(extra&SP_WEST)queue_key(hwnd,'L',0x00260000u,"lock_queued",report);
     if(extra&SP_RB)queue_key(hwnd,VK_END,0x014F0000u,"transform_queued",report);
-    if(extra&SP_BACK)queue_key(hwnd,VK_TAB,0x000F0000u,"map_queued",report);
-    camera_step(hwnd,extra,report);
-    if(extra&SP_RSTICK)pointer_click(hwnd,report);
+    if(extra&SP_UP)queue_key(hwnd,VK_TAB,0x000F0000u,"map_queued",report);
+    if(extra&SP_DOWN)queue_key(hwnd,VK_RETURN,0x001C0000u,"drop_queued",report);
+    if(extra&SC_LAYOUT_TARGET)queue_key(hwnd,'T',0x00140000u,"target_queued",report);
+    weapon_step(hwnd,extra,report);
+    if((extra&(SC_LAYOUT_ITEM_NEXT|SC_LAYOUT_ITEM_PREV))==SC_LAYOUT_ITEM_NEXT)
+        queue_key(hwnd,VK_OEM_6,0x001B0000u,"item_next_queued",report);
+    if((extra&(SC_LAYOUT_ITEM_NEXT|SC_LAYOUT_ITEM_PREV))==SC_LAYOUT_ITEM_PREV)
+        queue_key(hwnd,VK_OEM_4,0x001A0000u,"item_previous_queued",report);
 }
 int sc_pad_session_select_native(unsigned slot,ScPadReport report){
     if(native_selection_attempted)return 0;
@@ -218,7 +225,7 @@ int sc_pad_session_select_native(unsigned slot,ScPadReport report){
     unsigned connected=pad.id!=0;
     if(!sc_sdl3_poll(&pad,0,&edges)||!connected)return 0;
     if(!sc_winmm_reserve(&native_port,slot))return 0;
-    sc_winmm_update(&native_port,connected,&pad.state,&native_map);
+    sc_winmm_update(&native_port,connected,&pad.state,&sc_layout_native_map);
     note(report,"native_selected",pad.id,(ScPadEdges){0});
     return 1;
 }
@@ -393,6 +400,7 @@ void sc_pad_session_stop(ScPadReport report){
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
     pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
     menu_active=menu_hits=menu_rearm=menu_reports=0;
-    camera_index=9u;
+    layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
+    weapon_index=SC_LAYOUT_WEAPON_COUNT;
     attempted=reported=last_id=last_armed=last_focus=0;
 }

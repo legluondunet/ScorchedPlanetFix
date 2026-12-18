@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
+ * Historical semantic proposal (not used by the game or current test).
+ * Active controller policy is in scorched_layout.h.
  * Semantic game actions, independent of OS, renderer and native key binding.
  * Unknown/transition context emits no actions. Menu bindings are proposals;
  * no claim that the original menu processes cursor or Return keys. */
