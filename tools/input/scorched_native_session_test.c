@@ -431,6 +431,66 @@ static void test_binding(void){
     assert(!binding_installed&&fixture_import_count()==before);
 }
 
+/* Observed physical startup: count/caps already called, no native poll
+ * until the menu. Skip once per Cross press, suppress gameplay commands,
+ * and never deliver an Intro Enter after the first native poll/menu. */
+static void test_intro(void){
+    JOYINFOEX info={0};info.dwSize=sizeof(info);
+    sample=(ScPadSample){.id=15};
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed&&fixture_import_count()==1&&native_route_active);
+    JOYCAPSA caps;
+    assert(fixture_import_caps(0,&caps,sizeof(caps))==JOYERR_NOERROR);
+    assert(!intro_ended&&!binding_seen_poll);
+    unsigned before=drop_down,locks=lock_down,downs=extra_down,ups=extra_up;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_WEST;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(lock_down==locks&&extra_down==downs);
+    sample.buttons=SP_SOUTH;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==before+1&&extra_down==downs+1&&extra_up==ups+1);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==before+1);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_tick(fixture_window(),NULL);
+    assert(extra_pending&SP_SOUTH);
+    foreground=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(!extra_pending&&drop_down==before+1);
+    foreground=1;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_tick(fixture_window(),NULL);
+    assert(extra_pending&SP_SOUTH);
+    info.dwFlags=0x83;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    assert(intro_ended&&menu_rearm&&!extra_pending);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==before+1);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==1);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==before+1);
+    sc_pad_session_stop(NULL);
+
+    /* The menu recognizer can close the startup gate independently. */
+    sample=(ScPadSample){.id=16};
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed&&fixture_import_count()==1);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_tick(fixture_window(),NULL);
+    assert(extra_pending&SP_SOUTH);
+    sc_pad_session_menu_evidence(2,NULL);sc_pad_session_menu_evidence(2,NULL);
+    assert(intro_ended&&menu_active&&menu_rearm&&!extra_pending);
+    unsigned clicks=pointer_down;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==before+1&&pointer_down==clicks);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_down==clicks+1&&drop_down==before+1);
+    sc_pad_session_stop(NULL);
+}
+
 int main(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
@@ -503,6 +563,7 @@ int main(void){
     assert(initializations==3&&shutdowns==3);
     test_route();
     test_binding();
+    test_intro();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;
 }

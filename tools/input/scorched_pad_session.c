@@ -19,6 +19,9 @@ static unsigned escape_owner,escape_pending,escape_reports;
 static unsigned extra_pending,pointer_reports,native_polls,native_value_reports;
 static DWORD pointer_tick;
 static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
+/* Startup-only keyboard fallback: never infer a movie from lack of menu
+ * evidence after the original game has started polling its joystick. */
+static unsigned intro_ended;
 static ScLayoutState layout;
 static HWND layout_window;
 static unsigned layout_owner,weapon_index=SC_LAYOUT_WEAPON_COUNT;
@@ -63,7 +66,7 @@ void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
     if(next==menu_active)return;
     menu_active=next;menu_rearm=1;pointer_tick=0;
     layout=(ScLayoutState){0};
-    if(next)weapon_index=SC_LAYOUT_WEAPON_COUNT;
+    if(next){intro_ended=1;weapon_index=SC_LAYOUT_WEAPON_COUNT;}
     escape_pending=extra_pending=0;
     if(menu_reports<64u){++menu_reports;note(report,next?"menu_context_enter":"menu_context_leave",pad.id,(ScPadEdges){0});}
 }
@@ -93,6 +96,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
     if(usable&&!menu_rearm){
         unsigned actions=menu_active?edges.pressed&(SP_SOUTH|SP_EAST):
+            !intro_ended?edges.pressed&SP_SOUTH:
             sc_layout_gameplay(&layout,&pad.state,edges.pressed,GetTickCount());
         if((edges.pressed&SP_START)||actions){
             if(edges.pressed&SP_START)escape_pending=1;
@@ -196,6 +200,13 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         /* The visual root fingerprint cannot distinguish all popups. Never
          * guess a cancel action that could quit the root menu. */
         if(extra&SP_EAST)note(report,"menu_back_unverified",pad.id,(ScPadEdges){0});
+        return;
+    }
+    /* Initial logo/video playback precedes the first joystick poll on
+     * the observed Matrox build. Cross must send Enter here, not create
+     * a second native fire/drop action once gameplay can consume input. */
+    if(!intro_ended){
+        if(!escape&&(extra&SP_SOUTH))queue_key(hwnd,VK_RETURN,0x001C0000u,"intro_skip_queued",report);
         return;
     }
     /* Start wins over supplemental gameplay pulses in the same frame. */
@@ -329,7 +340,14 @@ static MMRESULT WINAPI sc_bound_poll(UINT slot,LPJOYINFOEX info){
     if(!binding_seen_count&&!binding_late){
         binding_late=1;note(binding_report,"native_binding_late",0,(ScPadEdges){0});
     }
-    if(!binding_seen_poll){binding_seen_poll=1;note(binding_report,"native_call_poll",slot,(ScPadEdges){0});}
+    if(!binding_seen_poll){
+        binding_seen_poll=1;
+        if(!intro_ended){
+            intro_ended=1;extra_pending=escape_pending=0;
+            menu_rearm=1;layout=(ScLayoutState){0};
+        }
+        note(binding_report,"native_call_poll",slot,(ScPadEdges){0});
+    }
     return sc_pad_native_poll(&binding_original,binding_window,slot,info,binding_report);
 }
 void sc_pad_session_begin_game(void *window,ScPadReport report){
@@ -399,7 +417,7 @@ void sc_pad_session_stop(ScPadReport report){
     native_requested=native_route_decided=native_route_active=native_waiting=0;
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
     pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
-    menu_active=menu_hits=menu_rearm=menu_reports=0;
+    menu_active=menu_hits=menu_rearm=menu_reports=intro_ended=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
     attempted=reported=last_id=last_armed=last_focus=0;
