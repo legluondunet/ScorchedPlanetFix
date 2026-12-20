@@ -491,6 +491,77 @@ static void test_intro(void){
     sc_pad_session_stop(NULL);
 }
 
+/* Engine phases repeat after New Game and subsequent missions. Only a
+ * fresh Cross press may confirm a screen; neither held fire nor Square
+ * can leak through any phase change, including native discovery polls. */
+static void test_engine_screens(void){
+    DWORD phase=4;
+    JOYINFOEX info={0};info.dwSize=sizeof(info);info.dwFlags=0x83;
+    sample=(ScPadSample){.id=17};
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed&&fixture_import_count()==1);
+    engine_state=&phase;
+    unsigned enters=drop_down,locks=lock_down,clicks=pointer_down;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_WEST;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(lock_down==locks&&drop_down==enters);
+    sample.buttons=SP_SOUTH;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==++enters);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==enters);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==++enters);
+    phase=0;
+    sc_pad_session_menu_evidence(2,NULL);sc_pad_session_menu_evidence(2,NULL);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_down==clicks&&drop_down==enters);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_down==++clicks&&drop_down==enters);
+    phase=4;sc_pad_session_menu_evidence(0,NULL);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==enters);
+    /* Two New Game movies, even though first native poll and menu occurred. */
+    for(unsigned n=0;n<2;n++){
+        sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+        sample.buttons=SP_WEST;sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(lock_down==locks);
+        sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(drop_down==++enters);
+    }
+    phase=1;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==enters);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==++enters);
+    phase=2;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sample.rt=32767;sample.lx=32767;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3&&info.dwXpos==65534);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==enters);
+    /* Pending gameplay lock is discarded on transition to results. */
+    sample.buttons=SP_WEST;sc_pad_session_tick(fixture_window(),NULL);
+    assert(extra_pending&SP_WEST);
+    phase=3;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(lock_down==locks&&drop_down==enters);
+    sample=(ScPadSample){.id=17};sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==++enters);
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    /* Unknown phase fails neutral rather than guessing a confirmation. */
+    phase=99;sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==enters);
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    sc_pad_session_stop(NULL);
+}
+
 int main(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
@@ -564,6 +635,7 @@ int main(void){
     test_route();
     test_binding();
     test_intro();
+    test_engine_screens();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;
 }

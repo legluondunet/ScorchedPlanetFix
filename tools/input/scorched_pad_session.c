@@ -22,6 +22,17 @@ static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
 /* Startup-only keyboard fallback: never infer a movie from lack of menu
  * evidence after the original game has started polling its joystick. */
 static unsigned intro_ended;
+static const volatile DWORD *engine_state;
+static unsigned engine_phase=5u,phase_reports;
+static unsigned context_menu(void){
+    return menu_active&&(!engine_state||engine_phase==0u);
+}
+static unsigned context_confirm(void){
+    return engine_state?(engine_phase==1u||engine_phase==3u||engine_phase==4u):!intro_ended&&!menu_active;
+}
+static unsigned context_flight(void){
+    return engine_state?engine_phase==2u:!menu_active&&intro_ended;
+}
 static ScLayoutState layout;
 static HWND layout_window;
 static unsigned layout_owner,weapon_index=SC_LAYOUT_WEAPON_COUNT;
@@ -70,6 +81,16 @@ void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
     escape_pending=extra_pending=0;
     if(menu_reports<64u){++menu_reports;note(report,next?"menu_context_enter":"menu_context_leave",pad.id,(ScPadEdges){0});}
 }
+static void refresh_engine_phase(ScPadReport report){
+    if(!engine_state)return;
+    DWORD raw=*engine_state;
+    unsigned next=raw<=4u?raw:5u;
+    if(next==engine_phase)return;
+    engine_phase=next;
+    menu_rearm=1;pointer_tick=0;extra_pending=escape_pending=0;
+    layout=(ScLayoutState){0};
+    if(phase_reports<64u){++phase_reports;note(report,"engine_phase",next,(ScPadEdges){0});}
+}
 static unsigned context_neutral(void){
     return !pad.state.held&&!pad.state.physical&&pad.state.lx>-8000&&pad.state.lx<8000&&
         pad.state.ly>-8000&&pad.state.ly<8000&&pad.state.rx>-8000&&pad.state.rx<8000&&
@@ -83,6 +104,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     ScPadEdges edges={0};
     if(!attempted&&foreground)sc_pad_session_begin(report);
     if(!pad.module)return;
+    refresh_engine_phase(report);
     if(!sc_sdl3_poll(&pad,foreground,&edges)){
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};
         if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,&sc_layout_native_map);
@@ -95,9 +117,9 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
     if(usable&&!menu_rearm){
-        unsigned actions=menu_active?edges.pressed&(SP_SOUTH|SP_EAST):
-            !intro_ended?edges.pressed&SP_SOUTH:
-            sc_layout_gameplay(&layout,&pad.state,edges.pressed,GetTickCount());
+        unsigned actions=context_menu()?edges.pressed&(SP_SOUTH|SP_EAST):
+            context_confirm()?edges.pressed&SP_SOUTH:
+            context_flight()?sc_layout_gameplay(&layout,&pad.state,edges.pressed,GetTickCount()):0;
         if((edges.pressed&SP_START)||actions){
             if(edges.pressed&SP_START)escape_pending=1;
             extra_pending|=actions;
@@ -106,7 +128,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     if(native_port.reserved){
         ScPadState native=sc_layout_native(&pad.state);
-        sc_winmm_update(&native_port,pad.id!=0,menu_active||menu_rearm?NULL:&native,&sc_layout_native_map);
+        sc_winmm_update(&native_port,pad.id!=0,menu_rearm||(engine_state?!context_flight():menu_active)?NULL:&native,&sc_layout_native_map);
         if(native_waiting&&pad.id){
             native_waiting=0;
             note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});
@@ -192,23 +214,26 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         pointer_tick=0;return;
     }
     if(menu_rearm)return;
-    if(menu_active)pointer_move(hwnd,report);
+    if(context_menu())pointer_move(hwnd,report);
     if(hwnd!=escape_window||pad.id!=escape_owner)return;
     if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
-    if(menu_active){
+    if(context_menu()){
         if(!escape&&(extra&SP_SOUTH)&&!(extra&SP_EAST))pointer_click(hwnd,report);
         /* The visual root fingerprint cannot distinguish all popups. Never
          * guess a cancel action that could quit the root menu. */
         if(extra&SP_EAST)note(report,"menu_back_unverified",pad.id,(ScPadEdges){0});
         return;
     }
-    /* Initial logo/video playback precedes the first joystick poll on
-     * the observed Matrox build. Cross must send Enter here, not create
-     * a second native fire/drop action once gameplay can consume input. */
-    if(!intro_ended){
-        if(!escape&&(extra&SP_SOUTH))queue_key(hwnd,VK_RETURN,0x001C0000u,"intro_skip_queued",report);
+    /* The engine may return to movies/briefings after any mission or
+     * menu. Enter is only a fresh Cross edge in these proven phases.
+     * An unrecognized executable keeps the original startup-only gate. */
+    if(context_confirm()){
+        if(!escape&&(extra&SP_SOUTH))
+            queue_key(hwnd,VK_RETURN,0x001C0000u,
+                engine_state&&engine_phase!=4u?"mission_screen_queued":"intro_skip_queued",report);
         return;
     }
+    if(!context_flight())return;
     /* Start wins over supplemental gameplay pulses in the same frame. */
     if(escape)return;
     if(extra&SP_NORTH)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
@@ -343,8 +368,11 @@ static MMRESULT WINAPI sc_bound_poll(UINT slot,LPJOYINFOEX info){
     if(!binding_seen_poll){
         binding_seen_poll=1;
         if(!intro_ended){
-            intro_ended=1;extra_pending=escape_pending=0;
-            menu_rearm=1;layout=(ScLayoutState){0};
+            intro_ended=1;
+            if(!engine_state){
+                extra_pending=escape_pending=0;
+                menu_rearm=1;layout=(ScLayoutState){0};
+            }
         }
         note(binding_report,"native_call_poll",slot,(ScPadEdges){0});
     }
@@ -381,6 +409,9 @@ void sc_pad_session_begin_game(void *window,ScPadReport report){
         note(report,"native_binding_install_failed",0,(ScPadEdges){0});return;
     }
     binding_installed=binding_live=1;
+    engine_state=sc_find_game_phase((unsigned char*)exe);
+    note(report,engine_state?"engine_phase_bound":"engine_phase_unavailable",
+         engine_state?(unsigned)((uintptr_t)engine_state-(uintptr_t)exe):0,(ScPadEdges){0});
     note(report,"native_binding_installed",3,(ScPadEdges){0});
 }
 static void sc_stop_game_binding(ScPadReport report){
@@ -418,6 +449,7 @@ void sc_pad_session_stop(ScPadReport report){
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
     pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
     menu_active=menu_hits=menu_rearm=menu_reports=intro_ended=0;
+    engine_state=NULL;engine_phase=5u;phase_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
     attempted=reported=last_id=last_armed=last_focus=0;
