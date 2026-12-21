@@ -12,3 +12,7 @@ MMRESULT fixture_import_caps(UINT_PTR slot,LPJOYCAPSA caps,UINT size){
 MMRESULT fixture_import_poll(UINT slot,LPJOYINFOEX info){
     return joyGetPosEx(slot,info);
 }
+
+BOOL fixture_import_peek(LPMSG msg,HWND window,UINT min,UINT max,UINT flags){
+    return PeekMessageA(msg,window,min,max,flags);
+}

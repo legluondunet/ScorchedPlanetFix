@@ -34,8 +34,9 @@ static int sc_game_name(unsigned char *base,DWORD size,DWORD rva,const char *nam
     }
     return 0;
 }
-static int sc_find_game_winmm(unsigned char *base,ScWinmmBinding *b){
-    if(!base||!b)return 0;
+static int sc_find_game_imports(unsigned char *base,const char *dll,
+                                const char *const *names,unsigned count,DWORD **slots){
+    if(!base||!dll||!names||!slots||!count||count>3u)return 0;
     IMAGE_DOS_HEADER *dos=sc_game_range(base,4096,0,sizeof(*dos));
     if(!dos||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<64||
        dos->e_lfanew>4096-(LONG)sizeof(IMAGE_NT_HEADERS32))return 0;
@@ -50,12 +51,11 @@ static int sc_find_game_winmm(unsigned char *base,ScWinmmBinding *b){
     if(!dir.VirtualAddress||dir.VirtualAddress>size||dir.Size>size-dir.VirtualAddress)return 0;
     DWORD *found[3]={NULL,NULL,NULL};
     unsigned dlls=0,ended=0;
-    static const char *const names[3]={"joyGetNumDevs","joyGetDevCapsA","joyGetPosEx"};
     for(DWORD i=0;i<dir.Size/sizeof(IMAGE_IMPORT_DESCRIPTOR)&&i<128u;i++){
         IMAGE_IMPORT_DESCRIPTOR *d=sc_game_range(base,size,dir.VirtualAddress+i*sizeof(*d),sizeof(*d));
         if(!d)return 0;
         if(!d->Name&&!d->FirstThunk&&!d->OriginalFirstThunk){ended=1;break;}
-        if(!sc_game_name(base,size,d->Name,"winmm.dll",1))continue;
+        if(!sc_game_name(base,size,d->Name,dll,1))continue;
         if(++dlls!=1||!d->OriginalFirstThunk||!d->FirstThunk||
            (d->OriginalFirstThunk&3u)||(d->FirstThunk&3u))return 0;
         unsigned thunk_end=0;
@@ -69,16 +69,21 @@ static int sc_find_game_winmm(unsigned char *base,ScWinmmBinding *b){
             if(!*name){thunk_end=1;break;}
             if(*name&IMAGE_ORDINAL_FLAG32)continue;
             if(*name>size||size-*name<3u)return 0;
-            for(unsigned k=0;k<3;k++)if(sc_game_name(base,size,*name+2,names[k],0)){
+            for(unsigned k=0;k<count;k++)if(sc_game_name(base,size,*name+2,names[k],0)){
                 if(found[k])return 0;
                 found[k]=slot;
             }
         }
         if(!thunk_end)return 0;
     }
-    if(!ended||dlls!=1||!found[0]||!found[1]||!found[2])return 0;
-    for(unsigned k=0;k<3;k++)b->slot[k]=found[k];
+    if(!ended||dlls!=1)return 0;
+    for(unsigned k=0;k<count;k++)if(!found[k])return 0;
+    for(unsigned k=0;k<count;k++)slots[k]=found[k];
     return 1;
+}
+static int sc_find_game_winmm(unsigned char *base,ScWinmmBinding *b){
+    static const char *const names[3]={"joyGetNumDevs","joyGetDevCapsA","joyGetPosEx"};
+    return b&&sc_find_game_imports(base,"winmm.dll",names,3,b->slot);
 }
 /* Both game executables dispatch input through three five-way switches
  * sharing the same engine state (0 menu, 1 briefing, 2 mission,
@@ -138,12 +143,13 @@ static const volatile DWORD *sc_find_game_phase(unsigned char *base){
     }
     return matches==3u?(const volatile DWORD*)(uintptr_t)found:NULL;
 }
-/* All three slots must occupy one ordinary data page. Check every original
- * pointer before changing anything, restore the original protection and
- * roll back if restoration fails. Called only on the game's input thread. */
-static int sc_change_game_winmm(ScWinmmBinding *b,int install){
+/* All selected slots must occupy one ordinary data page. Check every
+ * original pointer, restore protection and roll back on failure. Only
+ * the game input thread changes its own executable's imports. */
+static int sc_change_game_slots(ScWinmmBinding *b,unsigned count,int install){
+    if(!b||!count||count>3u)return 0;
     uintptr_t lo=(uintptr_t)b->slot[0],hi=lo;
-    for(unsigned i=0;i<3;i++){
+    for(unsigned i=0;i<count;i++){
         if(!b->slot[i]||((uintptr_t)b->slot[i]&3u)||
            *b->slot[i]!=(install?b->original[i]:b->replacement[i]))return 0;
         uintptr_t p=(uintptr_t)b->slot[i];
@@ -158,10 +164,13 @@ static int sc_change_game_winmm(ScWinmmBinding *b,int install){
        (m.Protect!=PAGE_READONLY&&m.Protect!=PAGE_READWRITE&&m.Protect!=PAGE_WRITECOPY))return 0;
     DWORD old,ignored;
     if(!VirtualProtect((void*)lo,length,PAGE_READWRITE,&old))return 0;
-    for(unsigned i=0;i<3;i++)*b->slot[i]=install?b->replacement[i]:b->original[i];
+    for(unsigned i=0;i<count;i++)*b->slot[i]=install?b->replacement[i]:b->original[i];
     if(VirtualProtect((void*)lo,length,old,&ignored))return 1;
-    for(unsigned i=0;i<3;i++)*b->slot[i]=install?b->original[i]:b->replacement[i];
+    for(unsigned i=0;i<count;i++)*b->slot[i]=install?b->original[i]:b->replacement[i];
     (void)VirtualProtect((void*)lo,length,old,&ignored);
     return 0;
+}
+static int sc_change_game_winmm(ScWinmmBinding *b,int install){
+    return sc_change_game_slots(b,3,install);
 }
 #endif

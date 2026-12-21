@@ -14,6 +14,12 @@ static unsigned native_requested,native_route_decided,native_route_active;
 static unsigned native_waiting;
 static ScWinmmBinding binding;
 static ScNativeWinmm binding_original;
+/* Static briefing has no render/native joystick polls. The original
+ * game's own PeekMessageA loop is still running on the SDL owner thread. */
+static ScWinmmBinding briefing_peek;
+static BOOL (WINAPI *briefing_peek_original)(LPMSG,HWND,UINT,UINT,UINT);
+static unsigned briefing_peek_installed,briefing_peek_busy,briefing_peek_tick_valid;
+static DWORD briefing_peek_tick;
 static HWND binding_window,escape_window;
 static unsigned escape_owner,escape_pending,escape_reports;
 static unsigned extra_pending,pointer_reports,native_polls,native_value_reports;
@@ -378,6 +384,47 @@ static MMRESULT WINAPI sc_bound_poll(UINT slot,LPJOYINFOEX info){
     }
     return sc_pad_native_poll(&binding_original,binding_window,slot,info,binding_report);
 }
+/* Poll only during the proven phase-1 static screen, immediately before
+ * the original game's unfiltered PM_REMOVE peek. Never dispatch or pump
+ * messages ourselves, and never inject while a movie/mission is loading.
+ * SDL's own Win32 imports are untouched. Rate-limit the busy-wait loop. */
+static BOOL WINAPI sc_bound_peek(LPMSG msg,HWND window,UINT min,UINT max,UINT flags){
+    if(binding_live&&briefing_peek_installed&&pad.thread==GetCurrentThreadId()&&
+       !briefing_peek_busy&&engine_state){
+        if(*engine_state!=1u)briefing_peek_tick_valid=0;
+        else if(native_route_active&&binding_window&&msg&&!window&&!min&&!max&&flags==PM_REMOVE){
+            DWORD now=GetTickCount();
+            if(!briefing_peek_tick_valid||now-briefing_peek_tick>=8u){
+                if(!briefing_peek_tick_valid)
+                    note(binding_report,"briefing_pump_active",pad.id,(ScPadEdges){0});
+                briefing_peek_tick_valid=1;briefing_peek_tick=now;
+                briefing_peek_busy=1;
+                sc_pad_session_outer_tick(binding_window,binding_report);
+                briefing_peek_busy=0;
+            }
+        }
+    }
+    return briefing_peek_original(msg,window,min,max,flags);
+}
+static void sc_bind_briefing_peek(unsigned char *exe,ScPadReport report){
+    static const char *const names[1]={"PeekMessageA"};
+    HMODULE user=GetModuleHandleW(L"user32.dll");
+    if(!engine_state||!user||briefing_peek_installed||
+       !sc_find_game_imports(exe,"user32.dll",names,1,briefing_peek.slot)){
+        note(report,"briefing_pump_unavailable",0,(ScPadEdges){0});return;
+    }
+    briefing_peek.original[0]=(DWORD)(uintptr_t)GetProcAddress(user,names[0]);
+    if(!briefing_peek.original[0]||*briefing_peek.slot[0]!=briefing_peek.original[0]){
+        note(report,"briefing_pump_original_mismatch",0,(ScPadEdges){0});return;
+    }
+    briefing_peek_original=(BOOL (WINAPI *)(LPMSG,HWND,UINT,UINT,UINT))(uintptr_t)briefing_peek.original[0];
+    briefing_peek.replacement[0]=(DWORD)(uintptr_t)sc_bound_peek;
+    if(!sc_change_game_slots(&briefing_peek,1,1)){
+        note(report,"briefing_pump_install_failed",0,(ScPadEdges){0});return;
+    }
+    briefing_peek_installed=1;
+    note(report,"briefing_pump_installed",1,(ScPadEdges){0});
+}
 void sc_pad_session_begin_game(void *window,ScPadReport report){
     sc_pad_session_begin_early(report);
     if(!native_requested||!pad.module||pad.thread!=GetCurrentThreadId()||binding_attempted)return;
@@ -413,10 +460,23 @@ void sc_pad_session_begin_game(void *window,ScPadReport report){
     note(report,engine_state?"engine_phase_bound":"engine_phase_unavailable",
          engine_state?(unsigned)((uintptr_t)engine_state-(uintptr_t)exe):0,(ScPadEdges){0});
     note(report,"native_binding_installed",3,(ScPadEdges){0});
+    if(engine_state)sc_bind_briefing_peek((unsigned char*)exe,report);
 }
 static void sc_stop_game_binding(ScPadReport report){
     binding_live=0;
     binding_window=NULL;
+    unsigned restore_failed=0;
+    if(briefing_peek_installed){
+        if(sc_change_game_slots(&briefing_peek,1,0)){
+            briefing_peek_installed=0;
+            note(report,"briefing_pump_restored",1,(ScPadEdges){0});
+        }else{
+            restore_failed=1;
+            note(report,"briefing_pump_restore_failed_passthrough",0,(ScPadEdges){0});
+        }
+    }
+    briefing_peek_busy=briefing_peek_tick_valid=0;
+    briefing_peek_tick=0;
     if(binding_installed){
         if(!sc_change_game_winmm(&binding,0)){
             note(report,"native_binding_restore_failed_passthrough",0,(ScPadEdges){0});
@@ -425,7 +485,8 @@ static void sc_stop_game_binding(ScPadReport report){
         binding_installed=0;
         note(report,"native_binding_restored",3,(ScPadEdges){0});
     }
-    binding_attempted=binding_seen_count=binding_late=binding_seen_caps=binding_seen_poll=0;
+    if(!restore_failed)binding_attempted=0;
+    binding_seen_count=binding_late=binding_seen_caps=binding_seen_poll=0;
     binding_report=NULL;
 }
 

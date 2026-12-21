@@ -203,6 +203,7 @@ static void test_route(void){
 extern UINT fixture_import_count(void);
 extern MMRESULT fixture_import_caps(UINT_PTR,LPJOYCAPSA,UINT);
 extern MMRESULT fixture_import_poll(UINT,LPJOYINFOEX);
+extern BOOL fixture_import_peek(LPMSG,HWND,UINT,UINT,UINT);
 static void test_binding(void){
     JOYCAPSA caps;
     JOYINFOEX info={0};
@@ -562,6 +563,79 @@ static void test_engine_screens(void){
     sc_pad_session_stop(NULL);
 }
 
+/* No rendering while the actual game's phase-1 input loop waits. The
+ * fixture calls the real imported PeekMessageA in a separate TU. */
+static void test_static_briefing(void){
+    DWORD phase=4;
+    MSG msg;
+    JOYINFOEX info={0};info.dwSize=sizeof(info);info.dwFlags=0x83;
+    sample=(ScPadSample){.id=18};
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed&&fixture_import_count()==1);
+    /* The fixture executable intentionally has no Scorched switch table. */
+    assert(!engine_state&&!briefing_peek_installed);
+    engine_state=&phase;
+    sc_bind_briefing_peek((unsigned char*)GetModuleHandleW(NULL),NULL);
+    assert(briefing_peek_installed&&*briefing_peek.slot[0]==briefing_peek.replacement[0]);
+    unsigned enters=drop_down,locks=lock_down,prior=polls;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(polls==prior&&drop_down==enters);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==++enters);
+    /* Held video skip must not confirm briefing. No more renderer ticks. */
+    phase=1;fixture_now+=10;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(engine_phase==1&&menu_rearm&&drop_down==enters);
+    sample.buttons=0;fixture_now+=10;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(!menu_rearm);
+    sample.buttons=SP_WEST;fixture_now+=10;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(lock_down==locks&&drop_down==enters);
+    sample.buttons=SP_SOUTH;fixture_now+=10;
+    prior=polls;
+    (void)fixture_import_peek(&msg,NULL,WM_KEYFIRST,WM_KEYLAST,PM_REMOVE);
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_NOREMOVE);
+    assert(polls==prior&&drop_down==enters);
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(polls==prior+1&&drop_down==++enters);
+    for(unsigned n=0;n<16;n++)(void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(polls==prior+1&&drop_down==enters);
+    fixture_now+=10;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(drop_down==enters);
+    /* After confirmation, the next native game poll neutralizes the held
+     * button; a new press fires and accelerates without injecting Enter. */
+    phase=2;prior=polls;fixture_now+=10;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(polls==prior&&drop_down==enters);
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    sample.buttons=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    sample.buttons=SP_SOUTH;sample.rt=32767;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==enters);
+    /* A second static briefing works without rendering in between. */
+    phase=1;fixture_now+=10;
+    sample=(ScPadSample){.id=18};
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    sample.buttons=SP_SOUTH;fixture_now+=10;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(drop_down==++enters);
+    foreground=0;fixture_now+=10;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(drop_down==enters);
+    foreground=1;
+    sc_pad_session_stop(NULL);
+    assert(!briefing_peek_installed&&*briefing_peek.slot[0]==briefing_peek.original[0]);
+    prior=polls;
+    (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
+    assert(polls==prior);
+}
+
 int main(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
@@ -636,6 +710,7 @@ int main(void){
     test_binding();
     test_intro();
     test_engine_screens();
+    test_static_briefing();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;
 }
