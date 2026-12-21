@@ -238,3 +238,15 @@ press/release edges separately from the capped axis-value samples so the
 next log can distinguish two presses. Tests verify independent full-axis
 steering, fire, R2 press/release/repress, centered R2, context gating and
 unchanged viewport behavior. No menu, keyboard or rendering changes.
+
+## Submenu return (2026-12-21)
+
+Circle/B sends one normal Escape key pair in verified engine phase 0 and
+submenu indices 0–6, regardless of the visual menu anchors. Both inspected
+editions expose the same submenu reset and seven-way dispatch structure
+(Matrox RVA 0xcd784, retail FR/DE RVA 0xc3578). Root (-1), quit transition
+(7), unknown states and unrecognized executables do not receive Circle
+Escape. Check the index again at delivery to suppress stale queued edges.
+Start retains its separate existing Escape action; no cursor or flight
+mapping changes. Fixture covers root suppression, fresh back, held back,
+missing visual anchors and stale submenu exit. Physical validation pending.

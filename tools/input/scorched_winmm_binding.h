@@ -200,6 +200,51 @@ static volatile DWORD *sc_find_game_control_mode(unsigned char *base){
     }
     return poll==1?(volatile DWORD*)(uintptr_t)mode:NULL;
 }
+/* Original submenu cleanup sets the selection to -1 (root), then
+ * dispatches the remaining 0..6 submenu states through a seven-way table.
+ * Both observed editions use this exact instruction shape. Read only. */
+static const volatile DWORD *sc_find_game_submenu(unsigned char *base){
+    IMAGE_DOS_HEADER *dos=sc_game_range(base,4096,0,sizeof(*dos));
+    if(!dos||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<64||
+       dos->e_lfanew>4096-(LONG)sizeof(IMAGE_NT_HEADERS32))return NULL;
+    IMAGE_NT_HEADERS32 *nt=sc_game_range(base,4096,(DWORD)dos->e_lfanew,sizeof(*nt));
+    if(!nt||nt->Signature!=IMAGE_NT_SIGNATURE||nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_I386||
+       nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC||
+       nt->FileHeader.SizeOfOptionalHeader<sizeof(IMAGE_OPTIONAL_HEADER32))return NULL;
+    DWORD size=nt->OptionalHeader.SizeOfImage;
+    DWORD sections=(DWORD)dos->e_lfanew+4u+sizeof(IMAGE_FILE_HEADER)+nt->FileHeader.SizeOfOptionalHeader;
+    IMAGE_SECTION_HEADER *first=sc_game_range(base,4096,sections,sizeof(*first));
+    if(!first||!(first->Characteristics&IMAGE_SCN_CNT_CODE)||
+       !(first->Characteristics&IMAGE_SCN_MEM_EXECUTE)||
+       first->VirtualAddress!=nt->OptionalHeader.BaseOfCode)return NULL;
+    DWORD lo=first->VirtualAddress,length=first->Misc.VirtualSize;
+    if(size<4096||size>32u*1024u*1024u||length<31u||length>0x200000u)return NULL;
+    const unsigned char *code=sc_game_range(base,size,lo,length);
+    if(!code)return NULL;
+    DWORD image=(DWORD)(uintptr_t)base,found=0;
+    for(DWORD i=0;i<=length-31u;i++){
+        const unsigned char *p=code+i;
+        if(p[0]!=0xc7||p[1]!=0x05||sc_game_u32(p+6)!=0xffffffffu||
+           p[10]!=0xa1||sc_game_u32(p+2)!=sc_game_u32(p+11)||
+           p[15]!=0x83||p[16]!=0xf8||p[17]!=6||p[18]!=0x0f||p[19]!=0x87||
+           p[24]!=0xff||p[25]!=0x24||p[26]!=0x85)continue;
+        DWORD state=sc_game_u32(p+2),table=sc_game_u32(p+27);
+        if(table<image+lo||table-(image+lo)>length||length-(table-(image+lo))<28u)continue;
+        const unsigned char *jt=code+table-(image+lo);
+        unsigned valid=1;
+        for(unsigned n=0;n<7;n++){
+            DWORD dest=sc_game_u32(jt+n*4);
+            if(dest<image+lo+i+31u||dest>=table){valid=0;break;}
+        }
+        if(!valid)continue;
+        if(found||state<image||(state&3u)||!sc_game_range(base,size,state-image,4))return NULL;
+        MEMORY_BASIC_INFORMATION m;
+        if(VirtualQuery((void*)(uintptr_t)state,&m,sizeof(m))!=sizeof(m)||
+           m.Type!=MEM_IMAGE||(m.Protect!=PAGE_READWRITE&&m.Protect!=PAGE_WRITECOPY))return NULL;
+        found=state;
+    }
+    return (const volatile DWORD*)(uintptr_t)found;
+}
 /* All selected slots must occupy one ordinary data page. Check every
  * original pointer, restore protection and roll back on failure. Only
  * the game input thread changes its own executable's imports. */

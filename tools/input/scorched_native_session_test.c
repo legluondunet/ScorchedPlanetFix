@@ -540,6 +540,28 @@ static void test_engine_screens(void){
     sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
     sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==++clicks&&drop_down==enters);
+    DWORD submenu=0xffffffffu;
+    engine_submenu=&submenu;
+    unsigned backs=escape_down;
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_EAST;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==backs); /* Root remains safe. */
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    submenu=2;
+    sample.buttons=SP_EAST;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==++backs&&escape_up==backs);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==backs);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sc_pad_session_menu_evidence(0,NULL);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_EAST;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==++backs); /* Submenu without visual anchors. */
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_EAST;sc_pad_session_tick(fixture_window(),NULL);
+    assert(extra_pending&SP_EAST);
+    submenu=0xffffffffu;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==backs); /* Stale back must not escape root. */
     phase=4;sc_pad_session_menu_evidence(0,NULL);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(drop_down==enters);

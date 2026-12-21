@@ -29,12 +29,16 @@ static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
 /* Startup-only keyboard fallback: never infer a movie from lack of menu
  * evidence after the original game has started polling its joystick. */
 static unsigned intro_ended;
-static const volatile DWORD *engine_state;
+static const volatile DWORD *engine_state,*engine_submenu;
 static volatile DWORD *engine_control_mode;
 static unsigned engine_mode_owned,engine_mode_saved,engine_mode_reports;
 static unsigned engine_phase=5u,phase_reports;
 static unsigned context_menu(void){
     return menu_active&&(!engine_state||engine_phase==0u);
+}
+/* Root (-1) and the exit transition (7) must never receive Circle/Escape. */
+static unsigned context_back(void){
+    return engine_state&&engine_submenu&&engine_phase==0u&&*engine_state==0u&&*engine_submenu<=6u;
 }
 static unsigned context_confirm(void){
     return engine_state?(engine_phase==1u||engine_phase==3u||engine_phase==4u):!intro_ended&&!menu_active;
@@ -154,9 +158,10 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
     if(usable&&!menu_rearm){
-        unsigned actions=context_menu()?edges.pressed&(SP_SOUTH|SP_EAST):
+        unsigned actions=context_menu()?edges.pressed&SP_SOUTH:
             context_confirm()?edges.pressed&SP_SOUTH:
             context_flight()?sc_layout_gameplay(&layout,&pad.state,edges.pressed,GetTickCount()):0;
+        if(context_back())actions|=edges.pressed&SP_EAST;
         if((edges.pressed&SP_START)||actions){
             if(edges.pressed&SP_START)escape_pending=1;
             extra_pending|=actions;
@@ -272,11 +277,12 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     if(context_menu())pointer_move(hwnd,report);
     if(hwnd!=escape_window||pad.id!=escape_owner)return;
     if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
+    if(extra&SP_EAST){
+        if(!escape&&context_back())queue_key(hwnd,VK_ESCAPE,0x00010000u,"menu_back_queued",report);
+        return;
+    }
     if(context_menu()){
-        if(!escape&&(extra&SP_SOUTH)&&!(extra&SP_EAST))pointer_click(hwnd,report);
-        /* The visual root fingerprint cannot distinguish all popups. Never
-         * guess a cancel action that could quit the root menu. */
-        if(extra&SP_EAST)note(report,"menu_back_unverified",pad.id,(ScPadEdges){0});
+        if(!escape&&(extra&SP_SOUTH))pointer_click(hwnd,report);
         return;
     }
     /* The engine may return to movies/briefings after any mission or
@@ -516,7 +522,12 @@ void sc_pad_session_begin_game(void *window,ScPadReport report){
     engine_state=sc_find_game_phase((unsigned char*)exe);
     note(report,engine_state?"engine_phase_bound":"engine_phase_unavailable",
          engine_state?(unsigned)((uintptr_t)engine_state-(uintptr_t)exe):0,(ScPadEdges){0});
-    if(engine_state)engine_control_mode=sc_find_game_control_mode((unsigned char*)exe);
+    if(engine_state){
+        engine_control_mode=sc_find_game_control_mode((unsigned char*)exe);
+        engine_submenu=sc_find_game_submenu((unsigned char*)exe);
+    }
+    note(report,engine_submenu?"engine_submenu_bound":"engine_submenu_unavailable",
+         engine_submenu?(unsigned)((uintptr_t)engine_submenu-(uintptr_t)exe):0,(ScPadEdges){0});
     note(report,engine_control_mode?"engine_control_mode_bound":"engine_control_mode_unavailable",
          engine_control_mode?(unsigned)((uintptr_t)engine_control_mode-(uintptr_t)exe):0,(ScPadEdges){0});
     note(report,"native_binding_installed",3,(ScPadEdges){0});
@@ -571,7 +582,7 @@ void sc_pad_session_stop(ScPadReport report){
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
     pointer_tick=native_polls=native_value_reports=native_accel_reports=0;last_native_value=(ScLegacyJoy){0};
     menu_active=menu_hits=menu_rearm=menu_reports=intro_ended=0;
-    engine_state=NULL;engine_phase=5u;phase_reports=0;
+    engine_state=engine_submenu=NULL;engine_phase=5u;phase_reports=0;
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
