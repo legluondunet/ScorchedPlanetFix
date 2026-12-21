@@ -250,3 +250,37 @@ Escape. Check the index again at delivery to suppress stale queued edges.
 Start retains its separate existing Escape action; no cursor or flight
 mapping changes. Fixture covers root suppression, fresh back, held back,
 missing visual anchors and stale submenu exit. Physical validation pending.
+
+## Maintainer-approved simplified controller layout (2026-12-21)
+
+Supersedes the previous long/short-press layout. Both renderers share the
+following controller policy:
+
+| Control (PlayStation / Xbox) | Mission | Menus and non-flight screens |
+| --- | --- | --- |
+| Left stick | Steering only | Mouse pointer in recognized menus |
+| R2 / RT | Acceleration, second pull for original boost logic | — |
+| Cross / A | Fire | Menu click; Enter in movies, briefing, results |
+| Triangle / Y | Turn 180° (Space) | — |
+| R1 / RB | Takeoff / land (End) | — |
+| L1 / LB | Call civilians / open hatch (Home) | — |
+| Square / X | Drop item (Enter) | — |
+| Right stick | Select target (T), one edge per deflection | — |
+| R3 / RS | Lock target (L) | — |
+| D-pad Left | Next weapon (0–9 wrap) | — |
+| D-pad Right | Next item (]) | — |
+| D-pad Up | Map (Tab) | — |
+| Options / Start | Escape | Escape |
+| Circle / B | — | Back in verified submenus only |
+| L2 / LT, L3 / LS, D-pad Down, Share / Back | Unassigned | Unassigned |
+
+All supplemental actions now use fresh presses rather than holds. D-pad
+actions use physical edges, not digitized stick direction; the D-pad never
+affects steering. No previous weapon/item action remains on the controller.
+Weapon selection still advances the controller's last queued numeric slot,
+not a verified engine weapon index, and can desynchronize if the keyboard
+changes it. The original boost response still requires physical validation.
+Menu/briefing/cinematic, focus, controller ownership and keyboard behavior
+are unchanged. Tests cover each new action, no hold repeat, physical
+D-pad separation, simultaneous native fire and acceleration, focus loss,
+and context transitions. Physical validation pending.

@@ -160,7 +160,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     if(usable&&!menu_rearm){
         unsigned actions=context_menu()?edges.pressed&SP_SOUTH:
             context_confirm()?edges.pressed&SP_SOUTH:
-            context_flight()?sc_layout_gameplay(&layout,&pad.state,edges.pressed,GetTickCount()):0;
+            context_flight()?sc_layout_gameplay(&layout,&pad.state,edges.pressed):0;
         if(context_back())actions|=edges.pressed&SP_EAST;
         if((edges.pressed&SP_START)||actions){
             if(edges.pressed&SP_START)escape_pending=1;
@@ -244,12 +244,10 @@ static BOOL queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadRepor
     return down&&up;
 }
 static void weapon_step(HWND hwnd,unsigned extra,ScPadReport report){
-    unsigned direction=extra&(SC_LAYOUT_WEAPON_NEXT|SC_LAYOUT_WEAPON_PREV);
-    if(!direction||direction==(SC_LAYOUT_WEAPON_NEXT|SC_LAYOUT_WEAPON_PREV))return;
-    unsigned previous=direction==SC_LAYOUT_WEAPON_PREV;
-    unsigned next=sc_layout_weapon_index(weapon_index,previous);
+    if(!(extra&SP_LEFT))return;
+    unsigned next=sc_layout_weapon_index(weapon_index);
     DWORD scan=(next?next+1u:0x0Bu)<<16;
-    if(queue_key(hwnd,'0'+next,scan,previous?"weapon_previous_queued":"weapon_next_queued",report)){
+    if(queue_key(hwnd,'0'+next,scan,"weapon_next_queued",report)){
         weapon_index=next;
         note(report,"weapon_requested",next,(ScPadEdges){0});
     }
@@ -297,18 +295,16 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     if(!context_flight())return;
     /* Start wins over supplemental gameplay pulses in the same frame. */
     if(escape)return;
-    if(extra&SP_NORTH)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
-    if(extra&SP_RSTICK)queue_key(hwnd,VK_SPACE,0x00390000u,"turn_queued",report);
-    if(extra&SP_WEST)queue_key(hwnd,'L',0x00260000u,"lock_queued",report);
+    if(extra&SP_LB)queue_key(hwnd,VK_HOME,0x01470000u,"hatch_queued",report);
+    if(extra&SP_NORTH)queue_key(hwnd,VK_SPACE,0x00390000u,"turn_queued",report);
+    if(extra&SP_RSTICK)queue_key(hwnd,'L',0x00260000u,"lock_queued",report);
     if(extra&SP_RB)queue_key(hwnd,VK_END,0x014F0000u,"transform_queued",report);
     if(extra&SP_UP)queue_key(hwnd,VK_TAB,0x000F0000u,"map_queued",report);
-    if(extra&SP_DOWN)queue_key(hwnd,VK_RETURN,0x001C0000u,"drop_queued",report);
+    if(extra&SP_WEST)queue_key(hwnd,VK_RETURN,0x001C0000u,"drop_queued",report);
     if(extra&SC_LAYOUT_TARGET)queue_key(hwnd,'T',0x00140000u,"target_queued",report);
     weapon_step(hwnd,extra,report);
-    if((extra&(SC_LAYOUT_ITEM_NEXT|SC_LAYOUT_ITEM_PREV))==SC_LAYOUT_ITEM_NEXT)
+    if(extra&SP_RIGHT)
         queue_key(hwnd,VK_OEM_6,0x001B0000u,"item_next_queued",report);
-    if((extra&(SC_LAYOUT_ITEM_NEXT|SC_LAYOUT_ITEM_PREV))==SC_LAYOUT_ITEM_PREV)
-        queue_key(hwnd,VK_OEM_4,0x001A0000u,"item_previous_queued",report);
 }
 int sc_pad_session_select_native(unsigned slot,ScPadReport report){
     if(native_selection_attempted)return 0;

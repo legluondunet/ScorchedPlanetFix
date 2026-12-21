@@ -303,10 +303,16 @@ static void test_binding(void){
     assert(!pointer_moves&&target_down==1);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(target_down==1);
-    sample.rx=sample.ry=0;sample.buttons=SP_RSTICK|SP_NORTH|SP_WEST|SP_RB|SP_UP;
+    sample.rx=sample.ry=0;sample.buttons=SP_RSTICK;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
     assert(info.dwXpos==32767&&info.dwYpos==32767);
     sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(lock_down==1&&!turn_down&&!hatch_down&&!drop_down);
+    sample.buttons=SP_NORTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(turn_down==1&&lock_down==1&&!hatch_down&&!drop_down);
+    sample.buttons=SP_LB;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(hatch_down==1&&turn_down==1&&lock_down==1&&!drop_down);
+    sample.buttons=SP_RB|SP_UP;sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(!pointer_down&&!pointer_up&&extra_down==6&&extra_up==6);
     assert(hatch_down==1&&turn_down==1&&lock_down==1&&map_down==1);
     sc_pad_session_outer_tick(fixture_window(),NULL);
@@ -326,7 +332,7 @@ static void test_binding(void){
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(!menu_rearm);
     /* Flight actions, item/weapon selection and target stick are suppressed in menu. */
-    sample.buttons=SP_LB|SP_NORTH|SP_WEST|SP_UP|SP_DOWN;
+    sample.buttons=SP_LB|SP_NORTH|SP_WEST|SP_RSTICK|SP_UP|SP_DOWN|SP_LEFT|SP_RIGHT;
     sample.lt=sample.rt=32767;sample.rx=32767;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
@@ -407,29 +413,35 @@ static void test_binding(void){
     sample=(ScPadSample){.id=12,.buttons=SP_DOWN};
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwYpos==32767&&!info.dwButtons);
     sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(!drop_down);
+    sample.buttons=SP_WEST;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(drop_down==1);
-    /* A and R2 remain held while cycling weapons and inventory. */
-    sample=(ScPadSample){.id=12,.buttons=SP_SOUTH|SP_LB,.lt=32767,.rt=32767};
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
+    /* A and R2 remain held while stepping weapons and inventory. */
+    sample=(ScPadSample){.id=12,.buttons=SP_SOUTH|SP_LEFT,.rt=32767};
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3&&info.dwXpos==32767);
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(!weapon_down&&!item_next&&!item_prev);
-    fixture_now+=100;sample.lt=0;sample.buttons=SP_SOUTH;
-    sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(weapon_down==1&&last_weapon==0&&item_next==1);
-    sample.lt=32767;sample.buttons=SP_SOUTH|SP_LB;
-    sc_pad_session_outer_tick(fixture_window(),NULL);
-    fixture_now+=SC_LAYOUT_LONG_MS;
-    sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(weapon_down==2&&last_weapon==9&&item_prev==1);
+    assert(weapon_down==1&&last_weapon==0&&!item_next&&!item_prev);
     fixture_now+=1000;
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    sample.lt=0;sample.buttons=SP_SOUTH;
+    assert(weapon_down==1);
+    sample.buttons=SP_SOUTH|SP_RIGHT;
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(weapon_down==2&&item_prev==1&&item_next==1);
+    assert(weapon_down==1&&item_next==1&&!item_prev);
+    sample.buttons=SP_SOUTH|SP_LEFT;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(weapon_down==2&&last_weapon==1&&item_next==1&&!item_prev);
+    sample.buttons=SP_SOUTH|SP_LB;sample.lt=32767;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(hatch_down==2&&weapon_down==2&&item_next==1);
+    fixture_now+=1000;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(hatch_down==2&&weapon_down==2&&item_next==1&&!item_prev);
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
-    /* Focus loss during a gesture must cancel it, never count as a tap. */
-    sample.lt=32767;sample.buttons=SP_SOUTH|SP_LB;
-    sc_pad_session_outer_tick(fixture_window(),NULL);
+    /* Focus loss cancels a queued D-pad edge before delivery. */
+    sample.lt=0;sample.buttons=SP_SOUTH|SP_RIGHT;
+    sc_pad_session_tick(fixture_window(),NULL);
+    assert(extra_pending&SP_RIGHT);
     foreground=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
@@ -437,7 +449,7 @@ static void test_binding(void){
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
     sample=(ScPadSample){.id=12};
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(weapon_down==2&&item_next==1&&item_prev==1);
+    assert(weapon_down==2&&item_next==1&&!item_prev);
     sample.buttons=SP_SOUTH;sample.rt=32767;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
     sample=(ScPadSample){.id=12};
@@ -587,8 +599,8 @@ static void test_engine_screens(void){
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(drop_down==enters&&control_mode==1&&engine_mode_owned);
     /* Pending gameplay lock is discarded on transition to results. */
-    sample.buttons=SP_WEST;sc_pad_session_tick(fixture_window(),NULL);
-    assert(extra_pending&SP_WEST);
+    sample.buttons=SP_RSTICK;sc_pad_session_tick(fixture_window(),NULL);
+    assert(extra_pending&SP_RSTICK);
     phase=3;sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(lock_down==locks&&drop_down==enters&&control_mode==2&&!engine_mode_owned);
     sample=(ScPadSample){.id=17};sc_pad_session_outer_tick(fixture_window(),NULL);
