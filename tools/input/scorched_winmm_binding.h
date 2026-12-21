@@ -143,6 +143,63 @@ static const volatile DWORD *sc_find_game_phase(unsigned char *base){
     }
     return matches==3u?(const volatile DWORD*)(uintptr_t)found:NULL;
 }
+/* Original options temporarily select mode 2 (mouse) and save the old
+ * mode. Independently confirm the same variable in the native poll gate.
+ * Both observed executables use mode 1 for the WinMM joystick. */
+static volatile DWORD *sc_find_game_control_mode(unsigned char *base){
+    IMAGE_DOS_HEADER *dos=sc_game_range(base,4096,0,sizeof(*dos));
+    if(!dos||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<64||
+       dos->e_lfanew>4096-(LONG)sizeof(IMAGE_NT_HEADERS32))return NULL;
+    IMAGE_NT_HEADERS32 *nt=sc_game_range(base,4096,(DWORD)dos->e_lfanew,sizeof(*nt));
+    if(!nt||nt->Signature!=IMAGE_NT_SIGNATURE||nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_I386||
+       nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC||
+       nt->FileHeader.SizeOfOptionalHeader<sizeof(IMAGE_OPTIONAL_HEADER32))return NULL;
+    DWORD size=nt->OptionalHeader.SizeOfImage;
+    DWORD sections=(DWORD)dos->e_lfanew+4u+sizeof(IMAGE_FILE_HEADER)+nt->FileHeader.SizeOfOptionalHeader;
+    IMAGE_SECTION_HEADER *first=sc_game_range(base,4096,sections,sizeof(*first));
+    if(!first||!(first->Characteristics&IMAGE_SCN_CNT_CODE)||
+       !(first->Characteristics&IMAGE_SCN_MEM_EXECUTE)||
+       first->VirtualAddress!=nt->OptionalHeader.BaseOfCode)return NULL;
+    DWORD lo=first->VirtualAddress,length=first->Misc.VirtualSize;
+    if(size<4096||size>32u*1024u*1024u||length<32u||length>0x200000u)return NULL;
+    const unsigned char *code=sc_game_range(base,size,lo,length);
+    if(!code)return NULL;
+    DWORD mode=0,image=(DWORD)(uintptr_t)base;
+    unsigned options=0,poll=0;
+    for(DWORD i=0;i<=length-20u;i++){
+        const unsigned char *p=code+i;
+        if(p[0]==0xa1&&p[5]==0xc7&&p[6]==0x05&&sc_game_u32(p+1)==sc_game_u32(p+7)&&
+           sc_game_u32(p+11)==2u&&p[15]==0xa3){
+            if(options++)return NULL;
+            mode=sc_game_u32(p+1);
+        }
+    }
+    if(options!=1||mode<image||(mode&3u)||!sc_game_range(base,size,mode-image,4))return NULL;
+    MEMORY_BASIC_INFORMATION m;
+    if(VirtualQuery((void*)(uintptr_t)mode,&m,sizeof(m))!=sizeof(m)||
+       m.Type!=MEM_IMAGE||(m.Protect!=PAGE_READWRITE&&m.Protect!=PAGE_WRITECOPY))return NULL;
+    for(DWORD i=0;i<=length-40u;i++){
+        const unsigned char *p=code+i;
+        unsigned n=0;
+        if(p[0]==0xa1&&sc_game_u32(p+1)==mode&&p[5]==0x83&&p[6]==0xf8&&p[7]==1)n=8;
+        else if(p[0]==0x83&&p[1]==0x3d&&sc_game_u32(p+2)==mode&&p[6]==1)n=7;
+        if(!n||p[n]!=0x0f||p[n+1]!=0x85)continue;
+        p+=n+6u;
+        if(p[0]!=0x8d||p[1]!=0x44||p[2]!=0x24||p[4]!=0x50||
+           p[5]!=0x68||p[10]!=0x68||(p[15]!=0x53&&p[15]!=0x57)||p[16]!=0xe8)continue;
+        DWORD call=image+lo+i+n+6u+21u+sc_game_u32(p+17);
+        if(call<image+lo||call-(image+lo)>length||length-(call-(image+lo))<40u)continue;
+        const unsigned char *f=code+call-(image+lo);
+        /* JOYINFOEX size 0x34 and active-poll flags 0x83 in the callee. */
+        unsigned has_size=0,has_flags=0;
+        for(unsigned j=0;j<36u;j++){
+            DWORD v=sc_game_u32(f+j);
+            has_size|=v==0x34;has_flags|=v==0x83;
+        }
+        if(has_size&&has_flags)++poll;
+    }
+    return poll==1?(volatile DWORD*)(uintptr_t)mode:NULL;
+}
 /* All selected slots must occupy one ordinary data page. Check every
  * original pointer, restore protection and roll back on failure. Only
  * the game input thread changes its own executable's imports. */

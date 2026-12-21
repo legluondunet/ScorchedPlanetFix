@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "scorched_layout.h"
+#include "scorched_pointer.h"
 int main(void){
     ScLayoutState s={0};
     ScPadState p={.owner=1,.armed=1,.lx=32767,.ly=-32768,.held=SP_UP|SP_RIGHT};
@@ -22,7 +23,26 @@ int main(void){
     p.physical=0;p.analog=SP_RT;native=sc_layout_native(&p);
     assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==2);
     p.physical=SP_SOUTH;p.analog=0;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==3);
+    p.physical=0;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==2);
+    p.lx=8000;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==0);
+    p.ly=-8001;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==2);
+    p.ly=p.lx=0;p.physical=SP_SOUTH;native=sc_layout_native(&p);
     assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==1);
+    p.physical=SP_UP;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==0);
+    ScPointerViewport v=sc_pointer_viewport(1536,960);
+    assert(v.x==128&&v.y==0&&v.w==1280&&v.h==960);
+    assert(sc_pointer_oem_coords(128,0,1536,960)==0);
+    assert(sc_pointer_oem_coords(1407,959,1536,960)==(399u<<16|1535u));
+    assert(sc_pointer_oem_coords(-500,-500,1536,960)==0);
+    assert(sc_pointer_oem_coords(9999,9999,1536,960)==(399u<<16|1535u));
+    v=sc_pointer_viewport(640,800);
+    assert(v.x==0&&v.y==160&&v.w==640&&v.h==480);
+    assert(sc_pointer_oem_coords(639,639,640,800)==(399u<<16|639u));
     p.held=0;p.physical=0;
     p.rx=16000;
     assert(sc_layout_gameplay(&s,&p,0,103)==SC_LAYOUT_TARGET);

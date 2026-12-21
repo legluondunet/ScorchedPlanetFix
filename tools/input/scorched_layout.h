@@ -52,12 +52,16 @@ static inline unsigned sc_layout_gameplay(ScLayoutState *s,const ScPadState *pad
     result|=sc_layout_press(&s->item,physical&SP_LB,now,SC_LAYOUT_ITEM_NEXT,SC_LAYOUT_ITEM_PREV);
     return result;
 }
-/* Native fire and acceleration remain independent, including consecutive
- * trigger press/release cycles. D-pad never alters analog steering. */
+/* Native fire remains independent. Stick motion outside the analog dead
+ * zone also holds the accelerator; R2 remains a manual accelerator. */
 static const ScLegacyButtonMap sc_layout_native_map={{SP_SOUTH,SP_RT,0,0}};
+static inline unsigned sc_layout_stick_active(const ScPadState *pad){
+    return sc_legacy_axis(pad->lx)!=SC_JOY_CENTER||sc_legacy_axis(pad->ly)!=SC_JOY_CENTER;
+}
 static inline ScPadState sc_layout_native(const ScPadState *pad){
     ScPadState native=*pad;
     native.physical&=~(SP_UP|SP_DOWN|SP_LEFT|SP_RIGHT);
+    if(sc_layout_stick_active(pad))native.analog|=SP_RT;
     return native;
 }
 static inline unsigned sc_layout_weapon_index(unsigned current,unsigned previous){

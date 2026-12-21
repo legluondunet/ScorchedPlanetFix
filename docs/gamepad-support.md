@@ -177,3 +177,42 @@ Cross queues Enter only in phases 1/3/4; native controls and all supplemental mi
 Owner Matrox test `ScorchedPlanetFix(20261221-042624).log` confirms all four videos and New Game accept Cross. After the final video keydown, the renderer presents nested loading frames (deferred input pump at frame 896, depth 1) and the phase-1 static briefing never reaches an outer renderer sample; the next phase sample is 2 after a physical Esc keydown at frame 920/921. Static analysis confirms the phase-1 frame-update switch returns without rendering, and the original game main loop continues to call its own USER32 PeekMessageA import. Both inspected executable editions import that function and share the static-screen state. Thus another renderer-only mapping cannot solve this wait, and re-enabling nested message dispatch risks the previously observed Matrox reentrancy crash.
 
 Use a separately verified game-local IAT entry for PeekMessageA, only after the engine phase address was successfully found and the WinMM binding installed. During phase 1 only, on the SDL owner thread, before an unfiltered PM_REMOVE call, sample and queue the normal contextual Cross/Enter at most every 8 ms; the original PeekMessageA and game dispatch still handle messages. Do not dispatch within the hook, touch other DLL imports, pump recursively, or change any other engine phase. The regular render/native polling path remains unchanged. Restore the single import on shutdown with the same protection/rollback and inactive pass-through safety as WinMM. The native session fixture now exercises actual imported peeks without renderer ticks, held Cross across transitions, filters/rate limit/focus, native fire+acceleration, repeated briefing, and restoration. Physical testing remains pending.
+
+
+## Flight acceleration and menu pointer correction (2026-12-21)
+
+The Matrox log `ScorchedPlanetFix(20261221-044519).log` confirms phase 1
+briefing confirmation, entry to phase 2, SDL R2 and directional samples,
+but no active WinMM poll (only discovery). Read-only analysis identifies the
+same control-mode gate in both observed executables: Matrox RVA 0x24b43c,
+retail FR/DE RVA 0x12db9c. The original options code saves the old mode and
+temporarily sets mouse mode 2; native joystick polling is conditional on
+mode 1. Bind the mode only when the options-save and active joystick-poll
+signatures uniquely agree with a writable image DWORD. The selected SDL
+route now selects mode 1 temporarily on deliberate armed flight input
+(stick, fire or R2), after native discovery; restore the previous mode on
+leaving phase 2, on teardown, or once the native caller has received a
+neutral disconnected sample. No original configuration file is rewritten
+by the fix. Unrecognized executables and original native-only paths keep
+their existing behavior. Log the bound mode and any temporary change.
+
+Outside the existing analog dead zone, any left-stick movement holds the
+native acceleration button while preserving analog steering; Cross remains
+an independent held fire button. R2 still holds acceleration when the stick
+is centered. It cannot generate a new native acceleration edge while the
+stick already holds acceleration; turbo behavior needs physical testing.
+Menu phases, focus loss and neutral rearm suppress all native flight input.
+
+Both backends constrain controller pointer movement and clicks to the
+centered 4:3 image; movement speed scales with image height and a pointer
+outside it is recovered immediately. The verified OEM callback uses the
+client width for X but always normalizes the vertical coordinate around
+200 with multiplier 1/200. The 1536x960 physical window presents a
+1280x960 viewport offset by 128 horizontally. Its unscaled mouse Y
+previously left the logical image. Matrox now converts mouse moves and
+button coordinates to this mixed original coordinate convention using
+the same physical viewport as its GDI presentation. Original framebuffers
+and game files remain unchanged. Unit tests cover the viewport, edges,
+out-of-bounds inputs, automatic acceleration, centered manual R2, fire
+independence and context gating. Actual Windows/Wine and physical
+controller validation is pending.

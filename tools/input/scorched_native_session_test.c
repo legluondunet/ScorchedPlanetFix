@@ -266,7 +266,7 @@ static void test_binding(void){
     sample.lx=-32768;sample.buttons=SP_SOUTH;
     info.dwFlags=0x83;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
-    assert(info.dwXpos==0&&info.dwYpos==32767&&info.dwButtons==1);
+    assert(info.dwXpos==0&&info.dwYpos==32767&&info.dwButtons==3);
     /* Start may first be sampled in a native poll; only the outer
      * boundary delivers it, once, without changing the four native bits. */
     sample=(ScPadSample){.id=12,.buttons=SP_START};
@@ -338,11 +338,13 @@ static void test_binding(void){
      * Remain in the same context indefinitely without rearming. */
     for(unsigned i=0;i<120;i++)sc_pad_session_menu_evidence(1,NULL);
     assert(menu_active&&!menu_rearm);
+    fixture_cursor=(POINT){-1000,900};
     sample.lx=32767;sample.ly=-32768;sample.buttons=SP_SOUTH;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_moves==1&&pointer_down==1&&pointer_up==1);
+    assert(fixture_cursor.x==14&&fixture_cursor.y==465);
     sample.lx=sample.ly=0;sample.buttons=SP_EAST;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==1&&escape_down==3);
@@ -361,11 +363,11 @@ static void test_binding(void){
     sc_pad_session_outer_tick(fixture_window(),NULL);
     sample.lx=32767;sample.buttons=SP_SOUTH;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
-    assert(info.dwXpos==65534&&info.dwButtons==1);
+    assert(info.dwXpos==65534&&info.dwButtons==3);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==1&&pointer_moves==1);
-    /* Steering, held acceleration and held fire are independent. Double
-     * trigger pressure forwards both native cycles without keyboard aliases. */
+    /* Steering holds acceleration. Manual R2 release during a turn
+     * must not release stick acceleration. Cross remains independent. */
     sample.buttons=0;sample.rt=32767;sample.ly=-32768;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==65534&&info.dwYpos==0&&info.dwButtons==2);
@@ -376,12 +378,18 @@ static void test_binding(void){
         sc_pad_session_outer_tick(fixture_window(),NULL);
     }
     sample.rt=0;
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==1);
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
     sample.rt=32767;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
     sample.buttons=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
     sample.rt=0;sample.buttons=SP_EAST;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
+    sample.lx=sample.ly=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    sample.rt=32767;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
+    sample.rt=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
     /* The left stick cannot trigger map; a physical Up can, without steering. */
     sample=(ScPadSample){.id=12,.ly=-32768};
@@ -502,6 +510,10 @@ static void test_engine_screens(void){
     sc_pad_session_begin_game(fixture_window(),NULL);
     assert(binding_installed&&fixture_import_count()==1);
     engine_state=&phase;
+    DWORD control_mode=2;
+    JOYCAPSA caps;
+    assert(fixture_import_caps(0,&caps,sizeof(caps))==JOYERR_NOERROR);
+    engine_control_mode=&control_mode;
     unsigned enters=drop_down,locks=lock_down,clicks=pointer_down;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     sample.buttons=SP_WEST;
@@ -542,15 +554,16 @@ static void test_engine_screens(void){
     phase=2;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
     sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
-    sample.buttons=SP_SOUTH;sample.rt=32767;sample.lx=32767;
+    sample.buttons=SP_SOUTH;sample.lx=32767;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3&&info.dwXpos==65534);
+    assert(control_mode==2); /* native polling does not write mode */
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(drop_down==enters);
+    assert(drop_down==enters&&control_mode==1&&engine_mode_owned);
     /* Pending gameplay lock is discarded on transition to results. */
     sample.buttons=SP_WEST;sc_pad_session_tick(fixture_window(),NULL);
     assert(extra_pending&SP_WEST);
     phase=3;sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(lock_down==locks&&drop_down==enters);
+    assert(lock_down==locks&&drop_down==enters&&control_mode==2&&!engine_mode_owned);
     sample=(ScPadSample){.id=17};sc_pad_session_outer_tick(fixture_window(),NULL);
     sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(drop_down==++enters);
@@ -660,7 +673,7 @@ int main(void){
     sample=(ScPadSample){.id=7};
     expect(1,32767,32767,0);
     sample=(ScPadSample){.id=7,.buttons=SP_SOUTH|SP_NORTH,.lx=32767,.ly=-32768};
-    expect(1,65534,0,1);
+    expect(1,65534,0,3);
 
     /* Alt-Tab or minimize clears controls; resume requires neutral. */
     foreground=0;

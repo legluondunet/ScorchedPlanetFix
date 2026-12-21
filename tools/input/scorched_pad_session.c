@@ -4,6 +4,7 @@
 #include "scorched_native_winmm.h"
 #include "scorched_winmm_binding.h"
 #include "scorched_layout.h"
+#include "scorched_pointer.h"
 
 static ScSdl3 pad;
 static unsigned attempted,reported,last_id,last_armed,last_focus;
@@ -29,6 +30,8 @@ static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
  * evidence after the original game has started polling its joystick. */
 static unsigned intro_ended;
 static const volatile DWORD *engine_state;
+static volatile DWORD *engine_control_mode;
+static unsigned engine_mode_owned,engine_mode_saved,engine_mode_reports;
 static unsigned engine_phase=5u,phase_reports;
 static unsigned context_menu(void){
     return menu_active&&(!engine_state||engine_phase==0u);
@@ -87,12 +90,40 @@ void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
     escape_pending=extra_pending=0;
     if(menu_reports<64u){++menu_reports;note(report,next?"menu_context_enter":"menu_context_leave",pad.id,(ScPadEdges){0});}
 }
+/* Switch only on actual flight input from the selected, armed SDL pad.
+ * Do not change menu controls or the on-disk settings. Restore the
+ * previous mode on mission exit; respect a mode the game itself changed. */
+static void restore_control_mode(ScPadReport report){
+    if(!engine_mode_owned)return;
+    if(engine_control_mode&&*engine_control_mode==1u){
+        *engine_control_mode=engine_mode_saved;
+        note(report,"flight_mode_restored",engine_mode_saved,(ScPadEdges){0});
+    }
+    engine_mode_owned=0;
+}
+static void select_control_mode(unsigned usable,ScPadReport report){
+    if(!engine_control_mode||!engine_state)return;
+    if(!context_flight()){restore_control_mode(report);return;}
+    DWORD mode=*engine_control_mode;
+    if(engine_mode_owned&&mode!=1u)engine_mode_owned=0;
+    if(!usable||menu_rearm||!binding_seen_caps||!binding_seen_poll)return;
+    if(!sc_layout_stick_active(&pad.state)&&!(pad.state.held&(SP_SOUTH|SP_RT)))return;
+    if(mode==1u)return;
+    if(mode!=0u&&mode!=2u)return;
+    engine_mode_saved=mode;
+    *engine_control_mode=1u;
+    engine_mode_owned=1;
+    if(engine_mode_reports<32u){
+        ++engine_mode_reports;note(report,"flight_mode_joystick",mode,(ScPadEdges){0});
+    }
+}
 static void refresh_engine_phase(ScPadReport report){
     if(!engine_state)return;
     DWORD raw=*engine_state;
     unsigned next=raw<=4u?raw:5u;
     if(next==engine_phase)return;
     engine_phase=next;
+    if(next!=2u)restore_control_mode(report);
     menu_rearm=1;pointer_tick=0;extra_pending=escape_pending=0;
     layout=(ScLayoutState){0};
     if(phase_reports<64u){++phase_reports;note(report,"engine_phase",next,(ScPadEdges){0});}
@@ -170,8 +201,18 @@ static void pointer_move(HWND hwnd,ScPadReport report){
     pointer_tick=now;
     POINT p;RECT r;
     if(!pointer_position(hwnd,&p,&r))return;
-    p.x=pointer_clamp(p.x+dx,r.left,r.right);
-    p.y=pointer_clamp(p.y+dy,r.top,r.bottom);
+    ScPointerViewport v=sc_pointer_viewport(r.right-r.left,r.bottom-r.top);
+    if(v.w<2||v.h<2)return;
+    r.left+=v.x;r.top+=v.y;r.right=r.left+v.w;r.bottom=r.top+v.h;
+    /* Scale motion with visible height, and immediately recover from
+     * an OS pointer outside the image instead of traversing the bars. */
+    dx=dx*v.h/480;dy=dy*v.h/480;
+    if(!dx&&pad.state.lx>8000)dx=1;
+    if(!dx&&pad.state.lx<-8000)dx=-1;
+    if(!dy&&pad.state.ly>8000)dy=1;
+    if(!dy&&pad.state.ly<-8000)dy=-1;
+    p.x=pointer_clamp(pointer_clamp(p.x,r.left,r.right)+dx,r.left,r.right);
+    p.y=pointer_clamp(pointer_clamp(p.y,r.top,r.bottom)+dy,r.top,r.bottom);
     if(!ClientToScreen(hwnd,&p)||GetForegroundWindow()!=hwnd||IsIconic(hwnd))return;
     if(SetCursorPos(p.x,p.y)&&pointer_reports<16u){
         ++pointer_reports;note(report,"pointer_move",pad.id,(ScPadEdges){0});
@@ -179,8 +220,10 @@ static void pointer_move(HWND hwnd,ScPadReport report){
 }
 static void pointer_click(HWND hwnd,ScPadReport report){
     POINT p;RECT r;
-    if(!pointer_position(hwnd,&p,&r)||p.x<r.left||p.x>=r.right||
-       p.y<r.top||p.y>=r.bottom||(GetAsyncKeyState(VK_LBUTTON)&0x8000))return;
+    if(!pointer_position(hwnd,&p,&r)||(GetAsyncKeyState(VK_LBUTTON)&0x8000))return;
+    ScPointerViewport v=sc_pointer_viewport(r.right-r.left,r.bottom-r.top);
+    if(v.w<2||v.h<2||p.x<r.left+v.x||p.x>=r.left+v.x+v.w||
+       p.y<r.top+v.y||p.y>=r.top+v.y+v.h)return;
     LPARAM coords=(LPARAM)(((DWORD)p.y<<16)|((DWORD)p.x&0xffffu));
     BOOL down=PostMessageA(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,coords);
     BOOL up=down?PostMessageA(hwnd,WM_LBUTTONUP,0,coords):FALSE;
@@ -208,11 +251,16 @@ static void weapon_step(HWND hwnd,unsigned extra,ScPadReport report){
 }
 /* Consume queued edges only at the outer renderer boundary, never within
  * the original game's joystick call. Default keyboard bindings are
- * supplemental only; steering and two native buttons remain independent. */
+ * supplemental only; joystick steering and acceleration are coupled,
+ * while fire remains independent. */
 void sc_pad_session_outer_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
     sc_pad_session_tick(window,report);
+    /* Let the native caller see the neutral release before restoring the
+     * previous input mode on controller disconnection. */
+    if(engine_mode_owned&&!pad.id&&native_polls&&last_native_value.x==SC_JOY_CENTER&&
+       last_native_value.y==SC_JOY_CENTER&&!last_native_value.buttons)restore_control_mode(report);
     unsigned escape=escape_pending,extra=extra_pending;
     escape_pending=extra_pending=0;
     if(!native_route_active||!binding_live||!pad.state.armed||!hwnd||
@@ -220,6 +268,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         pointer_tick=0;return;
     }
     if(menu_rearm)return;
+    select_control_mode(1,report);
     if(context_menu())pointer_move(hwnd,report);
     if(hwnd!=escape_window||pad.id!=escape_owner)return;
     if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
@@ -391,6 +440,7 @@ static MMRESULT WINAPI sc_bound_poll(UINT slot,LPJOYINFOEX info){
 static BOOL WINAPI sc_bound_peek(LPMSG msg,HWND window,UINT min,UINT max,UINT flags){
     if(binding_live&&briefing_peek_installed&&pad.thread==GetCurrentThreadId()&&
        !briefing_peek_busy&&engine_state){
+        if(*engine_state!=2u)restore_control_mode(binding_report);
         if(*engine_state!=1u)briefing_peek_tick_valid=0;
         else if(native_route_active&&binding_window&&msg&&!window&&!min&&!max&&flags==PM_REMOVE){
             DWORD now=GetTickCount();
@@ -459,6 +509,9 @@ void sc_pad_session_begin_game(void *window,ScPadReport report){
     engine_state=sc_find_game_phase((unsigned char*)exe);
     note(report,engine_state?"engine_phase_bound":"engine_phase_unavailable",
          engine_state?(unsigned)((uintptr_t)engine_state-(uintptr_t)exe):0,(ScPadEdges){0});
+    if(engine_state)engine_control_mode=sc_find_game_control_mode((unsigned char*)exe);
+    note(report,engine_control_mode?"engine_control_mode_bound":"engine_control_mode_unavailable",
+         engine_control_mode?(unsigned)((uintptr_t)engine_control_mode-(uintptr_t)exe):0,(ScPadEdges){0});
     note(report,"native_binding_installed",3,(ScPadEdges){0});
     if(engine_state)sc_bind_briefing_peek((unsigned char*)exe,report);
 }
@@ -495,6 +548,7 @@ void sc_pad_session_stop(ScPadReport report){
         note(report,"foreign_thread_stop_ignored",pad.id,(ScPadEdges){0});return;
     }
     if(native_polls)note(report,"native_poll_total",native_polls,(ScPadEdges){0});
+    restore_control_mode(report);
     sc_stop_game_binding(report);
     if(pad.module){
         ScPadEdges edges={0};
@@ -511,6 +565,7 @@ void sc_pad_session_stop(ScPadReport report){
     pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
     menu_active=menu_hits=menu_rearm=menu_reports=intro_ended=0;
     engine_state=NULL;engine_phase=5u;phase_reports=0;
+    engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
     attempted=reported=last_id=last_armed=last_focus=0;

@@ -18,6 +18,7 @@ int _fltused = 0; /* MSVC x86 floating-point support marker; no CRT */
 #include "msi_gpu_bypass.h"
 #include "msi_gpu_pilot_storage.h"
 #include "../input/scorched_pad_session.h"
+#include "../input/scorched_pointer.h"
 typedef unsigned char BYTE;
 typedef unsigned short WORD;
 typedef unsigned int DWORD;
@@ -1288,12 +1289,11 @@ static void preview_blit(HDC dc){
     if(cw<=0||ch<=0)return;
     /* The original 640x400 Matrox framebuffer uses non-square source pixels.
      * Present at the CRT-correct 4:3 display aspect, not raw 8:5 sample ratio.
-     * Only the GDI presentation rectangle changes: original game framebuffer,
-     * vertices and OEM Win32 input/callbacks are untouched. */
-    int dstw=cw,dsth=(cw*3)/4;
-    if(dsth>ch){dsth=ch;dstw=(ch*4)/3;}
+     * The same image rectangle is used for input mapping. The framebuffer
+     * and original OEM rendering coordinates remain untouched. */
+    ScPointerViewport viewport=sc_pointer_viewport(cw,ch);
+    int dstw=viewport.w,dsth=viewport.h,dx=viewport.x,dy=viewport.y;
     if(dstw<1 || dsth<1)return;
-    int dx=(cw-dstw)/2,dy=(ch-dsth)/2;
     /* Clear pillar/letterbox bars in windowed and borderless preview. */
     if(dx>0){PatBlt(dc,0,0,dx,ch,BLACKNESS);PatBlt(dc,dx+dstw,0,cw-dx-dstw,ch,BLACKNESS);}
     if(dy>0){PatBlt(dc,dx,0,dstw,dy,BLACKNESS);PatBlt(dc,dx,dy+dsth,dstw,ch-dy-dsth,BLACKNESS);}
@@ -1316,7 +1316,7 @@ static void preview_blit(HDC dc){
     bi.bmi.biSizeImage=(DWORD)(w*h*2u);
     bi.masks[0]=0xF800u;bi.masks[1]=0x07E0u;bi.masks[2]=0x001Fu;
     /* Only presentation: never write to g_color, change MSI geometry,
-     * mouse mapping, native dimensions or F12 diagnostic layers.
+     * native dimensions or F12 diagnostic layers.
      * Restore borrowed DC state even on error; retry the original blit
      * if the platform rejects the optional HALFTONE operation. */
     int result=0;
@@ -1516,6 +1516,18 @@ static LRESULT __stdcall preview_window_proc(HWND hwnd,UINT msg,WPARAM wparam,LP
         }
     }
     if(g_guest_window_proc){
+        /* Verified OEM callback normalizes X using the client width but Y
+         * around 200 with a fixed 1/200 multiplier. Map actual client mouse
+         * moves AND clicks into that mixed coordinate convention. Applies
+         * equally to physical mice and pad-generated mouse messages. */
+        if((msg==WM_MOUSEMOVE||msg==WM_LBUTTONDOWN||msg==WM_LBUTTONUP||
+            msg==WM_RBUTTONDOWN||msg==WM_RBUTTONUP)&&game_global_probe_supported()){
+            RECT rc;
+            if(GetClientRect(hwnd,&rc)){
+                int x=(short)((unsigned)lparam&0xffffu),y=(short)(((unsigned)lparam>>16)&0xffffu);
+                lparam=(LPARAM)sc_pointer_oem_coords(x,y,rc.right-rc.left,rc.bottom-rc.top);
+            }
+        }
         LRESULT result;
         sample_game_global_50dcd0("pre_callback");
         g_guest_messages++;
