@@ -23,7 +23,7 @@ static unsigned briefing_peek_installed,briefing_peek_busy,briefing_peek_tick_va
 static DWORD briefing_peek_tick;
 static HWND binding_window,escape_window;
 static unsigned escape_owner,escape_pending,escape_reports;
-static unsigned extra_pending,pointer_reports,native_polls,native_value_reports;
+static unsigned extra_pending,pointer_reports,native_polls,native_value_reports,native_accel_reports;
 static DWORD pointer_tick;
 static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
 /* Startup-only keyboard fallback: never infer a movie from lack of menu
@@ -251,8 +251,8 @@ static void weapon_step(HWND hwnd,unsigned extra,ScPadReport report){
 }
 /* Consume queued edges only at the outer renderer boundary, never within
  * the original game's joystick call. Default keyboard bindings are
- * supplemental only; joystick steering and acceleration are coupled,
- * while fire remains independent. */
+ * supplemental only; native steering, acceleration and fire remain
+ * independent. */
 void sc_pad_session_outer_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
@@ -389,6 +389,13 @@ MMRESULT sc_pad_native_poll(const ScNativeWinmm *original,void *window,UINT slot
            value.buttons!=last_native_value.buttons)){
             ++native_value_reports;
             note(report,"native_poll_values",native_polls,(ScPadEdges){value.x,value.y,value.buttons});
+        }
+        /* Steering changes can exhaust the general sample budget before
+         * a double tap. Log delivered acceleration edges separately. */
+        if(native_accel_reports<64u&&((last_native_value.buttons^value.buttons)&2u)){
+            ++native_accel_reports;
+            note(report,(value.buttons&2u)?"native_acceleration_pressed":"native_acceleration_released",
+                 native_polls,(ScPadEdges){value.buttons,0,0});
         }
         last_native_value=value;
     }
@@ -562,7 +569,7 @@ void sc_pad_session_stop(ScPadReport report){
     native_selection_attempted=0;
     native_requested=native_route_decided=native_route_active=native_waiting=0;
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
-    pointer_tick=native_polls=native_value_reports=0;last_native_value=(ScLegacyJoy){0};
+    pointer_tick=native_polls=native_value_reports=native_accel_reports=0;last_native_value=(ScLegacyJoy){0};
     menu_active=menu_hits=menu_rearm=menu_reports=intro_ended=0;
     engine_state=NULL;engine_phase=5u;phase_reports=0;
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;

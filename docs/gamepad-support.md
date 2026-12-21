@@ -216,3 +216,25 @@ and game files remain unchanged. Unit tests cover the viewport, edges,
 out-of-bounds inputs, automatic acceleration, centered manual R2, fire
 independence and context gating. Actual Windows/Wine and physical
 controller validation is pending.
+
+
+## Independent steering and R2 acceleration (2026-12-21)
+
+Owner confirms the corrected menu cursor no longer disappears. The Matrox
+log `ScorchedPlanetFix(20261221-050144).log` confirms the mode binding,
+temporary switch from control mode 0 to 1, and 913 active joystick polls.
+Keep the validated cursor and temporary joystick selection unchanged.
+
+The maintainer supersedes automatic stick acceleration: left stick now
+steers only, R2/RT controls held native acceleration and Cross/A controls
+held native fire, independently. A second R2 press after release produces
+a new native button-2 down edge even while steering or firing. Preserve the
+game's original boost/acceleration logic rather than inventing a turbo
+timer: both inspected engines clear the accumulated acceleration on release
+and select the stronger acceleration on the next press when the vehicle's
+speed exceeds its original threshold. The actual in-game second-press
+boost remains to be physically qualified. Report the native acceleration
+press/release edges separately from the capped axis-value samples so the
+next log can distinguish two presses. Tests verify independent full-axis
+steering, fire, R2 press/release/repress, centered R2, context gating and
+unchanged viewport behavior. No menu, keyboard or rendering changes.

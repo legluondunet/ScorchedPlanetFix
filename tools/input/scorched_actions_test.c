@@ -23,13 +23,16 @@ int main(void){
     p.physical=0;p.analog=SP_RT;native=sc_layout_native(&p);
     assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==2);
     p.physical=SP_SOUTH;p.analog=0;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==1);
+    /* Second R2 press must be visible even during full steering and fire. */
+    p.analog=SP_RT;native=sc_layout_native(&p);
     assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==3);
-    p.physical=0;native=sc_layout_native(&p);
-    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==2);
+    p.analog=0;p.physical=0;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==0&&value.x==SC_JOY_MAX);
     p.lx=8000;native=sc_layout_native(&p);
     assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==0);
     p.ly=-8001;native=sc_layout_native(&p);
-    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==2);
+    assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==0&&value.y<SC_JOY_CENTER);
     p.ly=p.lx=0;p.physical=SP_SOUTH;native=sc_layout_native(&p);
     assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==1);
     p.physical=SP_UP;native=sc_layout_native(&p);

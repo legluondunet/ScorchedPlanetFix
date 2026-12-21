@@ -266,7 +266,7 @@ static void test_binding(void){
     sample.lx=-32768;sample.buttons=SP_SOUTH;
     info.dwFlags=0x83;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
-    assert(info.dwXpos==0&&info.dwYpos==32767&&info.dwButtons==3);
+    assert(info.dwXpos==0&&info.dwYpos==32767&&info.dwButtons==1);
     /* Start may first be sampled in a native poll; only the outer
      * boundary delivers it, once, without changing the four native bits. */
     sample=(ScPadSample){.id=12,.buttons=SP_START};
@@ -363,14 +363,16 @@ static void test_binding(void){
     sc_pad_session_outer_tick(fixture_window(),NULL);
     sample.lx=32767;sample.buttons=SP_SOUTH;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
-    assert(info.dwXpos==65534&&info.dwButtons==3);
+    assert(info.dwXpos==65534&&info.dwButtons==1);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==1&&pointer_moves==1);
-    /* Steering holds acceleration. Manual R2 release during a turn
-     * must not release stick acceleration. Cross remains independent. */
+    /* Acceleration is controlled only by R2. Exercise two separate
+     * native R2 presses during uninterrupted steering and firing. */
+    unsigned accel_edges=native_accel_reports;
     sample.buttons=0;sample.rt=32767;sample.ly=-32768;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
     assert(info.dwXpos==65534&&info.dwYpos==0&&info.dwButtons==2);
+    assert(native_accel_reports==accel_edges+1);
     sample.buttons=SP_SOUTH;
     for(unsigned i=0;i<8;i++){
         assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
@@ -378,13 +380,16 @@ static void test_binding(void){
         sc_pad_session_outer_tick(fixture_window(),NULL);
     }
     sample.rt=0;
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==1);
+    assert(info.dwXpos==65534&&info.dwYpos==0&&native_accel_reports==accel_edges+2);
     sample.rt=32767;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3);
+    assert(native_accel_reports==accel_edges+3);
     sample.buttons=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
     sample.rt=0;sample.buttons=SP_EAST;
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==2);
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    assert(info.dwXpos==65534&&info.dwYpos==0&&native_accel_reports==accel_edges+4);
     sample.lx=sample.ly=0;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
     sample.rt=32767;
@@ -554,8 +559,8 @@ static void test_engine_screens(void){
     phase=2;
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
     sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
-    sample.buttons=SP_SOUTH;sample.lx=32767;
-    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&info.dwButtons==3&&info.dwXpos==65534);
+    sample.lx=32767;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons&&info.dwXpos==65534);
     assert(control_mode==2); /* native polling does not write mode */
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(drop_down==enters&&control_mode==1&&engine_mode_owned);
@@ -673,7 +678,7 @@ int main(void){
     sample=(ScPadSample){.id=7};
     expect(1,32767,32767,0);
     sample=(ScPadSample){.id=7,.buttons=SP_SOUTH|SP_NORTH,.lx=32767,.ly=-32768};
-    expect(1,65534,0,3);
+    expect(1,65534,0,1);
 
     /* Alt-Tab or minimize clears controls; resume requires neutral. */
     foreground=0;
