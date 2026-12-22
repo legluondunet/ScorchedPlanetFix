@@ -5,7 +5,7 @@
 /* The existing verified controls-menu device variable anchors the patch.
  * Only the loaded game's code is touched, on the game thread at the root
  * menu before the original control-model objects have been constructed. */
-static unsigned sc_install_controls_carousel(unsigned char *base,const volatile DWORD *device){
+static unsigned sc_install_controls_carousel(unsigned char *base,const volatile DWORD *device,ScPadReport report){
     IMAGE_DOS_HEADER *dos=sc_game_range(base,4096,0,sizeof(*dos));
     if(!dos||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<64||
        dos->e_lfanew>4096-(LONG)sizeof(IMAGE_NT_HEADERS32))return 0;
@@ -40,6 +40,8 @@ static unsigned sc_install_controls_carousel(unsigned char *base,const volatile 
     uint32_t d=(uint32_t)(uintptr_t)device,da=(uint32_t)(uintptr_t)data;
     int ga=sc_carousel_plan(sc_glide_carousel,code,len,d,data,dn,da,&a);
     int ma=sc_carousel_plan(sc_matrox_carousel,code,len,d,data,dn,da,&b);
+    if(report)report("controls_carousel_signatures",ga!=ma?(ga?1u:2u):0u,
+                     a.matched,b.matched,SC_CAROUSEL_SIGS);
     if(ga==ma)return 0;
     ScCarouselPlan *plan=ga?&a:&b;
     /* Prepare every page first. No modification if any protection fails. */

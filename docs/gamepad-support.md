@@ -320,15 +320,17 @@ in both renderers. The existing controls and mouse navigation remain unchanged.
 
 ### Experimental two-device controls selector
 
-Set `SCORCHED_CONTROLS_CAROUSEL=1` in the launcher environment to test the
-same in-memory selector patch in 3dfx and Matrox. The original keyboard
+The selector trial is now enabled by default in the test branch in both
+3dfx and Matrox. Set `SCORCHED_CONTROLS_CAROUSEL=0` to disable it for
+comparison. The previous opt-in test log contained neither an installation
+nor a refusal event, so it did not establish that the patch was attempted. The original keyboard
 and joystick models rotate at 180-degree intervals. The old mouse model
 remains allocated (tiny nonzero scale, hit selection disabled); a legacy
 selected mouse mode is normalized to keyboard when entering the selector.
 The physical mouse still navigates the menus. The native joystick availability
 check is retained for now, so test with a recognized controller connected.
 No actual controller bindings, language selector, existing command tables,
-or on-disk executable are changed. This experiment is off by default.
+or on-disk executable are changed. The selector remains experimental.
 
 Nine unique instruction signatures anchored to the verified controls-device
 variable must all match before any writes. FPU operands are redirected to
@@ -339,17 +341,15 @@ failure rolls the edits back. The log event `controls_carousel_installed`
 with id=1 indicates successful installation (id=3 indicates a protection
 restoration failure); `controls_carousel_unavailable` means unsupported
 (id=0) or protection/cache error (id=2 or 4). Existing probe state events
-remain available. Native visual behavior requires physical validation.
+remain available. The requested/disabled event is always emitted on first
+menu detection; waiting_root records a non-root submenu. The signatures
+event reports the selected renderer (1 Glide, 2 Matrox, 0 no unique plan),
+the number of fully qualified anchors for Glide and Matrox, and the total
+required count. Native visual behavior requires physical validation.
 
-### Optional Cross acceleration / R2 fire trial
-
-Launch with `SCORCHED_PAD_SWAP_FIRE_ACCEL=1` to swap only the two
-continuous gameplay actions, for both 3dfx and Matrox. Cross/A accelerates
-while held; release and press it again to deliver the second native
-acceleration press to the original boost logic. R2/RT fires while held.
-Steering and fire/acceleration remain independent. Other actions,
-Cross menu click and movie/briefing confirmation, keyboard controls and
-default bindings are unchanged. The environment is read once per SDL
-session and the journal reports the selected layout. Without the variable,
-the previously validated R2 acceleration / Cross fire remains active.
-Physical turbo behavior requires in-game confirmation.
+The optional Cross acceleration / R2 fire trial was rejected by the
+maintainer after the physical 3dfx test (20261222-153457). The journal
+confirmed that the experimental mapping was selected and native acceleration
+edges reached the game. Remove the alternative completely and restore the
+approved shared map: R2 acceleration (including release/repress for boost),
+Cross fire. All other controls and menu actions stay unchanged.

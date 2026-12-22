@@ -25,7 +25,7 @@ static void fixture(const ScCarouselSig *s){
     }
     ScCarouselPlan plan;
     assert(sc_carousel_plan(s,code,sizeof(code),device,data,sizeof(data),da,&plan));
-    assert(plan.count==14u);
+    assert(plan.count==14u&&plan.matched==SC_CAROUSEL_SIGS);
     unsigned positive=0,negative=0;
     for(unsigned i=0;i<plan.count;i++){
         ScCarouselPatch p=plan.patch[i];
@@ -37,6 +37,7 @@ static void fixture(const ScCarouselSig *s){
     /* Altered executable and duplicated signature both fail closed. */
     unsigned char first=code[0];code[0]^=1u;
     assert(!sc_carousel_plan(s,code,sizeof(code),device,data,sizeof(data),da,&plan));
+    assert(plan.matched==0u);
     code[0]=first;
     memcpy(code+128*10,code,s[0].length);
     assert(!sc_carousel_plan(s,code,sizeof(code),device,data,sizeof(data),da,&plan));

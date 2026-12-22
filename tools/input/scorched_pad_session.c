@@ -8,7 +8,7 @@
 #include "scorched_pointer.h"
 
 static ScSdl3 pad;
-static unsigned attempted,reported,last_id,last_armed,last_focus,swap_fire_accel;
+static unsigned attempted,reported,last_id,last_armed,last_focus;
 static wchar_t runtime_path[1024];
 static ScWinmmPort native_port;
 static unsigned native_selection_attempted;
@@ -49,11 +49,12 @@ unsigned sc_pad_session_visual_phase(void){
 }
 
 /* Qualify the original carousel/table transitions in both renderers.
- * Independent of SDL input. The opt-in carousel experiment is installed
- * only at the root menu; the probe reports submenu state changes. */
+ * Independent of SDL input. The trial is enabled in the test build unless
+ * explicitly disabled; installation is restricted to the verified root
+ * menu before controls-model construction. Report even a disabled trial. */
 static void controls_menu_probe(ScPadReport report){
     static unsigned searched,active,last_device,last_page,last_row;
-    static unsigned trial_attempted,trial_active;
+    static unsigned trial_requested,trial_attempted,trial_active,trial_wait_reported;
     static const volatile DWORD *submenu;
     static ScControlsMenu menu;
     if(!report)return;
@@ -68,15 +69,29 @@ static void controls_menu_probe(ScPadReport report){
             if(submenu)menu=sc_find_controls_menu(base,mode);
         }
         report(menu.device?"controls_menu_bound":"controls_menu_unavailable",0,0,0,0);
-    }
-    if(phase==0u&&!trial_attempted&&submenu&&*submenu==0xffffffffu){
-        trial_attempted=1;
         wchar_t enabled[4]={0};
-        if(GetEnvironmentVariableW(L"SCORCHED_CONTROLS_CAROUSEL",enabled,4)==1u&&enabled[0]==L'1'){
+        DWORD n=GetEnvironmentVariableW(L"SCORCHED_CONTROLS_CAROUSEL",enabled,4);
+        trial_requested=n==0u||(n==1u&&enabled[0]==L'1');
+        report(trial_requested?"controls_carousel_requested":"controls_carousel_disabled",
+               trial_requested,submenu?*submenu:0xfffffffeu,0,0);
+    }
+    if(phase==0u&&trial_requested&&!trial_attempted){
+        if(!submenu||!menu.device){
+            trial_attempted=1;
+            report("controls_carousel_unavailable",0,0,0,0);
+        }else if(*submenu==0xffffffffu){
+            trial_attempted=1;
             HMODULE exe=GetModuleHandleW(NULL);
-            unsigned status=exe&&menu.device?sc_install_controls_carousel((unsigned char*)exe,menu.device):0u;
+            if(exe)report("controls_carousel_anchor",
+                (unsigned)((uintptr_t)menu.device-(uintptr_t)exe),
+                (unsigned)((uintptr_t)menu.page-(uintptr_t)exe),
+                (unsigned)((uintptr_t)menu.row-(uintptr_t)exe),0);
+            unsigned status=exe?sc_install_controls_carousel((unsigned char*)exe,menu.device,report):0u;
             trial_active=status==1u||status==3u;
             report(trial_active?"controls_carousel_installed":"controls_carousel_unavailable",status,0,0,0);
+        }else if(!trial_wait_reported){
+            trial_wait_reported=1;
+            report("controls_carousel_waiting_root",*submenu,0,0,0);
         }
     }
     if(phase!=0u||!menu.device||!submenu||*submenu!=2u){
@@ -132,9 +147,7 @@ void sc_pad_session_begin(ScPadReport report){
         if(!sc_sdl3_init(&pad,runtime_path)){
             note(report,"init_failed",0,edges);return;
         }
-        wchar_t swapped[4]={0};
-        swap_fire_accel=GetEnvironmentVariableW(L"SCORCHED_PAD_SWAP_FIRE_ACCEL",swapped,4)==1u&&swapped[0]==L'1';
-        note(report,swap_fire_accel?"layout_cross_accel_r2_fire":"layout_r2_accel_cross_fire",0,edges);
+        note(report,"layout_r2_accel_cross_fire",0,edges);
         note(report,"ready",0,edges);
 }
 void sc_pad_session_begin_early(ScPadReport report){
@@ -216,7 +229,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     refresh_engine_phase(report);
     if(!sc_sdl3_poll(&pad,foreground,&edges)){
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};
-        if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,sc_layout_button_map(swap_fire_accel));
+        if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,&sc_layout_native_map);
         return;
     }
     unsigned usable=foreground&&pad.state.armed&&native_route_active&&binding_live;
@@ -238,7 +251,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     if(native_port.reserved){
         ScPadState native=sc_layout_native(&pad.state);
-        sc_winmm_update(&native_port,pad.id!=0,menu_rearm||(engine_state?!context_flight():menu_active)?NULL:&native,sc_layout_button_map(swap_fire_accel));
+        sc_winmm_update(&native_port,pad.id!=0,menu_rearm||(engine_state?!context_flight():menu_active)?NULL:&native,&sc_layout_native_map);
         if(native_waiting&&pad.id){
             native_waiting=0;
             note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});
@@ -387,7 +400,7 @@ int sc_pad_session_select_native(unsigned slot,ScPadReport report){
     unsigned connected=pad.id!=0;
     if(!sc_sdl3_poll(&pad,0,&edges)||!connected)return 0;
     if(!sc_winmm_reserve(&native_port,slot))return 0;
-    sc_winmm_update(&native_port,connected,&pad.state,sc_layout_button_map(swap_fire_accel));
+    sc_winmm_update(&native_port,connected,&pad.state,&sc_layout_native_map);
     note(report,"native_selected",pad.id,(ScPadEdges){0});
     return 1;
 }
@@ -651,5 +664,5 @@ void sc_pad_session_stop(ScPadReport report){
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
-    attempted=reported=last_id=last_armed=last_focus=swap_fire_accel=0;
+    attempted=reported=last_id=last_armed=last_focus=0;
 }

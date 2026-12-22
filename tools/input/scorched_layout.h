@@ -33,12 +33,6 @@ static inline unsigned sc_layout_gameplay(ScLayoutState *s,const ScPadState *pad
  * A release and a second R2 press reach the original game's acceleration
  * handler unchanged, including while the stick or fire is held. */
 static const ScLegacyButtonMap sc_layout_native_map={{SP_SOUTH,SP_RT,0,0}};
-/* Opt-in alternative: R2 fires, Cross accelerates. The engine receives
- * the same native fire and acceleration bits, including release/repress. */
-static const ScLegacyButtonMap sc_layout_swapped_map={{SP_RT,SP_SOUTH,0,0}};
-static inline const ScLegacyButtonMap *sc_layout_button_map(unsigned swapped){
-    return swapped?&sc_layout_swapped_map:&sc_layout_native_map;
-}
 static inline unsigned sc_layout_stick_active(const ScPadState *pad){
     return sc_legacy_axis(pad->lx)!=SC_JOY_CENTER||sc_legacy_axis(pad->ly)!=SC_JOY_CENTER;
 }

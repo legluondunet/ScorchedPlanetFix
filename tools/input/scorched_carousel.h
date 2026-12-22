@@ -19,7 +19,7 @@ typedef struct {
     ScCarouselEdit edit[3];
 } ScCarouselSig;
 typedef struct { unsigned offset,length; uint32_t before,after; } ScCarouselPatch;
-typedef struct { unsigned count; ScCarouselPatch patch[SC_CAROUSEL_EDITS]; } ScCarouselPlan;
+typedef struct { unsigned count,matched; ScCarouselPatch patch[SC_CAROUSEL_EDITS]; } ScCarouselPlan;
 static const ScCarouselSig sc_glide_carousel[] = {
     /* joystick angle */
     {"\x6a\x03\x68\x00\x00\xf0\x42\x6a\x00\x68\x00\x00\x80\x3f\x6a\x00\xe8\x00\x00\x00\x00\x50\xe8\x00\x00\x00\x00\x6a\x02\x68\xcd\xcc\x4c\x3e\x68\xcd\xcc\x4c\x3e\x68\xcd\xcc\x4c\x3e\xe8\x00\x00\x00\x00\x50\xe8\x00\x00\x00\x00\x6a\x01\xe8\x00\x00\x00\x00\x50\x8b\x0d\x00\x00\x00\x00\x51\xe8\x00\x00\x00\x00",
@@ -136,7 +136,7 @@ static void sc_carousel_write(unsigned char *p,unsigned n,uint32_t v){
 static int sc_carousel_plan(const ScCarouselSig *s,const unsigned char *code,unsigned len,
                             uint32_t device,const unsigned char *data,unsigned dn,
                             uint32_t data_address,ScCarouselPlan *plan){
-    plan->count=0;
+    plan->count=plan->matched=0;
     if(!code||!data||!device||dn<4u||data_address>UINT32_MAX-dn)return 0;
     for(unsigned a=0;a<SC_CAROUSEL_SIGS;a++){
         const ScCarouselSig *sig=s+a;
@@ -176,6 +176,7 @@ static int sc_carousel_plan(const ScCarouselSig *s,const unsigned char *code,uns
             ScCarouselPatch *q=&plan->patch[plan->count++];
             q->offset=off;q->length=e->length;q->before=before;q->after=after;
         }
+        ++plan->matched;
     }
     return 1;
 }
