@@ -8,10 +8,12 @@
 typedef void (WINAPI *ScStatusFont)(const char*,DWORD,int,int,unsigned);
 typedef void (WINAPI *ScStatusBlit)(DWORD,DWORD,int,int,int,int,int,int,unsigned);
 typedef void (__cdecl *ScGuideInit)(void);
+typedef DWORD (WINAPI *ScGuideKey)(DWORD,DWORD,DWORD);
 typedef struct {
     ScStatusFont font;
     ScStatusBlit blit;
     ScGuideInit init;
+    ScGuideKey key;
     ScSdl3 *pad;
     ScPadReport report;
     const volatile DWORD *texture,*background,*submenu,*mode;
@@ -89,26 +91,19 @@ static void sc_guide_draw(unsigned force){
         sc_status.font(action,tex,8,(int)y,1);
         sc_status.font(key,tex,(int)(120u-8u*sc_label_length(key,16)),(int)y,1);
     }
-    char footer[14];const char *left=lang==SC_LANG_FR?(page?"PREC":"RET."):(page?"PREV":"BACK");
-    const char *right=lang==SC_LANG_FR?(page+1u==n?"RET.":"SUIT"):(page+1u==n?"BACK":"NEXT");
+    char footer[14];const char *left=lang==SC_LANG_FR?"PREC":"PREV";
+    const char *right=lang==SC_LANG_FR?"SUIT":"NEXT";
     for(unsigned i=0;i<4;i++){footer[i]=left[i];footer[9+i]=right[i];}
     footer[4]=footer[8]=' ';footer[5]=(char)('1'+page);footer[6]='/';footer[7]=(char)('0'+n);footer[13]=0;
     sc_status_center(footer,tex,112);
     if(sc_status.report)sc_status.report("controls_guide_drawn",device,page,n,(unsigned)type);
 }
+static void __cdecl sc_guide_rebuild(void);
 static void WINAPI sc_guide_select(DWORD device){
-    unsigned selected=device==1u;
-    /* The carousel is only a visual selector now. A direct click is the
-     * only way to switch its model; schedule one native half-turn while
-     * the guide is open, so the matching device faces the user on return. */
-    if(*sc_status.device!=selected){
-        if(*sc_status.device<=1u){
-            *sc_status.rotation_delta=0x43340000u; /* 180.0f */
-            *sc_status.rotation_count=1u;
-        }
-        *sc_status.device=selected;
-    }
-    sc_status.guide_device=selected;sc_status.guide_page=0;
+    if(!sc_status_is_root()||!sc_guide_can_open(*sc_status.device,device,(LONG)*sc_status.rotation_count>0))return;
+    sc_status.guide_device=device;sc_status.guide_page=0;
+    *sc_status.page=1u;
+    sc_guide_rebuild();
 }
 static void __cdecl sc_guide_rebuild(void){
     sc_status.init();
@@ -128,13 +123,28 @@ static void __cdecl sc_guide_rebuild(void){
     }
 }
 static void sc_guide_turn(unsigned forward){
-    unsigned slot=*sc_status.page==1u?sc_status.guide_page+1u:0u;
-    unsigned next=sc_guide_cycle(sc_status.guide_device,slot,forward);
-    *sc_status.page=next?1u:0u;
-    sc_status.guide_page=next?next-1u:0u;
+    if(sc_guide_is_active())
+        sc_status.guide_page=sc_guide_cycle(sc_status.guide_device,sc_status.guide_page,forward);
+    else if(sc_status_is_root())
+        sc_status.key(forward?VK_RIGHT:VK_LEFT,0,0);
 }
 static void WINAPI sc_guide_previous(void){sc_guide_turn(0);}
 static void WINAPI sc_guide_next(void){sc_guide_turn(1);}
+static DWORD WINAPI sc_guide_key(DWORD key,DWORD modifiers,DWORD arg){
+    if(sc_status.guide_enabled&&(sc_status_is_root()||sc_guide_is_active())){
+        /* Only the front mouse hit opens the read-only reference. */
+        if(key=='C')return 0;
+        if(sc_guide_is_active()){
+            if(key==VK_ESCAPE){
+                *sc_status.page=0;sc_guide_rebuild();return 0;
+            }
+            if(key==VK_LEFT||key==VK_RIGHT){
+                sc_guide_turn(key==VK_RIGHT);sc_guide_rebuild();return 0;
+            }
+        }
+    }
+    return sc_status.key(key,modifiers,arg);
+}
 static void WINAPI sc_guide_no_op(void){}
 static DWORD WINAPI sc_guide_capture_mode(void){
     DWORD mode=*sc_status.mode;
@@ -242,6 +252,7 @@ static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsign
     ScCarouselPlan guide;
     const ScGuideSites *sites=sc_guide_sites+(p-sc_status_profiles);
     sc_status.init=(ScGuideInit)(uintptr_t)(base+sites->init);
+    sc_status.key=(ScGuideKey)(uintptr_t)(base+sites->key_handler);
     sc_status.mode=sc_game_range(base,size,sites->mode,sizeof(DWORD));
     sc_status.rotation_count=sc_game_range(base,size,sites->rotation_count,sizeof(DWORD));
     sc_status.rotation_delta=sc_game_range(base,size,sites->rotation_delta,sizeof(DWORD));
@@ -250,7 +261,7 @@ static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsign
             (uint32_t)(uintptr_t)&sc_guide_select,(uint32_t)(uintptr_t)&sc_guide_rebuild,
             (uint32_t)(uintptr_t)&sc_guide_previous,(uint32_t)(uintptr_t)&sc_guide_next,
             (uint32_t)(uintptr_t)&sc_guide_no_op,(uint32_t)(uintptr_t)&sc_guide_capture_mode,
-            (uint32_t)(uintptr_t)&sc_guide_save_mode,&guide)){
+            (uint32_t)(uintptr_t)&sc_guide_save_mode,(uint32_t)(uintptr_t)&sc_guide_key,&guide)){
         /* Glide's verified page-zero branch is the additional per-frame
          * page-1 refresh hook. The comparison and jump remain equivalent. */
         if(!matrox){

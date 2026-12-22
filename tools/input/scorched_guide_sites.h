@@ -4,7 +4,7 @@
 #include "scorched_controls_status.h"
 typedef struct {
     uint32_t init,entry,mode,available,icon,icon_open,prev,next,reset_key,enter,rebind_end,row_click,row_end;
-    uint32_t root_left,down_left,down_right,rotation_count,rotation_delta;
+    uint32_t root_left,key_call,key_handler,rotation_count,rotation_delta;
     uint32_t save[3], rebuild[13];
     unsigned rebuild_count;
 } ScGuideSites;
@@ -12,15 +12,15 @@ typedef struct {
  * before writing. The guide does not alter the game's persistent bindings. */
 static const ScGuideSites sc_guide_sites[]={
     {0x272c0,0x270cc,0x12db9c,0x270c3,0x28d1b,0x28e1f,0x28e74,0x28eb7,0x2b5d4,0x2b9ca,0x2bbef,0x28ed0,0x2994b,
-     0x28dba,0x2a774,0x2ab79,0xc3580,0xc2d48,
+     0x28dba,0x35fe7,0x2a250,0xc3580,0xc2d48,
      {0x27c70,0x29a2b,0x29c85},
      {0x28e29,0x28e79,0x28ec1,0x28f42,0x29eb4,0x29f47,0x29f58,0x2aeb9,0x2afe7,0x2b56d,0x2b586,0x2b5d9,0x2e79f},13},
     {0x27170,0x26f7c,0x12db6c,0x26f73,0x28bbc,0x28cbe,0x28d12,0x28d58,0x2b375,0x2b76b,0x2b990,0,0,
-     0x28c5a,0x2a515,0x2a91a,0xc3550,0xc2d58,
+     0x28c5a,0x35d57,0x29ff0,0xc3550,0xc2d58,
      {0x27b20,0x297fb,0x29a55},
      {0x28cc8,0x28d17,0x28d62,0x29c84,0x2ac5a,0x2ad88,0x2b30e,0x2b327,0x2b37a,0x2e549},10},
     {0x45130,0x44f44,0x24b43c,0x44f3b,0x465a6,0x466b3,0x4670c,0x46756,0x48cc3,0x48f17,0x49101,0,0,
-     0x4664b,0x47e42,0x48269,0xcd78c,0xccfb8,
+     0x4664b,0x34b57,0x47990,0xcd78c,0xccfb8,
      {0x45631,0x471ea,0x4741f},
      {0x466bd,0x46711,0x46760,0x47644,0x485b4,0x486e3,0x48c58,0x48c70,0x48cc8,0x4bc1e},10},
 };
@@ -55,52 +55,39 @@ static int sc_guide_page_store(const unsigned char *code,unsigned len,uint32_t b
     const unsigned char *p=sc_status_code(code,len,crva,at,10);
     return p&&p[0]==0xc7&&p[1]==0x05&&sc_carousel_read(p+2,4)==base+page&&sc_carousel_read(p+6,4)==old;
 }
-/* The original press handler rotates the selector; release already
- * dispatches the clickable arrows. Disable only the two verified
- * controls-selector press cases to avoid handling a single click twice. */
-static int sc_guide_disable_rotate(ScCarouselPlan *plan,const ScGuideSites *s,
-                                   const ScStatusProfile *status,const unsigned char *code,unsigned len,
-                                   uint32_t base,uint32_t crva,uint32_t at){
-    const unsigned char *p=sc_status_code(code,len,crva,at,26);
-    if(!p)return 0;
-    if(status->matrox){
-        if(p[0]!=0xa1||sc_carousel_read(p+1,4)!=base+s->rotation_count||
-           p[5]!=0x85||p[6]!=0xc0||p[13]!=0xa1||
-           sc_carousel_read(p+14,4)!=base+status->device+0x1cu||p[18]!=0x85||p[19]!=0xc0)return 0;
-    }else{
-        if(p[0]!=0x83||p[1]!=0x3d||sc_carousel_read(p+2,4)!=base+s->rotation_count||p[6]!=0||
-           p[13]!=0x83||p[14]!=0x3d||sc_carousel_read(p+15,4)!=base+status->device+0x1cu||p[19]!=0)return 0;
-    }
-    if(p[7]!=0x0f||p[8]!=0x8f||p[20]!=0x0f||p[21]!=0x85||
-       at+13u+sc_carousel_read(p+9,4)!=s->rebind_end||
-       at+26u+sc_carousel_read(p+22,4)!=s->rebind_end)return 0;
-    unsigned char b[5];b[0]=0xe9;sc_carousel_write(b+1,4,s->rebind_end-(at+5u));
-    return sc_guide_add(plan,code,len,crva,at,b,5);
-}
-static int sc_guide_root_left(ScCarouselPlan *plan,const ScGuideSites *s,const ScStatusProfile *status,
-                              const unsigned char *code,unsigned len,uint32_t base,uint32_t crva){
-    /* Both release paths test the same left-arrow model, then play the
-     * click sound. Redirect the root case to the existing page-left path. */
+/* Route the tested graphical arrows to the native rotation handler, not
+ * to the old RESET/CONFIG action. Native keyboard rotation is untouched. */
+static int sc_guide_root_arrows(ScCarouselPlan *plan,const ScGuideSites *s,const ScStatusProfile *status,
+                              const unsigned char *code,unsigned len,uint32_t base,uint32_t crva,
+                              uint32_t previous,uint32_t next){
     unsigned prefix=status->matrox?14u:11u;
-    const unsigned char *p=sc_status_code(code,len,crva,s->root_left-prefix,prefix+7u);
-    const unsigned char *dest=sc_status_code(code,len,crva,s->prev-36u,7);
-    if(!p||!dest)return 0;
-    if(status->matrox){
-        if(p[0]!=0x8b||p[1]!=0x44||p[2]!=0x24||p[3]!=0x14||
-           p[4]!=0x8b||p[5]!=0x0d||sc_carousel_read(p+6,4)!=base+status->device+0x14u||
-           p[10]!=0x3b||p[11]!=0xc8||p[12]!=0x75)return 0;
-    }else{
-        if(p[0]!=0xa1||sc_carousel_read(p+1,4)!=base+status->device+0x14u||
-           p[5]!=0x39||p[6]!=0x44||p[7]!=0x24||p[8]!=(s->row_click?0x14:0x10)||p[9]!=0x75)return 0;
+    uint32_t at_right=s->icon_open-36u;
+    const unsigned char *ref=sc_status_code(code,len,crva,s->prev-36u,7);
+    if(!ref)return 0;
+    for(unsigned i=0;i<2;i++){
+        uint32_t at=i?at_right:s->root_left;
+        unsigned n=prefix+(i?4u:0u);
+        const unsigned char *p=sc_status_code(code,len,crva,at-n,n+10u);
+        if(!p)return 0;
+        uint32_t model=base+status->device+(i?0x18u:0x14u);
+        unsigned branch=status->matrox?12u:9u;
+        if(status->matrox){
+            if(p[0]!=0x8b||p[1]!=0x44||p[2]!=0x24||p[3]!=0x14||
+               p[4]!=0x8b||p[5]!=0x0d||sc_carousel_read(p+6,4)!=model||
+               p[10]!=0x3b||p[11]!=0xc8)return 0;
+        }else if(p[0]!=0xa1||sc_carousel_read(p+1,4)!=model||
+               p[5]!=0x39||p[6]!=0x44||p[7]!=0x24||p[8]!=(s->row_click?0x14:0x10))return 0;
+        if(i?(p[branch]!=0x0f||p[branch+1]!=0x85):p[branch]!=0x75)return 0;
+        for(unsigned j=0;j<7;j++)if(p[n+j]!=ref[j])return 0;
+        unsigned char b[10];b[0]=0xe8;sc_carousel_write(b+1,4,(i?next:previous)-(base+at+5u));
+        b[5]=0xe9;sc_carousel_write(b+6,4,s->icon_open+15u-(at+10u));
+        if(!sc_guide_add(plan,code,len,crva,at,b,10))return 0;
     }
-    /* The matched left-release sound prefix is identical in both branches. */
-    for(unsigned i=0;i<7u;i++)if(p[prefix+i]!=dest[i])return 0;
-    unsigned char b[5];b[0]=0xe9;sc_carousel_write(b+1,4,(s->prev-36u)-(s->root_left+5u));
-    return sc_guide_add(plan,code,len,crva,s->root_left,b,5);
+    return 1;
 }
 static int sc_guide_patch_plan(const ScStatusProfile *status,const unsigned char *code,unsigned len,
                                uint32_t base,uint32_t crva,uint32_t select,uint32_t rebuild,uint32_t previous,
-                               uint32_t next,uint32_t no_op,uint32_t capture_mode,uint32_t save_mode,
+                               uint32_t next,uint32_t no_op,uint32_t capture_mode,uint32_t save_mode,uint32_t key,
                                ScCarouselPlan *plan){
     plan->count=plan->matched=0;
     /* sc_status_plan has already verified the profile. */
@@ -119,19 +106,22 @@ static int sc_guide_patch_plan(const ScStatusProfile *status,const unsigned char
     if(!sc_guide_page_store(code,len,base,crva,s->icon_open,page,1)||
        !sc_guide_page_store(code,len,base,crva,s->next,page,0)||
        !sc_guide_page_store(code,len,base,crva,s->enter,page,2))return 0;
-    /* The hit-tested icon index is already in EDI. Select only on direct
-     * icon click, then enter the first page through the root-next path. */
+    /* Only the front icon opens the guide. Jump to the mouse epilogue. */
     unsigned char buf[13];
     unsigned count=status->matrox?13:12;
     buf[0]=0x57;buf[1]=0xe8;sc_carousel_write(buf+2,4,select-(base+s->icon+6u));
-    buf[6]=0xe9;sc_carousel_write(buf+7,4,s->icon_open-(s->icon+11u));
+    buf[6]=0xe9;sc_carousel_write(buf+7,4,s->icon_open+15u-(s->icon+11u));
     for(unsigned i=11;i<count;i++)buf[i]=0x90;
     if(!sc_guide_add(plan,code,len,crva,s->icon,buf,count))return 0;
-    /* Both root and page release callbacks use the same cyclic state.
-     * The old root-right store is also the destination of an icon click. */
-    if(!sc_guide_disable_rotate(plan,s,status,code,len,base,crva,s->down_left)||
-       !sc_guide_disable_rotate(plan,s,status,code,len,base,crva,s->down_right)||
-       !sc_guide_root_left(plan,s,status,code,len,base,crva))return 0;
+    if(!sc_guide_root_arrows(plan,s,status,code,len,base,crva,previous,next))return 0;
+    /* Qualify the menu-key dispatch call, argument pushes and epilogue. */
+    const unsigned char *key_site=sc_status_code(code,len,crva,s->key_call-15u,26);
+    static const unsigned char key_before[]={0x8b,0x44,0x24,0x18,0x8b,0x4c,0x24,0x14,0x8b,0x54,0x24,0x10,0x50,0x51,0x52};
+    static const unsigned char key_after[]={0x5f,0x5e,0x5b,0xc2,0x0c,0x00};
+    if(!key_site)return 0;
+    for(unsigned i=0;i<sizeof(key_before);i++)if(key_site[i]!=key_before[i])return 0;
+    for(unsigned i=0;i<sizeof(key_after);i++)if(key_site[20u+i]!=key_after[i])return 0;
+    if(!sc_guide_call(plan,code,len,base,crva,s->key_call,s->key_handler,key))return 0;
     const unsigned char *rot=sc_status_code(code,len,crva,(status->matrox?status->call:status->clear-13u)-60u,60);
     if(!rot)return 0;
     /* The native selector renderer applies its own model rotation using
@@ -146,8 +136,6 @@ static int sc_guide_patch_plan(const ScStatusProfile *status,const unsigned char
     buf[0]=0xe8;sc_carousel_write(buf+1,4,next-(base+s->next+5u));
     for(unsigned i=5;i<10;i++)buf[i]=0x90;
     if(!sc_guide_add(plan,code,len,crva,s->next,buf,10))return 0;
-    sc_carousel_write(buf+1,4,next-(base+s->icon_open+5u));
-    if(!sc_guide_add(plan,code,len,crva,s->icon_open,buf,10))return 0;
     /* The old reset command must never change keys in this reference. */
     const unsigned char *r=sc_status_code(code,len,crva,s->prev,5);
     const unsigned char *k=sc_status_code(code,len,crva,s->reset_key,5);

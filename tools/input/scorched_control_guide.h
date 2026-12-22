@@ -57,12 +57,14 @@ static const ScGuidePage sc_guide_pages[]={
 #undef SC_GPAGE
 #undef SC_GROW
 static inline unsigned sc_guide_count(unsigned device){return device?3u:5u;}
-/* Slot zero is the selected device's icon screen. The other slots are
- * the reference pages. Both directions wrap over the complete cycle. */
-static inline unsigned sc_guide_cycle(unsigned device,unsigned slot,unsigned forward){
+/* Wrap only within the guide, never into the selector. */
+static inline unsigned sc_guide_cycle(unsigned device,unsigned page,unsigned forward){
     unsigned n=sc_guide_count(device);
-    if(slot>n)slot=0;
-    return forward?(slot==n?0u:slot+1u):(slot?slot-1u:n);
+    if(page>=n)page=0;
+    return forward?(page+1u==n?0u:page+1u):(page?page-1u:n-1u);
+}
+static inline int sc_guide_can_open(unsigned selected,unsigned hit,int rotating){
+    return !rotating&&selected<=1u&&hit==selected;
 }
 static inline unsigned sc_guide_ps(int type){return type>=4&&type<=6;}
 static inline int sc_guide_eq(const char *a,const char *b){

@@ -33,19 +33,21 @@ int main(int argc,char **argv){
             }
         }
     }
-    /* Both device cycles include the icon panel and keep their selection.
-     * Reverse is the exact inverse of forward, including both boundaries. */
+    /* The selector is separate; both directions wrap inside the guide. */
     for(unsigned device=0;device<=1;device++){
-        unsigned n=sc_guide_count(device),slot=0;
-        for(unsigned i=1;i<=n;i++){slot=sc_guide_cycle(device,slot,1);assert(slot==i);}
-        assert(sc_guide_cycle(device,slot,1)==0);
-        slot=0;
-        for(unsigned i=n;i;i--){slot=sc_guide_cycle(device,slot,0);assert(slot==i);}
-        assert(sc_guide_cycle(device,slot,0)==0);
-        for(unsigned i=0;i<=n;i++){
+        unsigned n=sc_guide_count(device),page=0;
+        for(unsigned i=1;i<n;i++){page=sc_guide_cycle(device,page,1);assert(page==i);}
+        assert(sc_guide_cycle(device,page,1)==0);
+        page=0;
+        for(unsigned i=n;i--;){page=sc_guide_cycle(device,page,0);assert(page==i);}
+        for(unsigned i=0;i<n;i++){
             assert(sc_guide_cycle(device,sc_guide_cycle(device,i,1),0)==i);
             assert(sc_guide_cycle(device,sc_guide_cycle(device,i,0),1)==i);
         }
+        assert(sc_guide_can_open(device,device,0));
+        assert(!sc_guide_can_open(device,1u-device,0));
+        assert(!sc_guide_can_open(device,device,1));
+        assert(!sc_guide_can_open(device,2,0));
     }
     assert(!strcmp(sc_guide_button(sc_guide_pilot+1,1,5,SC_LANG_EN),"R2"));
     assert(!strcmp(sc_guide_button(sc_guide_pilot+5,1,5,SC_LANG_FR),"CROIX"));
@@ -67,20 +69,44 @@ int main(int argc,char **argv){
         assert(plan.edits.count==2);
         ScCarouselPlan guide;
         assert(sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
-                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,&guide));
+                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,&guide));
         assert(guide.count>=25&&guide.count<SC_CAROUSEL_EDITS-2);
         const ScGuideSites *sites=sc_guide_sites+(plan.profile-sc_status_profiles);
         code[sites->icon-0x1000]^=1;
         assert(!sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
-                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,&guide));
+                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,&guide));
         code[sites->icon-0x1000]^=1;
         /* Also reject a mismatched native arrow press/release site. */
-        const unsigned arrow_sites[]={sites->down_left,sites->down_right,sites->root_left};
+        const unsigned arrow_sites[]={sites->key_call,sites->root_left,sites->icon_open-36u};
         for(unsigned i=0;i<3;i++){
             code[arrow_sites[i]-0x1000]^=1;
             assert(!sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
-                    0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,&guide));
+                    0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,&guide));
             code[arrow_sites[i]-0x1000]^=1;
+        }
+        /* Exercise the qualified plan, including the actual hook targets. */
+        assert(sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
+                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,&guide));
+        for(unsigned i=0;i<guide.count;i++){
+            ScCarouselPatch p=guide.patch[i];
+            assert(sc_carousel_read(code+p.offset,p.length)==p.before);
+            sc_carousel_write(code+p.offset,p.length,p.after);
+        }
+        const unsigned char *icon=code+sites->icon-0x1000;
+        assert(icon[0]==0x57&&icon[1]==0xe8&&icon[6]==0xe9);
+        assert(sc_status_target(icon+1,0x400000+sites->icon+1)==0x700000);
+        assert(sc_status_target(icon+6,0x400000+sites->icon+6)==0x400000+sites->icon_open+15);
+        const unsigned roots[]={sites->root_left,sites->icon_open-36u};
+        for(unsigned i=0;i<2;i++){
+            const unsigned char *r=code+roots[i]-0x1000;
+            assert(r[0]==0xe8&&r[5]==0xe9);
+            assert(sc_status_target(r,0x400000+roots[i])==0x700200+0x100*i);
+            assert(sc_status_target(r+5,0x400000+roots[i]+5)==0x400000+sites->icon_open+15);
+        }
+        const unsigned char *key=code+sites->key_call-0x1000;
+        assert(key[0]==0xe8&&sc_status_target(key,0x400000+sites->key_call)==0x700700);
+        for(unsigned i=guide.count;i--;){
+            ScCarouselPatch p=guide.patch[i];sc_carousel_write(code+p.offset,p.length,p.before);
         }
         ScCarouselPatch a=plan.edits.patch[0],b=plan.edits.patch[1];
         assert(b.length==4);

@@ -367,16 +367,16 @@ Cross fire. All other controls and menu actions stay unchanged.
 Keep the original keyboard and JOYSTICK models and captions. Replace the
 legacy RESET / CONFIG footer with the active SDL3 controller's name, or
 NO GAMEPAD / SANS MANETTE when the joystick is selected without a gamepad.
-The native font fits a compact twelve-character status line. Clicking either
-model opens the corresponding read-only reference in the original panel.
+The native font fits a compact twelve-character status line. The selector's graphical arrows and the keyboard left/right keys rotate
+the original two models in either direction. Only a click on the model
+currently facing the player opens its read-only reference, starting at page 1.
 The joystick reference has three pages (pilot/fire, actions, menus); the
 keyboard and mouse default-controls reference has five pages, including
-the additional keys and graphics controls. The left/right arrows cycle
-through the selected device's icon screen and all its guide pages in
-both directions. Only clicking a model changes the selected device;
-the original arrow-press rotations are suppressed and release navigates
-once. Clicking a different model brings it forward when the icon screen
-returns. Circle/B also returns to the selector without changing device. The active controller type determines PlayStation or Xbox
+the additional keys and graphics controls. In the reference, both graphical
+arrows and left/right keys navigate the pages, wrapping from first to last
+and vice versa without exiting. Escape or Circle/B closes the reference
+and restores the same selected model. The obsolete C shortcut is disabled.
+The active controller type determines PlayStation or Xbox
 button names; no controller uses the Xbox 360 reference. Other logical
 controllers use Xbox-style names. Reference text uses English or French
 according to the native menu language (English fallback elsewhere).
