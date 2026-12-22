@@ -3,52 +3,162 @@
 #define SCORCHED_CAROUSEL_RUNTIME_H
 #include "scorched_carousel.h"
 #include "scorched_controls_status.h"
+#include "scorched_guide_sites.h"
+#include "scorched_control_guide.h"
 typedef void (WINAPI *ScStatusFont)(const char*,DWORD,int,int,unsigned);
 typedef void (WINAPI *ScStatusBlit)(DWORD,DWORD,int,int,int,int,int,int,unsigned);
+typedef void (__cdecl *ScGuideInit)(void);
 typedef struct {
     ScStatusFont font;
     ScStatusBlit blit;
+    ScGuideInit init;
     ScSdl3 *pad;
-    const volatile DWORD *texture,*background,*device,*page,*submenu;
+    ScPadReport report;
+    const volatile DWORD *texture,*background,*device,*submenu,*mode;
+    volatile DWORD *page;
     const char *volatile *keyboard,*joystick;
+    unsigned guide_enabled,guide_active,guide_device,guide_page,pending,old_mode,guide_close_requested;
+    unsigned last_root_report,matrox;
+    int guide_type;
+    char guide_name[SC_CONTROLLER_LABEL_MAX+1];
 } ScStatusRuntime;
 static ScStatusRuntime sc_status;
 static unsigned sc_status_is_root(void){
-    return sc_status.submenu&&*sc_status.submenu==2u&&*sc_status.page==0u&&
-        *sc_status.texture&&*sc_status.background;
+    return sc_status.submenu&&*sc_status.submenu==2u&&*sc_status.page==0u;
+}
+static unsigned sc_status_lang(void){return sc_label_language(*sc_status.keyboard);}
+static void sc_status_center(const char *text,DWORD texture,unsigned y){
+    sc_status.font(text,texture,(int)sc_label_center(text),(int)y,1);
 }
 static void sc_status_draw_name(DWORD texture,unsigned lang){
+    unsigned device=*sc_status.device;
     char label[SC_CONTROLLER_LABEL_MAX+1];
-    const char *text=sc_sdl3_controller_label(sc_status.pad,label)?label:sc_label_no_pad(lang);
-    sc_status.font(text,texture,(int)sc_label_center(text),112,1);
-}
-/* 3dfx already clears/redraws the selected-device caption each frame. */
-static void WINAPI sc_glide_status_font(const char *text,DWORD texture,int x,int y,unsigned style){
-    if(sc_status_is_root()&&texture==*sc_status.texture&&y==100&&style==1u&&
-       (text==*sc_status.keyboard||text==*sc_status.joystick)){
-        unsigned lang=sc_label_language(*sc_status.keyboard);
-        const char *caption=text==*sc_status.joystick?sc_label_gamepad(lang):text;
-        if(sc_label_length(caption,17u)<=16u)x=(int)sc_label_center(caption);
-        sc_status.font(caption,texture,x,y,style);
-        sc_status_draw_name(texture,lang);
-        return;
+    unsigned attached=sc_sdl3_controller_label(sc_status.pad,label);
+    const char *text=attached?label:sc_label_no_pad(lang);
+    if(device==0u)text=sc_status.guide_enabled?(lang==SC_LANG_FR?"COMMANDES":"COMMANDS"):"";
+    sc_status_center(text,texture,112);
+    unsigned event=(device+1u)*100u+(attached?1u+(unsigned)sc_sdl3_controller_type(sc_status.pad):0u);
+    if(sc_status.report&&sc_status.last_root_report!=event){
+        sc_status.last_root_report=event;
+        sc_status.report("controls_status_drawn",device,attached,(unsigned)sc_sdl3_controller_type(sc_status.pad),0);
     }
-    sc_status.font(text,texture,x,y,style);
 }
-/* Matrox has no corresponding per-frame caption. The original page load
- * is replaced by a no-argument stdcall routine returning that same DWORD.
- * Its caller immediately compares EAX; ECX/EDX are dead before their
- * next writes. Only the controls root uses the two extra native draws. */
+/* The qualified callsite can only draw the selector caption. Texture
+ * handle 0 is legal in the native renderer; do not treat it as NULL. */
+static void WINAPI sc_glide_status_font(const char *text,DWORD texture,int x,int y,unsigned style){
+    sc_status.font(text,texture,x,y,style);
+    sc_status_draw_name(texture,sc_status_lang());
+}
+static unsigned sc_guide_is_active(void){
+    return sc_status.guide_enabled&&sc_status.guide_active&&sc_status.submenu&&
+        *sc_status.submenu==2u&&*sc_status.page==1u;
+}
+static void sc_guide_draw(unsigned force){
+    if(!sc_status.guide_enabled||*sc_status.page!=1u)return;
+    unsigned lang=sc_status_lang(),device=sc_status.guide_device;
+    char name[SC_CONTROLLER_LABEL_MAX+1];
+    int type=sc_sdl3_controller_type(sc_status.pad);
+    if(!device){
+        const char *s=lang==SC_LANG_FR?"CLAVIER DEF.":"KEYBOARD DEF";
+        unsigned i=0;for(;s[i];i++)name[i]=s[i];name[i]=0;type=0;
+    }else if(!sc_sdl3_controller_label(sc_status.pad,name)){
+        sc_controller_label(name,2,NULL);type=0;
+    }else if(!sc_guide_ps(type)&&type!=2&&type!=3){
+        /* Other layouts use SDL's Xbox-style logical button mapping. */
+        const char *s="XBOX LAYOUT";unsigned i=0;for(;s[i];i++)name[i]=s[i];name[i]=0;
+    }
+    unsigned changed=type!=sc_status.guide_type;
+    for(unsigned i=0;i<=SC_CONTROLLER_LABEL_MAX;i++){
+        if(name[i]!=sc_status.guide_name[i])changed=1;
+        sc_status.guide_name[i]=name[i];
+        if(!name[i])break;
+    }
+    if(!force&&!changed)return;
+    sc_status.guide_type=type;
+    unsigned n=sc_guide_count(device),page=sc_status.guide_page;
+    if(page>=n)page=sc_status.guide_page=0;
+    const ScGuidePage *g=sc_guide_pages+page;
+    DWORD tex=*sc_status.texture;
+    sc_status.blit(*sc_status.background,tex,0,0,0,0,128,128,0);
+    sc_status_center(name,tex,12);
+    sc_status_center(lang==SC_LANG_FR?g->fr:g->en,tex,24);
+    for(unsigned i=0;i<g->count;i++){
+        const ScGuideRow *r=g->rows+i;
+        const char *action=sc_guide_action(r,lang),*key=sc_guide_button(r,device,type,lang);
+        unsigned y=36u+i*10u;
+        sc_status.font(action,tex,8,(int)y,1);
+        sc_status.font(key,tex,(int)(120u-8u*sc_label_length(key,16)),(int)y,1);
+    }
+    char footer[14];const char *left=lang==SC_LANG_FR?(page?"PREC":"RET."):(page?"PREV":"BACK");
+    const char *right=lang==SC_LANG_FR?(page+1u==n?"RET.":"SUIT"):(page+1u==n?"BACK":"NEXT");
+    for(unsigned i=0;i<4;i++){footer[i]=left[i];footer[9+i]=right[i];}
+    footer[4]=footer[8]=' ';footer[5]=(char)('1'+page);footer[6]='/';footer[7]=(char)('0'+n);footer[13]=0;
+    sc_status_center(footer,tex,112);
+    if(sc_status.report)sc_status.report("controls_guide_drawn",device,page,n,(unsigned)type);
+}
+static void WINAPI sc_guide_select(DWORD device){
+    sc_status.guide_device=device==1u;sc_status.guide_page=0;sc_status.pending=1;
+}
+static void __cdecl sc_guide_rebuild(void){
+    sc_status.init();
+    if(*sc_status.page==1u){
+        if(!sc_status.guide_active){
+            if(!sc_status.pending){sc_status.guide_device=*sc_status.device==1u;sc_status.guide_page=0;}
+            sc_status.guide_active=1;sc_status.pending=0;
+        }
+        sc_guide_draw(1);
+    }else {
+        sc_status.guide_active=sc_status.pending=sc_status.guide_close_requested=0;
+        if(*sc_status.page==0u){
+            if(sc_status.matrox){
+                DWORD tex=*sc_status.texture;
+                sc_status.blit(*sc_status.background,tex,0,100,0,100,128,20,0);
+                sc_status_center(*sc_status.device==1u?"JOYSTICK":sc_label_keyboard(sc_status_lang()),tex,100);
+            }
+            sc_status_draw_name(*sc_status.texture,sc_status_lang());
+        }
+    }
+}
+static void WINAPI sc_guide_previous(void){
+    if(sc_status.guide_page)sc_status.guide_page--;
+    else *sc_status.page=0;
+}
+static void WINAPI sc_guide_next(void){
+    if(sc_status.guide_page+1u<sc_guide_count(sc_status.guide_device))sc_status.guide_page++;
+    else *sc_status.page=0;
+}
+static void WINAPI sc_guide_no_op(void){}
+static DWORD WINAPI sc_guide_capture_mode(void){
+    DWORD mode=*sc_status.mode;
+    sc_status.old_mode=mode<=1u?mode:0;
+    sc_status.guide_active=sc_status.pending=sc_status.guide_page=sc_status.guide_close_requested=0;
+    return mode;
+}
+static DWORD WINAPI sc_guide_save_mode(void){return sc_status.old_mode;}
+/* Return requests from the outer input loop are deferred to the native
+ * menu renderer, where the normal page initializer is safe to invoke. */
+static void sc_guide_close_if_requested(void){
+    if(sc_status.guide_close_requested){
+        sc_status.guide_close_requested=0;
+        if(sc_guide_is_active()){*sc_status.page=0;sc_guide_rebuild();}
+    }
+}
+static DWORD WINAPI sc_glide_status_page(void){
+    sc_guide_close_if_requested();
+    DWORD page=*sc_status.page;
+    if(sc_guide_is_active())sc_guide_draw(0);
+    return page;
+}
 static DWORD WINAPI sc_matrox_status_page(void){
+    sc_guide_close_if_requested();
     DWORD page=*sc_status.page;
     if(sc_status_is_root()){
         DWORD tex=*sc_status.texture;
-        unsigned lang=sc_label_language(*sc_status.keyboard);
-        const char *caption=*sc_status.device==1u?sc_label_gamepad(lang):sc_label_keyboard(lang);
+        unsigned lang=sc_status_lang();
         sc_status.blit(*sc_status.background,tex,0,100,0,100,128,20,0);
-        sc_status.font(caption,tex,(int)sc_label_center(caption),100,1);
+        sc_status_center(*sc_status.device==1u?"JOYSTICK":sc_label_keyboard(lang),tex,100);
         sc_status_draw_name(tex,lang);
-    }
+    }else if(sc_guide_is_active())sc_guide_draw(0);
     return page;
 }
 
@@ -102,7 +212,7 @@ static unsigned sc_apply_carousel_plan(unsigned char *base,unsigned char *code,D
  * installed, without touching unrelated rendering instructions. */
 static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsigned char *code,DWORD len,
                                            DWORD code_rva,const volatile DWORD *device,
-                                           const volatile DWORD *submenu,ScSdl3 *pad,unsigned matrox){
+                                           const volatile DWORD *submenu,ScSdl3 *pad,unsigned matrox,ScPadReport report){
     ScStatusPlan plan;
     uint32_t replacement=matrox?(uint32_t)(uintptr_t)&sc_matrox_status_page:(uint32_t)(uintptr_t)&sc_glide_status_font;
     if(!sc_status_plan(code,len,(uint32_t)(uintptr_t)base,code_rva,(uint32_t)(uintptr_t)device,replacement,&plan))return 0;
@@ -115,10 +225,37 @@ static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsign
     sc_status.page=sc_game_range(base,size,p->device+0x1cu,sizeof(DWORD));
     if(!sc_status.texture||!sc_status.background||!sc_status.keyboard||!sc_status.joystick||
        !sc_status.page||!submenu)return 0;
-    sc_status.device=device;sc_status.submenu=submenu;sc_status.pad=pad;
+    sc_status.device=device;sc_status.submenu=submenu;sc_status.pad=pad;sc_status.report=report;sc_status.matrox=matrox;
     sc_status.font=(ScStatusFont)(uintptr_t)(base+p->font);
     sc_status.blit=(ScStatusBlit)(uintptr_t)(base+p->blit);
-    return sc_apply_carousel_plan(base,code,len,&plan.edits);
+    unsigned result=sc_apply_carousel_plan(base,code,len,&plan.edits);
+    if(result!=1u&&result!=3u)return result;
+    ScCarouselPlan guide;
+    const ScGuideSites *sites=sc_guide_sites+(p-sc_status_profiles);
+    sc_status.init=(ScGuideInit)(uintptr_t)(base+sites->init);
+    sc_status.mode=sc_game_range(base,size,sites->mode,sizeof(DWORD));
+    unsigned installed=0;
+    if(sc_status.mode&&sc_guide_patch_plan(p,code,len,(uint32_t)(uintptr_t)base,code_rva,
+            (uint32_t)(uintptr_t)&sc_guide_select,(uint32_t)(uintptr_t)&sc_guide_rebuild,
+            (uint32_t)(uintptr_t)&sc_guide_previous,(uint32_t)(uintptr_t)&sc_guide_next,
+            (uint32_t)(uintptr_t)&sc_guide_no_op,(uint32_t)(uintptr_t)&sc_guide_capture_mode,
+            (uint32_t)(uintptr_t)&sc_guide_save_mode,&guide)){
+        /* Glide's verified page-zero branch is the additional per-frame
+         * page-1 refresh hook. The comparison and jump remain equivalent. */
+        if(!matrox){
+            uint32_t at=p->clear-13u;
+            const unsigned char *old=sc_status_code(code,len,code_rva,at,13);
+            if(!old||old[0]!=0x83||old[1]!=0x3d||old[6]!=0||old[7]!=0x0f||old[8]!=0x85)return result;
+            unsigned char b[7];
+            b[0]=0xe8;sc_carousel_write(b+1,4,(uint32_t)(uintptr_t)&sc_glide_status_page-((uint32_t)(uintptr_t)base+at+5u));
+            b[5]=0x85;b[6]=0xc0;
+            if(!sc_guide_add(&guide,code,len,code_rva,at,b,7))return result;
+        }
+        installed=sc_apply_carousel_plan(base,code,len,&guide);
+        sc_status.guide_enabled=installed==1u||installed==3u;
+    }
+    if(report)report(sc_status.guide_enabled?"controls_guide_installed":"controls_guide_unavailable",installed,matrox?2u:1u,0,0);
+    return result;
 }
 
 /* The existing verified controls-menu device variable anchors the patch.
@@ -167,7 +304,7 @@ static unsigned sc_install_controls_carousel(unsigned char *base,const volatile 
     unsigned status=sc_apply_carousel_plan(base,code,len,plan);
     if(status==1u||status==3u){
         unsigned label=sc_install_controls_status(base,size,code,len,first->VirtualAddress,
-                                                   device,submenu,pad,ma);
+                                                   device,submenu,pad,ma,report);
         if(report)report(label==1u||label==3u?"controls_status_installed":"controls_status_unavailable",label,ma?2u:1u,0,0);
     }
     return status;

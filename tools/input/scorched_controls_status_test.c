@@ -4,6 +4,8 @@
 #include <string.h>
 #include "scorched_controller_label.h"
 #include "scorched_controls_status.h"
+#include "scorched_guide_sites.h"
+#include "scorched_control_guide.h"
 int main(int argc,char **argv){
     char label[SC_CONTROLLER_LABEL_MAX+1];
     sc_controller_label(label,5,"Sony Interactive Entertainment Wireless Controller");
@@ -16,6 +18,24 @@ int main(int argc,char **argv){
     assert(sc_label_language("Keyboard")==SC_LANG_EN&&!strcmp(sc_label_no_pad(SC_LANG_EN),"NO GAMEPAD"));
     assert(sc_label_language("TASTATUR")==SC_LANG_DE&&sc_label_language("TECLADO")==SC_LANG_ES&&sc_label_language("TASTIERA")==SC_LANG_IT);
     assert(sc_label_center("DUALSHOCK 4")==20&&sc_label_center("SANS MANETTE")==16);
+    for(unsigned lang=SC_LANG_EN;lang<=SC_LANG_FR;lang++){
+        for(unsigned device=0;device<=1;device++){
+            for(int type=0;type<=6;type++){
+                for(unsigned page=0;page<sc_guide_count(device);page++){
+                    const ScGuidePage *g=sc_guide_pages+page;
+                    assert(g->count<=7);
+                    for(unsigned i=0;i<g->count;i++){
+                        const char *a=sc_guide_action(g->rows+i,lang);
+                        const char *k=sc_guide_button(g->rows+i,device,type,lang);
+                        assert(*a&&*k&&strlen(a)+strlen(k)<=13);
+                    }
+                }
+            }
+        }
+    }
+    assert(!strcmp(sc_guide_button(sc_guide_pilot+1,1,5,SC_LANG_EN),"R2"));
+    assert(!strcmp(sc_guide_button(sc_guide_pilot+5,1,5,SC_LANG_FR),"CROIX"));
+    assert(!strcmp(sc_guide_button(sc_guide_pilot+5,1,0,SC_LANG_EN),"A"));
     /* Offline verification of supplied PE section dumps; no game binaries
      * are in the repository or required by CI. */
     static unsigned char code[0x200000];
@@ -31,6 +51,15 @@ int main(int argc,char **argv){
         unsigned len=(unsigned)fread(code,1,sizeof(code),f);fclose(f);
         assert(sc_status_plan(code,len,0x400000,0x1000,device,0x700000,&plan));
         assert(plan.edits.count==2);
+        ScCarouselPlan guide;
+        assert(sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
+                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,&guide));
+        assert(guide.count>=25&&guide.count<SC_CAROUSEL_EDITS-2);
+        const ScGuideSites *sites=sc_guide_sites+(plan.profile-sc_status_profiles);
+        code[sites->icon-0x1000]^=1;
+        assert(!sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
+                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,&guide));
+        code[sites->icon-0x1000]^=1;
         ScCarouselPatch a=plan.edits.patch[0],b=plan.edits.patch[1];
         assert(b.length==4);
         if(plan.profile->matrox)assert(a.before==0xa1&&a.after==0xe8);

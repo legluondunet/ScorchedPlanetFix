@@ -161,17 +161,23 @@ int sc_sdl3_poll(ScSdl3 *s,int foreground,ScPadEdges *out){
     *out=sc_pad_step(&s->state,1,&owner_sample);
     return 1;
 }
+static void *sc_sdl3_active_handle(ScSdl3 *s){
+    if(!s||!s->module||s->thread!=GetCurrentThreadId())return NULL;
+    void *h=s->pad;
+    if(h&&s->connected(h))return h;
+    for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++){
+        void *candidate=s->devices[i].handle;
+        if(candidate&&s->connected(candidate))return candidate;
+    }
+    return NULL;
+}
+int sc_sdl3_controller_type(ScSdl3 *s){
+    void *h=sc_sdl3_active_handle(s);
+    return h&&s->real_type?s->real_type(h):0;
+}
 unsigned sc_sdl3_controller_label(ScSdl3 *s,char out[SC_CONTROLLER_LABEL_MAX+1]){
     out[0]=0;
-    if(!s||!s->module||s->thread!=GetCurrentThreadId())return 0;
-    void *h=s->pad;
-    if(!h||!s->connected(h)){
-        h=NULL;
-        for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++){
-            void *candidate=s->devices[i].handle;
-            if(candidate&&s->connected(candidate)){h=candidate;break;}
-        }
-    }
+    void *h=sc_sdl3_active_handle(s);
     if(!h)return 0;
     sc_controller_label(out,s->real_type?s->real_type(h):0,s->name?s->name(h):NULL);
     return 1;

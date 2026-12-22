@@ -42,13 +42,6 @@ static inline const char *sc_label_keyboard(unsigned lang){
     default:return "KEYBOARD";
     }
 }
-static inline const char *sc_label_gamepad(unsigned lang){
-    switch(lang){
-    case SC_LANG_FR:return "MANETTE";
-    case SC_LANG_ES:return "MANDO";
-    default:return "GAMEPAD";
-    }
-}
 /* SDL_GamepadType public enum (SDL3); prefer a short recognizable family
  * for known types. Unknown/standard pads keep their reported name, with
  * unsupported UTF-8 bytes skipped and no unbounded copy or drawing. */

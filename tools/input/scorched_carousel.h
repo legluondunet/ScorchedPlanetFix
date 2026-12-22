@@ -10,7 +10,7 @@
 #define SC_NEG180 0xfffffffdu
 #define SC_SMALL_SCALE 0x3727c5acu
 #define SC_CAROUSEL_SIGS 9u
-#define SC_CAROUSEL_EDITS 16u
+#define SC_CAROUSEL_EDITS 48u
 typedef struct { unsigned offset,length; uint32_t value; } ScCarouselEdit;
 typedef struct {
     const char *bytes,*mask;

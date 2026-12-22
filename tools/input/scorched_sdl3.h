@@ -38,6 +38,7 @@ typedef struct {
 } ScSdl3;
 int sc_sdl3_init(ScSdl3 *s,const wchar_t *verified_absolute_path);
 int sc_sdl3_poll(ScSdl3 *s,int foreground,ScPadEdges *out);
+int sc_sdl3_controller_type(ScSdl3 *s);
 unsigned sc_sdl3_controller_label(ScSdl3 *s,char out[SC_CONTROLLER_LABEL_MAX+1]);
 int sc_sdl3_shutdown(ScSdl3 *s,ScPadEdges *out);
 #endif

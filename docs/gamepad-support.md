@@ -362,19 +362,28 @@ edges reached the game. Remove the alternative completely and restore the
 approved shared map: R2 acceleration (including release/repress for boost),
 Cross fire. All other controls and menu actions stay unchanged.
 
-### Active controller in the selector
+### Active controller and read-only control guides
 
-Keep the original keyboard and joystick models. The selector replaces its old
-RESET / CONFIG footer with the active SDL3 controller's name, or NO GAMEPAD if
-no mapped controller is detected. The selected-device caption uses GAMEPAD
-instead of JOYSTICK. The status is refreshed even while keyboard is selected;
-known SDL3 types have compact names (DUALSHOCK 4, XBOX 360, etc.), with a bounded
-sanitized SDL name for other types. The native font fits at most twelve
-characters in the status line. Localize the captions using the native language
-label where recognized; otherwise use English. The same semantics apply in both
-renderers, but their native text redraw paths differ. Additional signature checks
-must pass before installing these hooks; an unsupported executable keeps the
-previous selector. Log: controls_status_installed (id=1 on success), or
-controls_status_unavailable. No change to the validated input mapping, original
-keyboard configuration pages, navigation arrows, or actual game assets.
-Physical display and hotplug confirmation are still required.
+Keep the original keyboard and JOYSTICK models and captions. Replace the
+legacy RESET / CONFIG footer with the active SDL3 controller's name, or
+NO GAMEPAD / SANS MANETTE when the joystick is selected without a gamepad.
+The native font fits a compact twelve-character status line. Clicking either
+model opens the corresponding read-only reference in the original panel.
+The joystick reference has three pages (pilot/fire, actions, menus); the
+keyboard and mouse default-controls reference has five pages, including
+the additional keys and graphics controls. The left/right arrows paginate
+and return to the selector at either end; Circle/B also returns to the
+selector. The active controller type determines PlayStation or Xbox
+button names; no controller uses the Xbox 360 reference. Other logical
+controllers use Xbox-style names. Reference text uses English or French
+according to the native menu language (English fallback elsewhere).
+The validated shared layout is unchanged. The native legacy RESET and
+key rebind actions in this reference are disabled; the default keyboard
+reference is not an editor and does not display user-customized keys.
+Preserve the pre-menu game control mode across selector exits and allow
+the joystick guide even without a controller. Additional instruction
+and call-target checks must pass before applying the guide patch.
+Diagnostic events: controls_status_installed, controls_status_drawn,
+controls_guide_installed, controls_guide_drawn; unavailable if unsupported.
+All six supplied executable variants qualified offline. Real rendering,
+click navigation and live controller identity still need physical testing.

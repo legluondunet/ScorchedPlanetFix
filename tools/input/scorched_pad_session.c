@@ -358,7 +358,8 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     if(hwnd!=escape_window||pad.id!=escape_owner)return;
     if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
     if(extra&SP_EAST){
-        if(!escape&&context_back())queue_key(hwnd,VK_ESCAPE,0x00010000u,"menu_back_queued",report);
+        if(!escape&&sc_guide_is_active()){sc_status.guide_close_requested=1;}
+        else if(!escape&&context_back())queue_key(hwnd,VK_ESCAPE,0x00010000u,"menu_back_queued",report);
         return;
     }
     if(context_menu()){
