@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Experimental two-item original controls selector. All nine anchors
  * must match exactly once before the runtime changes a single byte.
- * Relocated addresses and call displacements are masked. */
+ * Relocated addresses and call displacements are masked. The two
+ * observed Glide stack layouts must match consistently. */
 #ifndef SCORCHED_CAROUSEL_H
 #define SCORCHED_CAROUSEL_H
 #include <stdint.h>
@@ -40,12 +41,12 @@ static const ScCarouselSig sc_glide_carousel[] = {
     }},
     /* mouse hit rejection */
     {"\x8b\x44\x24\x14\x2b\x05\x00\x00\x00\x00\x83\xf8\x01\x1b\xff\x83\xe7\x03\x4f\x85\xff\x0f\x8c\x00\x00\x00\x00",
-     "xxxxxx????xxxxxxxxxxxxx????",27, 6, -4, 1, {
+     "xxxsxx????xxxxxxxxxxxxx????",27, 6, -4, 1, {
         {17, 1, 0},
     }},
     /* mouse click angle */
     {"\xc1\xe6\x03\xa3\x00\x00\x00\x00\x89\x3d\x00\x00\x00\x00\x8d\x0c\x76\x8d\x14\x89\x89\x54\x24\x10",
-     "xxxx????xx????xxxxxxxxxx",24, 10, 0, 2, {
+     "xxxx????xx????xxxxxxxxxs",24, 10, 0, 2, {
         {0, 3, 0x909090u},
         {17, 3, 0x3cd16bu},
     }},
@@ -138,6 +139,7 @@ static int sc_carousel_plan(const ScCarouselSig *s,const unsigned char *code,uns
                             uint32_t data_address,ScCarouselPlan *plan){
     plan->count=plan->matched=0;
     if(!code||!data||!device||dn<4u||data_address>UINT32_MAX-dn)return 0;
+    unsigned stack_variant=0;
     for(unsigned a=0;a<SC_CAROUSEL_SIGS;a++){
         const ScCarouselSig *sig=s+a;
         if(sig->length>len||sig->length<4u||sig->device_offset>sig->length-4u)return 0;
@@ -147,10 +149,22 @@ static int sc_carousel_plan(const ScCarouselSig *s,const unsigned char *code,uns
             if(p[0]!=(unsigned char)sig->bytes[0]||
                sc_carousel_read(p+sig->device_offset,4)!=device+(uint32_t)sig->device_delta)continue;
             unsigned j=0;
-            while(j<sig->length&&(sig->mask[j]=='?'||p[j]==(unsigned char)sig->bytes[j]))++j;
+            while(j<sig->length){
+                unsigned char expected=(unsigned char)sig->bytes[j];
+                if(sig->mask[j]!='?'&&p[j]!=expected&&
+                   !(sig->mask[j]=='s'&&p[j]+4u==expected))break;
+                ++j;
+            }
             if(j==sig->length){if(matches++)return 0;hit=i;}
         }
         if(matches!=1u)return 0;
+        /* 's' denotes one of two known stack displacements, never a wildcard.
+         * Both Glide anchors must agree on the executable's stack layout. */
+        for(unsigned j=0;j<sig->length;j++)if(sig->mask[j]=='s'){
+            unsigned variant=code[hit+j]==(unsigned char)sig->bytes[j]?1u:2u;
+            if(stack_variant&&stack_variant!=variant)return 0;
+            stack_variant=variant;
+        }
         for(unsigned k=0;k<sig->edits;k++){
             const ScCarouselEdit *e=&sig->edit[k];
             if(!e->length||e->length>4u||e->offset>sig->length-e->length||

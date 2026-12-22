@@ -76,7 +76,7 @@ if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm_binding.h") -Algorithm S
 if ((Get-FileHash (Join-Path $inputRoot "scorched_layout.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "2cb11c57cf843be27fa528f3832f92bd7b24228fe82166a11ddf4550b82b6e83") { throw "SDL3 active layout source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pointer.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "bdba2fd219072b107983db0b5df6eb4937218133f08ed1e842beb38a1e9d27ae") { throw "SDL3 pointer viewport source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_menu_version.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "61334839271a1740999197094f28ac902731b9ec9e63bb817815e1538c5c3497") { throw "Menu version source checksum mismatch" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "a788d79d1c8a41ae1032924f4f98f4908dadc0e55cecd6e087495a634a70f714") { throw "Controls carousel source checksum mismatch: scorched_carousel.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "800e517d51e67e545b95fdd334543339e3ea50a4e4db2876966456938d27c9b3") { throw "Controls carousel source checksum mismatch: scorched_carousel.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel_runtime.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "f65d1d0605674626742c51d8d1e81a9c805a5a329ead4517f370d439aad4d73c") { throw "Controls carousel source checksum mismatch: scorched_carousel_runtime.h" }
 $padObj = Join-Path $build "scorched_sdl3.obj"
 $padSessionObj = Join-Path $build "scorched_pad_session.obj"

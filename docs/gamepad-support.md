@@ -345,7 +345,15 @@ remain available. The requested/disabled event is always emitted on first
 menu detection; waiting_root records a non-root submenu. The signatures
 event reports the selected renderer (1 Glide, 2 Matrox, 0 no unique plan),
 the number of fully qualified anchors for Glide and Matrox, and the total
-required count. Native visual behavior requires physical validation.
+required count. On the English/Spanish/Italian Glide executable, two
+mouse-selection anchors use stack displacements four bytes smaller than
+the French/German executable. Accept the two observed layouts consistently,
+without masking arbitrary stack offsets or changing those operands.
+The 20261222-160333 journal showed the previous patch failing after three
+Glide anchors. All nine anchors now qualify on the supplied Glide language
+variants and the Matrox executable in offline PE tests. Synthetic tests
+also reject mixed, unknown and duplicated signatures. Native visual
+behavior requires physical validation.
 
 The optional Cross acceleration / R2 fire trial was rejected by the
 maintainer after the physical 3dfx test (20261222-153457). The journal

@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "scorched_carousel.h"
-static void fixture(const ScCarouselSig *s){
+static void fixture(const ScCarouselSig *s,unsigned stack_variant){
     unsigned char code[2048],data[16];
     const uint32_t device=0x512340u,da=0x490000u;
     memset(code,0xcc,sizeof(code));
@@ -16,6 +16,7 @@ static void fixture(const ScCarouselSig *s){
         unsigned char *p=code+128*i;
         assert(strlen(q->mask)==q->length);
         memcpy(p,q->bytes,q->length);
+        for(unsigned j=0;j<q->length;j++)if(q->mask[j]=='s'&&stack_variant)p[j]-=4u;
         sc_carousel_write(p+q->device_offset,4,device+(uint32_t)q->device_delta);
         for(unsigned j=0;j<q->edits;j++){
             ScCarouselEdit e=q->edit[j];
@@ -34,6 +35,22 @@ static void fixture(const ScCarouselSig *s){
         if(p.after==da+12u)negative++;
     }
     assert(positive==1u&&negative==1u);
+    /* Both known Glide stack forms are accepted, but unknown/mixed forms
+     * are rejected. The stack bytes themselves are never patched. */
+    if(s==sc_glide_carousel){
+        unsigned offsets[2],n=0;
+        for(unsigned a=0;a<SC_CAROUSEL_SIGS;a++)for(unsigned j=0;j<s[a].length;j++)
+            if(s[a].mask[j]=='s'){assert(n<2u);offsets[n++]=128*a+j;}
+        assert(n==2u);
+        for(unsigned i=0;i<plan.count;i++)for(unsigned j=0;j<n;j++)
+            assert(offsets[j]<plan.patch[i].offset||offsets[j]>=plan.patch[i].offset+plan.patch[i].length);
+        unsigned char original=code[offsets[0]];
+        code[offsets[0]]=original+1u;
+        assert(!sc_carousel_plan(s,code,sizeof(code),device,data,sizeof(data),da,&plan));
+        code[offsets[0]]=stack_variant?original+4u:original-4u;
+        assert(!sc_carousel_plan(s,code,sizeof(code),device,data,sizeof(data),da,&plan));
+        code[offsets[0]]=original;
+    }
     /* Altered executable and duplicated signature both fail closed. */
     unsigned char first=code[0];code[0]^=1u;
     assert(!sc_carousel_plan(s,code,sizeof(code),device,data,sizeof(data),da,&plan));
@@ -49,7 +66,7 @@ static void fixture(const ScCarouselSig *s){
 /* Optional verification against locally supplied PE section dumps. No
  * proprietary bytes are stored in the repository or used by CI. */
 int main(int argc,char **argv){
-    fixture(sc_glide_carousel);fixture(sc_matrox_carousel);
+    fixture(sc_glide_carousel,0);fixture(sc_glide_carousel,1);fixture(sc_matrox_carousel,0);
     if(argc==6){
         static unsigned char code[0x200000],data[0x100000];
         unsigned d,da;
