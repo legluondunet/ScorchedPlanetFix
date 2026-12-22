@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main, diagnostics/matrox-f12-lighting-input-20261124, feature/matrox-vulkan-presentation, feature/matrox-vulkan-3d-proof]
   workflow_dispatch:
+    inputs:
+      upload_lighting_probe:
+        description: 'Publish the standalone Matrox lighting diagnostic artifact'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -343,7 +348,7 @@ jobs:
           } elseif (!$runtime.Contains('GPU_SHADOW SKIP presentation unavailable')) { throw 'Shadow software fallback was not exercised' }
 
       - name: Upload standalone Matrox lighting comparison probe
-        if: github.base_ref != 'diagnostics/matrox-f12-lighting-input-20261124' && github.base_ref != 'feature/matrox-vulkan-presentation'
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_lighting_probe == true
         uses: actions/upload-artifact@v6
         with:
           name: MatroxLightingProbe-x86
