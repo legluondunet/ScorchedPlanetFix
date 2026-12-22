@@ -5,6 +5,7 @@
 typedef struct {
     uint32_t init,entry,mode,available,icon,icon_open,prev,next,reset_key,enter,rebind_end,row_click,row_end;
     uint32_t root_left,key_call,key_handler,rotation_count,rotation_delta;
+    uint32_t mouse_close,mouse_end,transition_duration,transition_count;
     uint32_t save[3], rebuild[13];
     unsigned rebuild_count;
 } ScGuideSites;
@@ -13,14 +14,17 @@ typedef struct {
 static const ScGuideSites sc_guide_sites[]={
     {0x272c0,0x270cc,0x12db9c,0x270c3,0x28d1b,0x28e1f,0x28e74,0x28eb7,0x2b5d4,0x2b9ca,0x2bbef,0x28ed0,0x2994b,
      0x28dba,0x35fe7,0x2a250,0xc3580,0xc2d48,
+     0x28875,0x2994b,0xc356c,0xc3574,
      {0x27c70,0x29a2b,0x29c85},
      {0x28e29,0x28e79,0x28ec1,0x28f42,0x29eb4,0x29f47,0x29f58,0x2aeb9,0x2afe7,0x2b56d,0x2b586,0x2b5d9,0x2e79f},13},
     {0x27170,0x26f7c,0x12db6c,0x26f73,0x28bbc,0x28cbe,0x28d12,0x28d58,0x2b375,0x2b76b,0x2b990,0,0,
      0x28c5a,0x35d57,0x29ff0,0xc3550,0xc2d58,
+     0x2871b,0x29718,0xc353c,0xc3544,
      {0x27b20,0x297fb,0x29a55},
      {0x28cc8,0x28d17,0x28d62,0x29c84,0x2ac5a,0x2ad88,0x2b30e,0x2b327,0x2b37a,0x2e549},10},
     {0x45130,0x44f44,0x24b43c,0x44f3b,0x465a6,0x466b3,0x4670c,0x46756,0x48cc3,0x48f17,0x49101,0,0,
      0x4664b,0x34b57,0x47990,0xcd78c,0xccfb8,
+     0x4615b,0x47149,0xcd778,0xcd780,
      {0x45631,0x471ea,0x4741f},
      {0x466bd,0x46711,0x46760,0x47644,0x485b4,0x486e3,0x48c58,0x48c70,0x48cc8,0x4bc1e},10},
 };
@@ -85,9 +89,46 @@ static int sc_guide_root_arrows(ScCarouselPlan *plan,const ScGuideSites *s,const
     }
     return 1;
 }
+/* Glide still draws the original RESET prohibition over the left arrow
+ * for non-joystick devices. With a read-only cyclic guide that action is
+ * valid for both devices. Matrox has no corresponding overlay branch. */
+static int sc_guide_remove_reset_mark(ScCarouselPlan *plan,const ScStatusProfile *status,
+                                      const unsigned char *code,unsigned len,uint32_t base,uint32_t crva){
+    if(status->matrox)return 1;
+    uint32_t at=status->call+0x97u; /* native CMP device,1 after warning blit */
+    const unsigned char *p=sc_status_code(code,len,crva,at,0x6bu+13u);
+    if(!p||p[0]!=0x83||p[1]!=0x3d||sc_carousel_read(p+2,4)!=base+status->device||
+       p[6]!=1||p[7]!=0x74||p[8]!=0x62||
+       p[0x66]!=0xe8||sc_status_target(p+0x66,base+at+0x66u)!=base+status->blit||
+       p[0x6b]!=0x83||p[0x6c]!=0x3d||sc_carousel_read(p+0x6d,4)!=base+status->device+0x1cu||
+       p[0x71]!=2||p[0x72]!=0x0f||p[0x73]!=0x85)return 0;
+    /* Change only JE to JMP: bypass the native disabled-action marker. */
+    unsigned char jump=0xeb;
+    return sc_guide_add(plan,code,len,crva,at+7u,&jump,1);
+}
+/* The native red X resolves its hit and plays the click sound before
+ * computing its close-animation duration. Intercept only that matched
+ * close path; other submenus retain precisely the two native stores. */
+static int sc_guide_mouse_close_plan(ScCarouselPlan *plan,const ScGuideSites *s,
+                                     const unsigned char *code,unsigned len,uint32_t base,uint32_t crva,
+                                     uint32_t close){
+    const unsigned char *p=sc_status_code(code,len,crva,s->mouse_close,27);
+    const unsigned char *end=sc_status_code(code,len,crva,s->mouse_end,10);
+    if(!p||!end||!sc_status_bytes(p,"\x85\xc0\x75\x05\xb8\x01\x00\x00\x00","xxxxxxxxx",9))return 0;
+    unsigned first=(s->row_click||s->mouse_close==0x4615bu)?0x5d:0x5f;
+    if(p[9]!=first||p[10]!=0xa3||sc_carousel_read(p+11,4)!=base+s->transition_duration||
+       p[15]!=(first==0x5d?0x5f:0x5e)||p[16]!=0xa3||
+       sc_carousel_read(p+17,4)!=base+s->transition_count||end[0]!=first)return 0;
+    const unsigned char *ep=end+(first==0x5d?1u:0u);
+    if(!sc_status_bytes(ep,"\x5f\x5e\x5b\x83\xc4\x2c\xc2\x10\x00","xxxxxxxxx",9))return 0;
+    unsigned char b[15];b[0]=0x50;b[1]=0xe8;sc_carousel_write(b+2,4,close-(base+s->mouse_close+6u));
+    b[6]=0xe9;sc_carousel_write(b+7,4,s->mouse_end-(s->mouse_close+11u));
+    for(unsigned i=11;i<15;i++)b[i]=0x90;
+    return sc_guide_add(plan,code,len,crva,s->mouse_close,b,15);
+}
 static int sc_guide_patch_plan(const ScStatusProfile *status,const unsigned char *code,unsigned len,
                                uint32_t base,uint32_t crva,uint32_t select,uint32_t rebuild,uint32_t previous,
-                               uint32_t next,uint32_t no_op,uint32_t capture_mode,uint32_t save_mode,uint32_t key,
+                               uint32_t next,uint32_t no_op,uint32_t capture_mode,uint32_t save_mode,uint32_t key,uint32_t mouse_close,
                                ScCarouselPlan *plan){
     plan->count=plan->matched=0;
     /* sc_status_plan has already verified the profile. */
@@ -113,7 +154,9 @@ static int sc_guide_patch_plan(const ScStatusProfile *status,const unsigned char
     buf[6]=0xe9;sc_carousel_write(buf+7,4,s->icon_open+15u-(s->icon+11u));
     for(unsigned i=11;i<count;i++)buf[i]=0x90;
     if(!sc_guide_add(plan,code,len,crva,s->icon,buf,count))return 0;
-    if(!sc_guide_root_arrows(plan,s,status,code,len,base,crva,previous,next))return 0;
+    if(!sc_guide_root_arrows(plan,s,status,code,len,base,crva,previous,next)||
+       !sc_guide_remove_reset_mark(plan,status,code,len,base,crva)||
+       !sc_guide_mouse_close_plan(plan,s,code,len,base,crva,mouse_close))return 0;
     /* Qualify the menu-key dispatch call, argument pushes and epilogue. */
     const unsigned char *key_site=sc_status_code(code,len,crva,s->key_call-15u,26);
     static const unsigned char key_before[]={0x8b,0x44,0x24,0x18,0x8b,0x4c,0x24,0x14,0x8b,0x54,0x24,0x10,0x50,0x51,0x52};

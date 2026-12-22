@@ -374,8 +374,10 @@ The joystick reference has three pages (pilot/fire, actions, menus); the
 keyboard and mouse default-controls reference has five pages, including
 the additional keys and graphics controls. In the reference, both graphical
 arrows and left/right keys navigate the pages, wrapping from first to last
-and vice versa without exiting. Escape or Circle/B closes the reference
-and restores the same selected model. The obsolete C shortcut is disabled.
+and vice versa without exiting. The red X, Escape or Circle/B closes the reference
+and restores the same selected model. The selector’s own close action still
+returns to the main menu. The Glide renderer’s old RESET prohibition icon
+is suppressed because both selector arrows are available. The obsolete C shortcut is disabled.
 The active controller type determines PlayStation or Xbox
 button names; no controller uses the Xbox 360 reference. Other logical
 controllers use Xbox-style names. Reference text uses English or French

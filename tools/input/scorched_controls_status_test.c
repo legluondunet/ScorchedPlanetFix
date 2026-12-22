@@ -69,24 +69,31 @@ int main(int argc,char **argv){
         assert(plan.edits.count==2);
         ScCarouselPlan guide;
         assert(sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
-                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,&guide));
+                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,0x700800,&guide));
         assert(guide.count>=25&&guide.count<SC_CAROUSEL_EDITS-2);
         const ScGuideSites *sites=sc_guide_sites+(plan.profile-sc_status_profiles);
         code[sites->icon-0x1000]^=1;
         assert(!sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
-                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,&guide));
+                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,0x700800,&guide));
         code[sites->icon-0x1000]^=1;
         /* Also reject a mismatched native arrow press/release site. */
-        const unsigned arrow_sites[]={sites->key_call,sites->root_left,sites->icon_open-36u};
-        for(unsigned i=0;i<3;i++){
+        const unsigned arrow_sites[]={sites->key_call,sites->root_left,sites->icon_open-36u,sites->mouse_close};
+        for(unsigned i=0;i<sizeof(arrow_sites)/sizeof(arrow_sites[0]);i++){
             code[arrow_sites[i]-0x1000]^=1;
             assert(!sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
-                    0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,&guide));
+                    0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,0x700800,&guide));
             code[arrow_sites[i]-0x1000]^=1;
+        }
+        if(!plan.profile->matrox){
+            unsigned mark=plan.profile->call+0x9eu-0x1000;
+            code[mark]^=1;
+            assert(!sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
+                    0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,0x700800,&guide));
+            code[mark]^=1;
         }
         /* Exercise the qualified plan, including the actual hook targets. */
         assert(sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
-                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,&guide));
+                0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,0x700700,0x700800,&guide));
         for(unsigned i=0;i<guide.count;i++){
             ScCarouselPatch p=guide.patch[i];
             assert(sc_carousel_read(code+p.offset,p.length)==p.before);
@@ -105,6 +112,12 @@ int main(int argc,char **argv){
         }
         const unsigned char *key=code+sites->key_call-0x1000;
         assert(key[0]==0xe8&&sc_status_target(key,0x400000+sites->key_call)==0x700700);
+        const unsigned char *close=code+sites->mouse_close-0x1000;
+        assert(close[0]==0x50&&close[1]==0xe8&&close[6]==0xe9);
+        assert(sc_status_target(close+1,0x400000+sites->mouse_close+1)==0x700800);
+        assert(sc_status_target(close+6,0x400000+sites->mouse_close+6)==0x400000+sites->mouse_end);
+        if(!plan.profile->matrox)
+            assert(code[plan.profile->call+0x9eu-0x1000]==0xeb);
         for(unsigned i=guide.count;i--;){
             ScCarouselPatch p=guide.patch[i];sc_carousel_write(code+p.offset,p.length,p.before);
         }

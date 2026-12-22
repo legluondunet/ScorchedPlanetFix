@@ -17,7 +17,7 @@ typedef struct {
     ScSdl3 *pad;
     ScPadReport report;
     const volatile DWORD *texture,*background,*submenu,*mode;
-    volatile DWORD *page,*device,*rotation_count,*rotation_delta;
+    volatile DWORD *page,*device,*rotation_count,*rotation_delta,*transition_duration,*transition_count;
     const char *volatile *keyboard,*joystick;
     unsigned guide_enabled,guide_active,guide_device,guide_page,old_mode,guide_close_requested;
     unsigned last_root_report,matrox;
@@ -130,13 +130,24 @@ static void sc_guide_turn(unsigned forward){
 }
 static void WINAPI sc_guide_previous(void){sc_guide_turn(0);}
 static void WINAPI sc_guide_next(void){sc_guide_turn(1);}
+static unsigned sc_guide_close(void){
+    if(!sc_guide_is_active())return 0;
+    *sc_status.page=0;sc_guide_rebuild();return 1;
+}
+static DWORD WINAPI sc_guide_mouse_close(DWORD ticks){
+    if(sc_guide_close())return 0;
+    /* Preserve the original native close duration for every other menu. */
+    if(!ticks)ticks=1;
+    *sc_status.transition_duration=ticks;*sc_status.transition_count=ticks;
+    return ticks;
+}
 static DWORD WINAPI sc_guide_key(DWORD key,DWORD modifiers,DWORD arg){
     if(sc_status.guide_enabled&&(sc_status_is_root()||sc_guide_is_active())){
         /* Only the front mouse hit opens the read-only reference. */
         if(key=='C')return 0;
         if(sc_guide_is_active()){
             if(key==VK_ESCAPE){
-                *sc_status.page=0;sc_guide_rebuild();return 0;
+                sc_guide_close();return 0;
             }
             if(key==VK_LEFT||key==VK_RIGHT){
                 sc_guide_turn(key==VK_RIGHT);sc_guide_rebuild();return 0;
@@ -159,7 +170,7 @@ static DWORD WINAPI sc_guide_save_mode(void){return sc_status.old_mode;}
 static void sc_guide_close_if_requested(void){
     if(sc_status.guide_close_requested){
         sc_status.guide_close_requested=0;
-        if(sc_guide_is_active()){*sc_status.page=0;sc_guide_rebuild();}
+        sc_guide_close();
     }
 }
 static DWORD WINAPI sc_glide_status_page(void){
@@ -256,12 +267,15 @@ static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsign
     sc_status.mode=sc_game_range(base,size,sites->mode,sizeof(DWORD));
     sc_status.rotation_count=sc_game_range(base,size,sites->rotation_count,sizeof(DWORD));
     sc_status.rotation_delta=sc_game_range(base,size,sites->rotation_delta,sizeof(DWORD));
+    sc_status.transition_duration=sc_game_range(base,size,sites->transition_duration,sizeof(DWORD));
+    sc_status.transition_count=sc_game_range(base,size,sites->transition_count,sizeof(DWORD));
     unsigned installed=0;
-    if(sc_status.mode&&sc_status.rotation_count&&sc_status.rotation_delta&&sc_guide_patch_plan(p,code,len,(uint32_t)(uintptr_t)base,code_rva,
+    if(sc_status.mode&&sc_status.rotation_count&&sc_status.rotation_delta&&
+       sc_status.transition_duration&&sc_status.transition_count&&sc_guide_patch_plan(p,code,len,(uint32_t)(uintptr_t)base,code_rva,
             (uint32_t)(uintptr_t)&sc_guide_select,(uint32_t)(uintptr_t)&sc_guide_rebuild,
             (uint32_t)(uintptr_t)&sc_guide_previous,(uint32_t)(uintptr_t)&sc_guide_next,
             (uint32_t)(uintptr_t)&sc_guide_no_op,(uint32_t)(uintptr_t)&sc_guide_capture_mode,
-            (uint32_t)(uintptr_t)&sc_guide_save_mode,(uint32_t)(uintptr_t)&sc_guide_key,&guide)){
+            (uint32_t)(uintptr_t)&sc_guide_save_mode,(uint32_t)(uintptr_t)&sc_guide_key,(uint32_t)(uintptr_t)&sc_guide_mouse_close,&guide)){
         /* Glide's verified page-zero branch is the additional per-frame
          * page-1 refresh hook. The comparison and jump remain equivalent. */
         if(!matrox){
