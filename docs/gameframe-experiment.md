@@ -128,3 +128,27 @@ would suggest `Sleep`, a blocking object wait, I/O, or another thread.
 Do **not** conclude which exact instruction is at fault without further
 binary-level evidence. `GetThreadTimes` does not stop game threads
 or modify any executable instructions.
+
+## Issue #26: opt-in 3dfx fog isolation
+
+The dark-horizon report does not yet isolate the cause. The supplied December
+22 log (14:09:29) is from Matrox MSI95, not the Glide session; the screenshot
+alone cannot distinguish fog from depth, vertex lighting or the source art.
+
+Use the same 3dfx mission, camera, position and graphics settings for both
+passes, with `[Debug] Log=1` in the fix INI. From the 3dfx installation root:
+
+```bash
+SCORCHED_GLIDE_FOG_TRIAL=observe WINEDEBUG=-all wine ScorchedPlanetFix.exe
+SCORCHED_GLIDE_FOG_TRIAL=off WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+Save the runtime log and screenshot separately each time. The launcher
+inherits the temporary environment variable. The GameFrame shader keeps
+normal fog in `observe` and bypasses fog alone in `off`. The requested Glide
+mode, effective shader mode, color and table range are reported once per
+encountered shader mode as `SCORCHED_FOG_TRIAL`. No state, gamma, depth,
+combiner, game file or Matrox change. Unset the variable to restore normal
+operation. If the dark area is unchanged, inspect depth/clip or iterated
+vertex lighting next; if it changes, investigate fog semantics against a
+reference instead of leaving fog disabled. This is diagnostic only.

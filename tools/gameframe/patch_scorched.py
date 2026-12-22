@@ -21,7 +21,74 @@ def replace(path: str, before: str, after: str) -> None:
     file.write_text(data.replace(before, after, 1), encoding="utf-8")
 
 
+def apply_fog_trial_patch() -> None:
+    # Issue #26: opt-in A/B isolation of the fog stage, not a production fix.
+    # Preserve the game-requested state and every other uniform/pipeline stage.
+    replace("render/state.rs",
+            '        (gl.Uniform1i)(p.loc("uFog"), fog);',
+            """        let fog = scorched_fog_trial(s, fog);
+        (gl.Uniform1i)(p.loc("uFog"), fog);""")
+    state = ROOT / "render/state.rs"
+    with state.open("a", encoding="utf-8") as out:
+        out.write(r"""
+
+// Temporary Scorched-only fog A/B trial; no settings file or save changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScorchedFogTrial { Normal, Observe, Off }
+
+fn scorched_fog_trial_from(value: &str) -> ScorchedFogTrial {
+    match value {
+        "observe" => ScorchedFogTrial::Observe,
+        "off" => ScorchedFogTrial::Off,
+        _ => ScorchedFogTrial::Normal,
+    }
+}
+
+fn scorched_fog_effective(trial: ScorchedFogTrial, requested: i32) -> i32 {
+    if trial == ScorchedFogTrial::Off { 0 } else { requested }
+}
+
+fn scorched_fog_trial(s: &State, requested: i32) -> i32 {
+    use std::sync::{OnceLock, atomic::{AtomicU8, Ordering}};
+    static TRIAL: OnceLock<ScorchedFogTrial> = OnceLock::new();
+    static SEEN: AtomicU8 = AtomicU8::new(0);
+    let trial = *TRIAL.get_or_init(|| {
+        scorched_fog_trial_from(&std::env::var("SCORCHED_GLIDE_FOG_TRIAL").unwrap_or_default())
+    });
+    let effective = scorched_fog_effective(trial, requested);
+    if trial != ScorchedFogTrial::Normal {
+        // One sample per shader fog mode, not per draw call.
+        let bit = 1u8 << requested.clamp(0, 2);
+        if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+            crate::log::log!("SCORCHED_FOG_TRIAL mode={} raw=0x{:08X} requested={} effective={} color=0x{:08X} table_first={} table_last={} table_min={} table_max={}",
+                if trial == ScorchedFogTrial::Off {"off"} else {"observe"},
+                s.fog_mode, requested, effective, s.fog_color,
+                s.fog_table[0], s.fog_table[63],
+                s.fog_table.iter().copied().min().unwrap_or(0),
+                s.fog_table.iter().copied().max().unwrap_or(0));
+        }
+    }
+    effective
+}
+
+#[cfg(test)]
+mod scorched_fog_trial_tests {
+    use super::*;
+    #[test]
+    fn only_explicit_off_bypasses_the_shader_fog() {
+        for value in ["", "0", "1", "OFF", "invalid", "observe", "off"] {
+            for mode in 0..=2 {
+                let effective = scorched_fog_effective(scorched_fog_trial_from(value), mode);
+                assert_eq!(effective, if value == "off" { 0 } else { mode });
+            }
+        }
+    }
+}
+""")
+
+
 def main() -> None:
+    apply_fog_trial_patch()
     # Keep GameFrame's existing GLIDE_LOG output file and write a shared
     # session identifier as soon as the DLL initializes, even if rendering
     # fails before the menu probe starts. The launcher uses its own log.
