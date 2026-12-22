@@ -32,7 +32,10 @@ extern "C" fn report(kind:*const c_char,id:u32,held:u32,pressed:u32,released:u32
 }
 
 pub fn begin_early(){
-    if std::env::var("SCORCHED_SDL3_NATIVE").ok().as_deref()!=Some("1"){return;}
+    if std::env::var("SCORCHED_SDL3_NATIVE").ok().as_deref()!=Some("1"){
+        report(b"native_not_authorized\0".as_ptr().cast(),0,0,0,0);
+        return;
+    }
     let thread=unsafe{GetCurrentThreadId()};
     // Only the same game thread may later tick and stop this session.
     let _=OWNER.compare_exchange(0,thread,Ordering::AcqRel,Ordering::Acquire);

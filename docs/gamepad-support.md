@@ -284,3 +284,18 @@ Menu/briefing/cinematic, focus, controller ownership and keyboard behavior
 are unchanged. Tests cover each new action, no hold repeat, physical
 D-pad separation, simultaneous native fire and acceleration, focus loss,
 and context transitions. Physical validation pending.
+
+## 3dfx launch authorization (2026-12-22)
+
+Matrox Wine gameplay was approved by the maintainer. The subsequent
+3dfx log (ScorchedPlanetFix(20261222-100020).log) reports launcher
+signature bff907c4, an earlier PR merge revision, and no SDL3 entries.
+The current retail launcher also still authorized the native path solely
+for EN/ES/IT 1.06, although the standard FR/DE 1.06 binary was subsequently
+examined for WinMM, engine phase, control mode and submenu signatures.
+Extend the same opt-in to that exact verified FR/DE profile; do not extend
+authorization to US or alternate FR/DE binaries without qualification.
+Keep NativeGamepadProbe=1 and verified SDL3 runtime requirements.
+Log the reason for an inactive native route in the launcher, and explicit
+native_not_authorized in the GameFrame log. No binding changes to Matrox
+or the approved layout. Real 3dfx validation remains pending.

@@ -91,13 +91,20 @@ pub fn configure_process(command:&mut std::process::Command,path:Option<&Path>){
     if let Some(path)=path{command.env("SCORCHED_SDL3_RUNTIME",path);}
 }
 
-/// An experimental early initialization request, not a game control remap.
-pub fn configure_early_probe(command:&mut std::process::Command,root:&Path,path:Option<&Path>,supported:bool){
-    if path.is_none()||!supported{return;}
+/// Authorize the native session only for a verified runtime and edition,
+/// and report why it is disabled when the gate is not satisfied.
+pub fn configure_early_probe(command:&mut std::process::Command,root:&Path,path:Option<&Path>,supported:bool)->&'static str{
+    command.env_remove("SCORCHED_SDL3_NATIVE");
+    if path.is_none(){return "disabled: SDL3 runtime unavailable";}
+    if !supported{return "disabled: edition not qualified";}
     // Reuse the bounded launcher INI parser, including duplicate/invalid checks.
-    if crate::settings::read_settings(&root.join(crate::layout::CONFIG))
-        .is_ok_and(|settings|settings.native_gamepad_probe){
-        command.env("SCORCHED_SDL3_NATIVE","1");
+    match crate::settings::read_settings(&root.join(crate::layout::CONFIG)){
+        Ok(settings) if settings.native_gamepad_probe=>{
+            command.env("SCORCHED_SDL3_NATIVE","1");
+            "enabled"
+        }
+        Ok(_)=>"disabled: NativeGamepadProbe=0",
+        Err(_)=>"disabled: invalid settings",
     }
 }
 #[cfg(test)]
@@ -164,6 +171,25 @@ mod tests{
         assert!(cmd.get_envs().any(|(k,v)|k=="SCORCHED_SDL3_RUNTIME"&&v==Some(path.as_os_str())));
         configure_process(&mut cmd,None);
         assert!(cmd.get_envs().any(|(k,v)|k=="SCORCHED_SDL3_RUNTIME"&&v.is_none()));
+    }
+    #[test] fn native_authorization_reports_gate_and_clears_stale_flag(){
+        let root=fixture();
+        let path=root.join("game").join("SDL3.dll");
+        let ini=root.join(crate::layout::CONFIG);
+        fs::write(&ini,b"[Input]\nNativeGamepadProbe=1\n").unwrap();
+        let mut cmd=std::process::Command::new("test.exe");
+        configure_process(&mut cmd,Some(&path));
+        assert_eq!(configure_early_probe(&mut cmd,&root,Some(&path),true),"enabled");
+        assert!(cmd.get_envs().any(|(k,v)|k=="SCORCHED_SDL3_NATIVE"&&v==Some(std::ffi::OsStr::new("1"))));
+        assert_eq!(configure_early_probe(&mut cmd,&root,Some(&path),false),"disabled: edition not qualified");
+        assert!(cmd.get_envs().any(|(k,v)|k=="SCORCHED_SDL3_NATIVE"&&v.is_none()));
+        assert_eq!(configure_early_probe(&mut cmd,&root,None,true),"disabled: SDL3 runtime unavailable");
+        fs::write(&ini,b"[Input]\nNativeGamepadProbe=0\n").unwrap();
+        assert_eq!(configure_early_probe(&mut cmd,&root,Some(&path),true),"disabled: NativeGamepadProbe=0");
+        fs::write(&ini,b"[Input]\nNativeGamepadProbe=2\n").unwrap();
+        assert_eq!(configure_early_probe(&mut cmd,&root,Some(&path),true),"disabled: invalid settings");
+        assert!(cmd.get_envs().any(|(k,v)|k=="SCORCHED_SDL3_NATIVE"&&v.is_none()));
+        fs::remove_dir_all(root).unwrap();
     }
     #[test] fn prior_experimental_state_layout_is_not_touched(){
         let root=fixture();let bytes=image();let hash=digest(&bytes);

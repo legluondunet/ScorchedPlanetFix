@@ -209,6 +209,13 @@ pub fn verify_game_assets(folder:&Path,log:impl FnMut(&str))->Result<Report,Stri
     verify_install_internal(folder,false,log)
 }
 
+// These exact verified editions were examined for native WinMM and engine
+// phase signatures. Other retail executables remain opt-out pending analysis.
+fn native_gamepad_supported(edition:&str)->bool{
+    edition==scorched_planet_fix::EN_ES_IT_PROFILE.label
+        || edition==scorched_planet_fix::FR_DE_PROFILE.label
+}
+
 /// Consume the report from an already completed, full game-data audit.
 /// The wrapper is independently validated immediately before spawning.
 pub fn launch_preverified(report:Report,folder:&Path,session_id:&str,
@@ -220,7 +227,8 @@ pub fn launch_preverified(report:Report,folder:&Path,session_id:&str,
     gameframe::configure_process(&mut command,folder,session_id,force_first_log,|message|log(message))?;
     crate::sdl3_runtime::configure_process(&mut command,sdl3);
     if let Some(root)=folder.parent(){
-        crate::sdl3_runtime::configure_early_probe(&mut command,root,sdl3,report.edition=="EN/ES/IT 1.06");
+        let status=crate::sdl3_runtime::configure_early_probe(&mut command,root,sdl3,native_gamepad_supported(report.edition));
+        log(&format!("SDL3: native input {} ({})",status,report.edition));
     }
     command.spawn()
         .map_err(|e|format!("Unable to launch {}: {e}",report.executable.display()))
@@ -229,6 +237,13 @@ pub fn launch_preverified(report:Report,folder:&Path,session_id:&str,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn native_gamepad_verified_retail_gate(){
+        assert!(native_gamepad_supported(scorched_planet_fix::EN_ES_IT_PROFILE.label));
+        assert!(native_gamepad_supported(scorched_planet_fix::FR_DE_PROFILE.label));
+        assert!(!native_gamepad_supported(scorched_planet_fix::FR_DE_ALT_PROFILE.label));
+        assert!(!native_gamepad_supported(scorched_planet_fix::US_PROFILE.label));
+        assert!(!native_gamepad_supported("unknown"));
+    }
     #[test] fn detect_edition_manifest_and_supported_languages(){
         for (edition,files,min) in [
             ("US 1.08",manifest_for("US 1.08").unwrap(),80usize),
