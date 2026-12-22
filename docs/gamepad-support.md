@@ -317,3 +317,26 @@ hide any model, or alter the original menu yet. With logging enabled, look for:
 Qualification: enter Controls, select keyboard and joystick, enter their
 command pages, navigate both pages and return to the device selector; repeat
 in both renderers. The existing controls and mouse navigation remain unchanged.
+
+### Experimental two-device controls selector
+
+Set `SCORCHED_CONTROLS_CAROUSEL=1` in the launcher environment to test the
+same in-memory selector patch in 3dfx and Matrox. The original keyboard
+and joystick models rotate at 180-degree intervals. The old mouse model
+remains allocated (tiny nonzero scale, hit selection disabled); a legacy
+selected mouse mode is normalized to keyboard when entering the selector.
+The physical mouse still navigates the menus. The native joystick availability
+check is retained for now, so test with a recognized controller connected.
+No actual controller bindings, language selector, existing command tables,
+or on-disk executable are changed. This experiment is off by default.
+
+Nine unique instruction signatures anchored to the verified controls-device
+variable must all match before any writes. FPU operands are redirected to
+existing read-only +/-180-degree constants, rather than overwriting shared
+constants used by other menus. All affected code pages are made writable
+before edits and their permissions are restored; cache synchronization
+failure rolls the edits back. The log event `controls_carousel_installed`
+with id=1 indicates successful installation (id=3 indicates a protection
+restoration failure); `controls_carousel_unavailable` means unsupported
+(id=0) or protection/cache error (id=2 or 4). Existing probe state events
+remain available. Native visual behavior requires physical validation.

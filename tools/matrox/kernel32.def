@@ -28,3 +28,5 @@ EXPORTS
  GetEnvironmentVariableW
  VirtualProtect
  GetModuleHandleExW
+ GetCurrentProcess
+ FlushInstructionCache

@@ -3,6 +3,7 @@
 #include "scorched_pad_session.h"
 #include "scorched_native_winmm.h"
 #include "scorched_winmm_binding.h"
+#include "scorched_carousel_runtime.h"
 #include "scorched_layout.h"
 #include "scorched_pointer.h"
 
@@ -48,10 +49,11 @@ unsigned sc_pad_session_visual_phase(void){
 }
 
 /* Qualify the original carousel/table transitions in both renderers.
- * This probe remains independent of the SDL input route, writes no game
- * memory and reports only changes while inside the controls submenu. */
+ * Independent of SDL input. The opt-in carousel experiment is installed
+ * only at the root menu; the probe reports submenu state changes. */
 static void controls_menu_probe(ScPadReport report){
     static unsigned searched,active,last_device,last_page,last_row;
+    static unsigned trial_attempted,trial_active;
     static const volatile DWORD *submenu;
     static ScControlsMenu menu;
     if(!report)return;
@@ -67,11 +69,28 @@ static void controls_menu_probe(ScPadReport report){
         }
         report(menu.device?"controls_menu_bound":"controls_menu_unavailable",0,0,0,0);
     }
+    if(phase==0u&&!trial_attempted&&submenu&&*submenu==0xffffffffu){
+        trial_attempted=1;
+        wchar_t enabled[4]={0};
+        if(GetEnvironmentVariableW(L"SCORCHED_CONTROLS_CAROUSEL",enabled,4)==1u&&enabled[0]==L'1'){
+            HMODULE exe=GetModuleHandleW(NULL);
+            unsigned status=exe&&menu.device?sc_install_controls_carousel((unsigned char*)exe,menu.device):0u;
+            trial_active=status==1u||status==3u;
+            report(trial_active?"controls_carousel_installed":"controls_carousel_unavailable",status,0,0,0);
+        }
+    }
     if(phase!=0u||!menu.device||!submenu||*submenu!=2u){
         if(active)report("controls_menu_leave",0,0,0,0);
         active=0;return;
     }
     DWORD device=*menu.device,page=*menu.page,row=*menu.row;
+    if(trial_active&&device==2u&&page==0u){
+        /* An existing save may still select the old mouse mode. The
+         * initial -360 degree rotation already faces the keyboard. */
+        *(volatile DWORD*)menu.device=0;
+        device=0;
+        report("controls_carousel_legacy_mouse_normalized",0,0,0,0);
+    }
     if(device>2u||page>2u)return;
     if(!active||device!=last_device||page!=last_page||row!=last_row){
         report("controls_menu_state",device,page,row,1u);
