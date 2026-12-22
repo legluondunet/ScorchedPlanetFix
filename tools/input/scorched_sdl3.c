@@ -34,6 +34,9 @@ int sc_sdl3_init(ScSdl3 *s,const wchar_t *path){
     SC_LOAD(open,"SDL_OpenGamepad",void *(__cdecl *)(uint32_t));
     SC_LOAD(close,"SDL_CloseGamepad",void (__cdecl *)(void *));
     SC_LOAD(connected,"SDL_GamepadConnected",bool (__cdecl *)(void *));
+    /* Descriptive metadata is optional; never break input over a name. */
+    s->name=(const char *(__cdecl *)(void *))GetProcAddress(s->module,"SDL_GetGamepadName");
+    s->real_type=(int (__cdecl *)(void *))GetProcAddress(s->module,"SDL_GetRealGamepadType");
     SC_LOAD(button,"SDL_GetGamepadButton",bool (__cdecl *)(void *,int));
     SC_LOAD(axis,"SDL_GetGamepadAxis",int16_t (__cdecl *)(void *,int));
     s->main_ready();
@@ -156,6 +159,21 @@ int sc_sdl3_poll(ScSdl3 *s,int foreground,ScPadEdges *out){
     }
     if(!owner){*out=sc_pad_step(&s->state,1,NULL);return 1;}
     *out=sc_pad_step(&s->state,1,&owner_sample);
+    return 1;
+}
+unsigned sc_sdl3_controller_label(ScSdl3 *s,char out[SC_CONTROLLER_LABEL_MAX+1]){
+    out[0]=0;
+    if(!s||!s->module||s->thread!=GetCurrentThreadId())return 0;
+    void *h=s->pad;
+    if(!h||!s->connected(h)){
+        h=NULL;
+        for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++){
+            void *candidate=s->devices[i].handle;
+            if(candidate&&s->connected(candidate)){h=candidate;break;}
+        }
+    }
+    if(!h)return 0;
+    sc_controller_label(out,s->real_type?s->real_type(h):0,s->name?s->name(h):NULL);
     return 1;
 }
 int sc_sdl3_shutdown(ScSdl3 *s,ScPadEdges *out){

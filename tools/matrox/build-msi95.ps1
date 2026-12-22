@@ -64,10 +64,10 @@ $shadowObj = Join-Path $build "msi_vk_shadow_bridge.obj"
 if ($LASTEXITCODE -ne 0) { throw "Vulkan shadow x86 compilation failed" }
 
 $inputRoot = Join-Path $projectRoot "tools/input"
-if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "52afc8889ee014b74e0e35c7390673158312dc523569269da62095f60ffcbeff") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "e5298bf9a4d2cd354b8c4b4635b8ce40033f50a123a734f81c28a66a4438764c") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1f4de04c7c385a918e9d3cef9afe3b5d124311e21ff467602876068d8a703ba8") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "672999783d296a3b84c9016ad2c677ff85f71e3a2c08c40581d0a34f8b994fb1") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5686f60cbc8b8ab3fd27d3017eb0e4724dd97a4df3ed22f05cd78a7ed08bf9e5") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "a5ffd94bd3d59c25da9b5f419e6ad6dba47f6258c934a78b5b667912256d1541") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1bc6dcab94d257486686d858be79aa9eb2c37f0a27232c60d938886cc34fa48b") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c01aa64442b87ec7481746e11d29d94a584837d781b20b34a6cad513c0e26944") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1fd851cca8236a794eb6acbe634cb6cf2219e3b6a4d34e8cb5fd8330165b9397") { throw "SDL3 WinMM source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_legacy_joy.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9f7433ae567c6649804024444983ca1b16978bfef3c486d5e72c6793f96a0413") { throw "SDL3 legacy joystick source checksum mismatch" }
@@ -77,7 +77,9 @@ if ((Get-FileHash (Join-Path $inputRoot "scorched_layout.h") -Algorithm SHA256).
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pointer.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "bdba2fd219072b107983db0b5df6eb4937218133f08ed1e842beb38a1e9d27ae") { throw "SDL3 pointer viewport source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_menu_version.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "61334839271a1740999197094f28ac902731b9ec9e63bb817815e1538c5c3497") { throw "Menu version source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "800e517d51e67e545b95fdd334543339e3ea50a4e4db2876966456938d27c9b3") { throw "Controls carousel source checksum mismatch: scorched_carousel.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel_runtime.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "f65d1d0605674626742c51d8d1e81a9c805a5a329ead4517f370d439aad4d73c") { throw "Controls carousel source checksum mismatch: scorched_carousel_runtime.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel_runtime.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "0d3beb489f9852ba47c2d21245d53fab115c0b0675feaa612a662a5c147a40c2") { throw "Controls carousel source checksum mismatch: scorched_carousel_runtime.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_controls_status.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "72f67946b6875ba86d4b0308eb260628674b873e4a2dfb23cce32ed77342e037") { throw "Controls status source checksum mismatch: scorched_controls_status.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_controller_label.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "4cfa66e86a1e8408d5372e4b444474bf15adacaa78788bd86740746d3cb6fe47") { throw "Controls status source checksum mismatch: scorched_controller_label.h" }
 $padObj = Join-Path $build "scorched_sdl3.obj"
 $padSessionObj = Join-Path $build "scorched_pad_session.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj

@@ -86,7 +86,7 @@ static void controls_menu_probe(ScPadReport report){
                 (unsigned)((uintptr_t)menu.device-(uintptr_t)exe),
                 (unsigned)((uintptr_t)menu.page-(uintptr_t)exe),
                 (unsigned)((uintptr_t)menu.row-(uintptr_t)exe),0);
-            unsigned status=exe?sc_install_controls_carousel((unsigned char*)exe,menu.device,report):0u;
+            unsigned status=exe?sc_install_controls_carousel((unsigned char*)exe,menu.device,submenu,&pad,report):0u;
             trial_active=status==1u||status==3u;
             report(trial_active?"controls_carousel_installed":"controls_carousel_unavailable",status,0,0,0);
         }else if(!trial_wait_reported){

@@ -361,3 +361,20 @@ confirmed that the experimental mapping was selected and native acceleration
 edges reached the game. Remove the alternative completely and restore the
 approved shared map: R2 acceleration (including release/repress for boost),
 Cross fire. All other controls and menu actions stay unchanged.
+
+### Active controller in the selector
+
+Keep the original keyboard and joystick models. The selector replaces its old
+RESET / CONFIG footer with the active SDL3 controller's name, or NO GAMEPAD if
+no mapped controller is detected. The selected-device caption uses GAMEPAD
+instead of JOYSTICK. The status is refreshed even while keyboard is selected;
+known SDL3 types have compact names (DUALSHOCK 4, XBOX 360, etc.), with a bounded
+sanitized SDL name for other types. The native font fits at most twelve
+characters in the status line. Localize the captions using the native language
+label where recognized; otherwise use English. The same semantics apply in both
+renderers, but their native text redraw paths differ. Additional signature checks
+must pass before installing these hooks; an unsupported executable keeps the
+previous selector. Log: controls_status_installed (id=1 on success), or
+controls_status_unavailable. No change to the validated input mapping, original
+keyboard configuration pages, navigation arrows, or actual game assets.
+Physical display and hotplug confirmation are still required.

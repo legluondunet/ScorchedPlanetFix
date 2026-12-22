@@ -88,6 +88,11 @@ int sc_sdl3_poll(ScSdl3 *s,int active,ScPadEdges *out){
     *out=sc_pad_step(&s->state,active,active&&sample.id?&sample:NULL);
     return 1;
 }
+unsigned sc_sdl3_controller_label(ScSdl3 *s,char out[SC_CONTROLLER_LABEL_MAX+1]){
+    out[0]=0;
+    if(!s->module||!s->id)return 0;
+    sc_controller_label(out,5,NULL);return 1;
+}
 int sc_sdl3_shutdown(ScSdl3 *s,ScPadEdges *out){
     assert(s->module&&s->thread==GetCurrentThreadId());
     *out=sc_pad_step(&s->state,0,NULL);
