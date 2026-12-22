@@ -6,6 +6,18 @@ The x64 launcher embeds a Windows x86 GameFrame Glide-to-OpenGL DLL compiled fro
 
 **Display:** 640×480 original game framebuffer, centered 4:3 scaling in a desktop-sized borderless game window, no display-mode/refresh change, one keyboard/mouse/3D window and 60 FPS cap. On a 1920×1080 logical desktop the rendered image occupies 1440×1080 with two 240-pixel side bars. On Windows, high-DPI scaling can make logical desktop sizes differ from the physical monitor resolution.
 
+**4:3 screen normalization:** The original 3dfx 640×480 framebuffer can contain
+a centered 640×400 picture (40 black lines above and below), notably the
+OPTIONS menu. Present that picture across the entire centered 4:3 viewport
+when the verified game phase is menu, briefing, results or video and the
+expected black borders and inner picture are confirmed. Keep the whole
+framebuffer for flight, unknown phases and frames without this evidence.
+The calibrated menu signature is sampled before the correction, and the
+existing cursor mapping, game buffers and gamma behavior are retained.
+Matrox already scales its native 640×400 image to 4:3. With runtime logging
+enabled, `SCORCHED_ASPECT` records 3dfx padding transitions. Validate the
+menus, videos, mission briefing/results and cursor with a real game run.
+
 **No nGlide compatibility:** external Glide implementations are never loaded, copied from an outside location, or used as fallback. In v2.0.1, if `splanet/glide.dll` differs from the embedded GameFrame, the launcher **moves the existing regular file** to the single fixed `glide.dll.bak` (replacing a previous regular backup), installs its verified DLL, and logs both hashes and backup replacement. This prevents backup proliferation; earlier `.bak` contents are intentionally overwritten. Symlinks/non-regular files are rejected. The published v2.0.0 release instead required manual removal of an unknown DLL. `--verify` always stays read-only.
 
 **Validation history:** GameFrame integration was maintainer-tested on Wine-staging, GE-Proton and native Windows 11 (installation, second launch, Alt+Tab, videos and gameplay). The v2.0.0 release candidate was separately exercised on Windows 11 and Wine-staging 11.17; CI checks the native x86 Glide ABI, launcher tests and distribution packaging.

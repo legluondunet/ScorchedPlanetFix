@@ -484,6 +484,36 @@ unsafe fn root_menu(gl:&Gl,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32)->u32{
     }
     menu_icons(yellow,globe,new_game,quit)
 }
+/// Only remove the known 40+400+40 layout on non-flight screens.
+fn padded_400(phase:u32, outer:[bool;4], inner:[bool;2])->bool{
+    matches!(phase,0|1|3|4) && outer.iter().all(|&black|black)
+        && inner.iter().all(|&color|color)
+}
+unsafe fn black_row(gl:&Gl,x:i32,y:i32,w:i32,row:&mut [u8])->bool{
+    unsafe{(gl.ReadPixels)(x,y,w,1,RGBA,UNSIGNED_BYTE,row.as_mut_ptr().cast());}
+    row.chunks_exact(4).all(|p|p[0]<=4&&p[1]<=4&&p[2]<=4)
+}
+/// Read the unmodified presentation, not the label or the stretched image.
+pub unsafe fn crop_400(gl:&Gl,x:i32,y:i32,w:i32,h:i32,phase:u32)->bool{
+    if !matches!(phase,0|1|3|4)||w<160||h<120{return false;}
+    unsafe{(gl.BindFramebuffer)(READ_FRAMEBUFFER,0);}
+    let mut row=vec![0u8;w as usize*4];
+    // Check both outside edges and just outside the original 40-line padding.
+    let outside=h*38/480;
+    let inside=h*48/480;
+    let mut outer=[false;4];
+    for (i,&offset) in [1,outside,h-1-outside,h-2].iter().enumerate(){
+        outer[i]=unsafe{black_row(gl,x,y+offset,w,&mut row)};
+        if !outer[i]{return false;}
+    }
+    let mut inner=[false;2];
+    for (i,&offset) in [inside,h-1-inside].iter().enumerate(){
+        unsafe{(gl.ReadPixels)(x,y+offset,w,1,RGBA,UNSIGNED_BYTE,row.as_mut_ptr().cast());}
+        // Both picture edges must contain real content, not merely a fade to black.
+        inner[i]=row.chunks_exact(4).filter(|p|p[0]>12||p[1]>12||p[2]>12).count()>w as usize/40;
+    }
+    padded_400(phase,outer,inner)
+}
 impl MenuOverlay {
     pub fn new()->Self{
         let signature=std::env::var("SCORCHED_FIX_SIGNATURE").unwrap_or_default();
@@ -491,7 +521,7 @@ impl MenuOverlay {
         log!("SCORCHED_MENU_OVERLAY: label={} root-menu recognition enabled (fail-closed)",signature);
         Self{tex:0,bitmap,width,height,ticks:0,hits:0,misses:0,visible:false}
     }
-    pub unsafe fn draw(&mut self,gl:&Gl,lfb:&Program,
+    pub unsafe fn analyze(&mut self,gl:&Gl,
                        cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
         crate::scorched_pad::menu_evidence(0);
         if cw<=0||ch<=0{return;}
@@ -517,6 +547,8 @@ impl MenuOverlay {
                 log!("SCORCHED_MENU_OVERLAY: visible={now}");
             }
         }
+    }
+    pub unsafe fn draw(&mut self,gl:&Gl,lfb:&Program,cw:i32,ch:i32){
         if !self.visible||self.bitmap.is_empty()||self.width<=0{return;}
         unsafe {
             if self.tex==0 {
@@ -561,6 +593,16 @@ impl MenuOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn normalize_only_proven_nonflight_padding() {
+        for phase in [0,1,3,4] {
+            assert!(padded_400(phase,[true;4],[true;2]));
+            assert!(!padded_400(phase,[true,true,false,true],[true;2]));
+            assert!(!padded_400(phase,[true;4],[true,false]));
+        }
+        for phase in [2,5,99] {
+            assert!(!padded_400(phase,[true;4],[true;2]));
+        }
+    }
     #[test] fn embedded_glyphs_not_game_images() {
         let (w,h,b)=text_image("ScorchedPlanetFix 2.0.0-deadbeef");
         assert!(w>0&&h==14&&b.len()==(w*h*4) as usize);
@@ -614,9 +656,48 @@ mod tests {
     replace("render/frame.rs",
             "pub unsafe fn show(&self, gl: &Gl, p: &Program, gamma: f32, cw: i32, ch: i32, dc: crate::win32::HDC, which: usize)",
             "pub unsafe fn show(&self, gl: &Gl, p: &Program, lfb: &Program, overlay: &mut crate::render::menu_overlay::MenuOverlay, gamma: f32, cw: i32, ch: i32, dc: crate::win32::HDC, which: usize)")
+    # Preserve the calibrated menu fingerprint on the original backbuffer.
+    # A second presentation pass scales only proven 640x400 content within
+    # the 640x480 source. The 3D framebuffer and all game-side reads stay intact.
+    replace("render/frame.rs",
+            "            if gamma == 1.0 || gamma <= 0.0 {",
+            """            let mut crop = 0i32;
+            loop {
+            if gamma == 1.0 || gamma <= 0.0 {""")
+    replace("render/frame.rs",
+            "let filter = if (vw, vh) == (self.ow as i32, self.oh as i32)",
+            "let filter = if crop == 0 && (vw, vh) == (self.ow as i32, self.oh as i32)")
+    replace("render/frame.rs",
+            "(gl.BlitFramebuffer)(0, 0, self.ow as i32, self.oh as i32, x0, y0,",
+            "(gl.BlitFramebuffer)(0, crop, self.ow as i32, self.oh as i32 - crop, x0, y0,")
+    replace("render/frame.rs",
+            '(gl.Uniform1f)(p.loc("uGamma"), gamma);',
+            """(gl.Uniform1f)(p.loc("uGamma"), gamma);
+                let edge=crop as f32/self.oh as f32;
+                (gl.Uniform2f)(p.loc("uCropY"),edge,1.0-edge);""")
+    replace("render/shaders.rs",
+            "uniform float uGamma;",
+            "uniform float uGamma;\nuniform vec2 uCropY;")
+    replace("render/shaders.rs",
+            "vec3 c = texture(uImg, vec2(vUV.x, 1.0 - vUV.y)).rgb;",
+            "vec3 c = texture(uImg, vec2(vUV.x, mix(uCropY.x, uCropY.y, 1.0 - vUV.y))).rgb;")
     replace("render/frame.rs",
             '            crate::gl::check(gl, "in the frame");',
-            '            overlay.draw(gl, lfb, cw, ch, x0, y0, vw, vh);\n            crate::gl::check(gl, "in the frame");')
+            """            if crop != 0 { break; }
+            overlay.analyze(gl, cw, ch, x0, y0, vw, vh);
+            let phase=crate::scorched_pad::visual_phase();
+            let padded=self.w==640 && self.h==480 && self.oh>=480 &&
+                crate::render::menu_overlay::crop_400(gl,x0,y0,vw,vh,phase);
+            static LAST_CROP:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+            if LAST_CROP.swap(padded,std::sync::atomic::Ordering::Relaxed)!=padded {
+                crate::log::log!("SCORCHED_ASPECT: source={}x{} phase={} padded_400={} output={}x{}",
+                    self.w,self.h,phase,padded,vw,vh);
+            }
+            if !padded { break; }
+            crop=(self.oh/12) as i32;
+            }
+            overlay.draw(gl, lfb, cw, ch);
+            crate::gl::check(gl, "in the frame");""")
 
     # The exact same C input adapter used by Matrox is linked as a private
     # static x86 library. This does not add a Glide export or a DLL import

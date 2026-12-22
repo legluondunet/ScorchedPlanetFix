@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32,Ordering};
 
 type Report=extern "C" fn(*const c_char,u32,u32,u32,u32);
 unsafe extern "C" {
+    fn sc_pad_session_visual_phase()->u32;
     fn sc_pad_session_begin_game(window:*mut c_void,report:Report);
     fn sc_pad_session_outer_tick(window:*mut c_void,report:Report);
     fn sc_pad_session_menu_evidence(evidence:u32,report:Report);
@@ -20,6 +21,8 @@ unsafe extern "system" {
     fn GetWindowThreadProcessId(window:*mut c_void,pid:*mut u32)->u32;
 }
 static OWNER:AtomicU32=AtomicU32::new(0);
+static VISUAL_PHASE:AtomicU32=AtomicU32::new(5);
+pub fn visual_phase()->u32{VISUAL_PHASE.load(Ordering::Acquire)}
 static MENU_EVIDENCE:AtomicU32=AtomicU32::new(0);
 pub fn menu_evidence(icons:u32){MENU_EVIDENCE.store(icons,Ordering::Release);}
 
@@ -51,6 +54,7 @@ pub fn tick(window:crate::win32::HWND){
         let _=OWNER.compare_exchange(0,thread,Ordering::AcqRel,Ordering::Acquire);
     }
     if OWNER.load(Ordering::Acquire)!=thread{return;}
+    VISUAL_PHASE.store(unsafe{sc_pad_session_visual_phase()},Ordering::Release);
     // A missing/destroyed adopted window neutralizes state; never use the
     // renderer's temporary fallback HWND as a game input destination.
     unsafe{
@@ -62,6 +66,7 @@ pub fn stop(){
     let thread=unsafe{GetCurrentThreadId()};
     if OWNER.load(Ordering::Acquire)!=thread{return;}
     unsafe{sc_pad_session_stop(report);}
+    VISUAL_PHASE.store(5,Ordering::Release);
     MENU_EVIDENCE.store(0,Ordering::Release);
     OWNER.store(0,Ordering::Release);
 }

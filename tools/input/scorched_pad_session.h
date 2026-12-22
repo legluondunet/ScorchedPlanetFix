@@ -6,6 +6,8 @@
 #define SCORCHED_PAD_SESSION_H
 typedef void (*ScPadReport)(const char*,unsigned,unsigned,unsigned,unsigned);
 void sc_pad_session_begin(ScPadReport report);
+/* Read-only engine phase, including when controller support is disabled. */
+unsigned sc_pad_session_visual_phase(void);
 void sc_pad_session_begin_early(ScPadReport report);
 /* Experimental verified-game entry: opt-in, game-local WinMM only. */
 void sc_pad_session_begin_game(void *window,ScPadReport report);

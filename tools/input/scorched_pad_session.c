@@ -33,6 +33,20 @@ static const volatile DWORD *engine_state,*engine_submenu;
 static volatile DWORD *engine_control_mode;
 static unsigned engine_mode_owned,engine_mode_saved,engine_mode_reports;
 static unsigned engine_phase=5u,phase_reports;
+/* Presentation-only phase query. Independent of controller authorization,
+ * SDL initialization and the optional WinMM hooks. Game thread only. */
+unsigned sc_pad_session_visual_phase(void){
+    static unsigned searched;
+    static const volatile DWORD *state;
+    if(!searched){
+        searched=1;
+        HMODULE exe=GetModuleHandleW(NULL);
+        if(exe)state=sc_find_game_phase((unsigned char*)exe);
+    }
+    DWORD raw=state?*state:5u;
+    return raw<=4u?raw:5u;
+}
+
 static unsigned context_menu(void){
     return menu_active&&(!engine_state||engine_phase==0u);
 }
