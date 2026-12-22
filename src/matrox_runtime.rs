@@ -377,6 +377,8 @@ fn configure(command: &mut Command,root:&Path,force_first_log:bool)->Result<(),S
                 "MATROX_MSI_MODULATE"] {
         command.env(key,"1");
     }
+    command.env("SCORCHED_FIX_SIGNATURE",format!(
+        "ScorchedPlanetFix {}-{}",env!("CARGO_PKG_VERSION"),env!("SCORCHED_COMMIT")));
     command.env("MATROX_MSI_FPS_LIMIT",configured.fps_limit.to_string());
     command.env("MATROX_MSI_DITHER",if configured.dither{"1"}else{"0"});
     command.env("MATROX_MSI_RGB888_LIGHTING",if configured.rgb888_lighting{"1"}else{"0"});
@@ -473,6 +475,9 @@ mod tests {
             b"[scorch]\nFPSLimit=120\n[matrox]\nDither=1\nPresentationSmooth=1\nRenderer=auto\n").unwrap();
         let mut c=Command::new("unused");
         configure(&mut c,&root,false).unwrap();
+        let signature=format!("ScorchedPlanetFix {}-{}",env!("CARGO_PKG_VERSION"),env!("SCORCHED_COMMIT"));
+        assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_FIX_SIGNATURE" &&
+            v==Some(std::ffi::OsStr::new(&signature))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_FPS_LIMIT" &&
             v==Some(std::ffi::OsStr::new("120"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_DITHER" &&

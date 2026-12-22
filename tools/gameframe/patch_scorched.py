@@ -7,6 +7,7 @@ Hard fail if upstream changes any patch anchor: prevent silent incompatible fixe
 """
 from pathlib import Path
 import sys
+import re
 
 ROOT = Path(__file__).resolve().parents[2] / "third_party/game-frame/wrappers/glide/src"
 
@@ -385,6 +386,11 @@ struct Renderer {""")
     # Bitmap text and conservative four-region visual fingerprint for the
     # original OPTIONS root menu. The supplied screenshot is the calibration
     # image, but no game artwork is copied into distributed artifacts.
+    glyph_header=(Path(__file__).resolve().parents[1]/"input/scorched_menu_version.h").read_text(encoding="utf-8")
+    glyph_entries=re.findall(r"'(.)',\{([0-9,]+)\}\}",glyph_header)
+    if len(glyph_entries)!=30:
+        raise RuntimeError("Unexpected shared version glyph table")
+    rust_glyphs="\n        ".join(f"'{c}'=>[{rows}]," for c,rows in glyph_entries)
     (ROOT / "render" / "menu_overlay.rs").write_text(r'''//! Menu-only presentation overlay. Nothing written into original game buffers.
 //! Color-shape detection is specific to the verified original 4:3 root menu.
 use crate::gl::*;
@@ -397,22 +403,8 @@ pub struct MenuOverlay {
 }
 fn glyph(c:char)->[u8;7]{
     match c {
-        'S'=>[14,17,16,14,1,17,14], 'P'=>[30,17,17,30,16,16,16],
-        'F'=>[31,16,16,30,16,16,16],
-        'c'=>[0,0,14,17,16,17,14], 'o'=>[0,0,14,17,17,17,14],
-        'r'=>[0,0,22,25,16,16,16], 'h'=>[16,16,30,17,17,17,17],
-        'e'=>[0,0,14,17,31,16,14], 'd'=>[1,1,15,17,17,17,15],
-        'l'=>[12,4,4,4,4,4,14], 'a'=>[0,0,14,1,15,17,15],
-        'n'=>[0,0,30,17,17,17,17], 't'=>[8,8,28,8,8,9,6],
-        'i'=>[4,0,12,4,4,4,14], 'x'=>[0,0,17,10,4,10,17],
-        'f'=>[6,9,8,28,8,8,8], 'b'=>[16,16,30,17,17,17,30],
-        '0'=>[14,17,19,21,25,17,14], '1'=>[4,12,4,4,4,4,14],
-        '2'=>[14,17,1,2,4,8,31], '3'=>[30,1,1,14,1,1,30],
-        '4'=>[2,6,10,18,31,2,2], '5'=>[31,16,30,1,1,17,14],
-        '6'=>[6,8,16,30,17,17,14], '7'=>[31,1,2,4,8,8,8],
-        '8'=>[14,17,17,14,17,17,14], '9'=>[14,17,17,15,1,2,12],
-        '-'=>[0,0,0,31,0,0,0], '.'=>[0,0,0,0,0,12,12],
-        ' '=>[0;7], _=>[31,17,2,4,4,0,4],
+        __SCORCHED_VERSION_GLYPHS__
+        _=>[31,17,2,4,4,0,4],
     }
 }
 fn text_image(text:&str)->(i32,i32,Vec<u8>){
@@ -427,12 +419,18 @@ fn text_image(text:&str)->(i32,i32,Vec<u8>){
                 for dy in 0..2 {for dx in 0..2 {
                     let px=i*12+x*2+dx;let py=y*2+dy;
                     let at=(py*w as usize+px)*4;
-                    pixels[at..at+4].copy_from_slice(&[152,8,8,255]); // Menu red #980808
+                    pixels[at..at+4].copy_from_slice(&[224,204,128,255]); // Pale gold, legible on the red menu
                 }}
             }
         }
     }
     (w,h,pixels)
+}
+
+fn version_rect(w:i32,h:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32)->(f32,f32,f32,f32){
+    let sx=vw as f32/640.0;
+    let sy=vh as f32/400.0;
+    (x0 as f32+6.0*sx,(ch-y0-vh) as f32+4.0*sy,w as f32*sx/2.0,h as f32*sy/2.0)
 }
 
 #[derive(Clone,Copy)]
@@ -548,7 +546,9 @@ impl MenuOverlay {
             }
         }
     }
-    pub unsafe fn draw(&mut self,gl:&Gl,lfb:&Program,cw:i32,ch:i32){
+    pub unsafe fn draw(&mut self,gl:&Gl,lfb:&Program,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
+        let phase=crate::scorched_pad::visual_phase();
+        if !matches!(phase,0|5)||vw<=0||vh<=0{return;}
         if !self.visible||self.bitmap.is_empty()||self.width<=0{return;}
         unsafe {
             if self.tex==0 {
@@ -575,16 +575,10 @@ impl MenuOverlay {
             (gl.Uniform1i)(lfb.loc("uImg"),0);
             (gl.Uniform1i)(lfb.loc("uChroma"),0);
             (gl.Uniform2f)(lfb.loc("uScreen"),cw as f32,ch as f32);
-            // Draw the original pixel font at 2/3 of its previous screen size
-            // (14 px -> 9 px high) for a subtler bottom-right signature.
-            // Keep the bitmap/glyphs intact and sample with GL_NEAREST: no blur.
-            // Anchor to the presentation surface, never the original 4:3 image.
-            let small_w=(self.width*2)/3;
-            let small_h=(self.height*2)/3;
-            let left=(cw-small_w-14).max(0) as f32;
-            let top=(ch-small_h-12).max(0) as f32;
-            (gl.Uniform4f)(lfb.loc("uRect"),left,top,
-                left+small_w as f32,top+small_h as f32);
+            // Match the Matrox 640x400 logical overlay coordinates. OpenGL
+            // y0 is bottom-based; the LFB quad uses a top-based coordinate.
+            let (left,top,small_w,small_h)=version_rect(self.width,self.height,ch,x0,y0,vw,vh);
+            (gl.Uniform4f)(lfb.loc("uRect"),left,top,left+small_w,top+small_h);
             (gl.DrawArrays)(0x0005,0,4);
             (gl.Disable)(BLEND);
         }
@@ -593,6 +587,13 @@ impl MenuOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn top_left_version_stays_inside_centered_viewport() {
+        for (x,y,w,h,ch) in [(240,0,1440,1080,1080),(0,60,640,480,600)] {
+            let (l,t,sw,sh)=version_rect(360,14,ch,x,y,w,h);
+            assert!(l>x as f32&&t>(ch-y-h) as f32);
+            assert!(l+sw<(x+w) as f32&&t+sh<(ch-y) as f32);
+        }
+    }
     #[test] fn normalize_only_proven_nonflight_padding() {
         for phase in [0,1,3,4] {
             assert!(padded_400(phase,[true;4],[true;2]));
@@ -633,7 +634,7 @@ mod tests {
         assert_eq!(menu_icons(0.0,0.0,1.0,1.0),0);
     }
 }
-''', encoding="utf-8")
+'''.replace("__SCORCHED_VERSION_GLYPHS__",rust_glyphs), encoding="utf-8")
     replace("render/mod.rs", "mod frame;", "mod frame;\nmod menu_overlay;")
     replace("render/mod.rs",
             "    spent: [std::time::Duration; 5],",
@@ -696,7 +697,7 @@ mod tests {
             if !padded { break; }
             crop=(self.oh/12) as i32;
             }
-            overlay.draw(gl, lfb, cw, ch);
+            overlay.draw(gl, lfb, cw, ch, x0, y0, vw, vh);
             crate::gl::check(gl, "in the frame");""")
 
     # The exact same C input adapter used by Matrox is linked as a private

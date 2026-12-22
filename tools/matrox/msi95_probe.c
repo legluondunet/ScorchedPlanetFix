@@ -19,6 +19,7 @@ int _fltused = 0; /* MSVC x86 floating-point support marker; no CRT */
 #include "msi_gpu_pilot_storage.h"
 #include "../input/scorched_pad_session.h"
 #include "../input/scorched_pointer.h"
+#include "../input/scorched_menu_version.h"
 typedef unsigned char BYTE;
 typedef unsigned short WORD;
 typedef unsigned int DWORD;
@@ -1277,6 +1278,24 @@ static void vk_report(const char *message,int code){
 static void vk_stop(void){
     matrox_vk_close();g_vk_active=0;
 }
+static unsigned pad_menu_evidence(void);
+static ScVersionVisibility g_version_visibility;
+static char g_version_label[SC_VERSION_MAX+1];
+static WORD g_version_frame[640u*400u];
+static const WORD *version_pixels(void){
+    if(!g_initialized||!g_color||g_info.msiColor.BytesPerPixel!=2||
+       g_info.msiColor.Pitch!=1280||g_info.msiColor.MemSize!=512000||
+       !g_version_label[0])return (const WORD*)g_color;
+    unsigned phase=sc_pad_session_visual_phase();
+    unsigned previous=g_version_visibility.visible;
+    unsigned icons=(phase==0u||phase==5u)?pad_menu_evidence():0;
+    unsigned visible=sc_version_visible(&g_version_visibility,phase,icons);
+    if(visible!=previous)logtext(visible?"MENU_VERSION visible=1":"MENU_VERSION visible=0");
+    if(!visible)return (const WORD*)g_color;
+    msi_gpu_native_copy((BYTE*)g_version_frame,(const BYTE*)g_color);
+    sc_version_paint(g_version_frame,g_version_label);
+    return g_version_frame;
+}
 static void preview_blit(HDC dc){
     if(!g_initialized || !g_color || !dc || !g_info.msiColor.pMem)return;
     if(g_info.msiColor.BytesPerPixel!=2 || g_info.msiColor.Pitch<=0)return;
@@ -1319,6 +1338,7 @@ static void preview_blit(HDC dc){
      * native dimensions or F12 diagnostic layers.
      * Restore borrowed DC state even on error; retry the original blit
      * if the platform rejects the optional HALFTONE operation. */
+    const WORD *pixels=version_pixels();
     int result=0;
     int scaled=dstw!=(int)w || dsth!=(int)h;
     int smooth=g_presentation_smooth_enabled && !g_presentation_smooth_failed && scaled;
@@ -1327,7 +1347,7 @@ static void preview_blit(HDC dc){
         POINT oldorigin;
         if(oldmode){
             if(SetBrushOrgEx(dc,0,0,&oldorigin)){
-                result=StretchDIBits(dc,dx,dy,dstw,dsth,0,0,(int)w,(int)h,g_color,&bi,DIB_RGB_COLORS,SRCCOPY);
+                result=StretchDIBits(dc,dx,dy,dstw,dsth,0,0,(int)w,(int)h,pixels,&bi,DIB_RGB_COLORS,SRCCOPY);
                 SetBrushOrgEx(dc,oldorigin.x,oldorigin.y,NULL);
             }
             SetStretchBltMode(dc,oldmode);
@@ -1343,7 +1363,7 @@ static void preview_blit(HDC dc){
         }
     }
     if(!smooth || g_presentation_smooth_failed)
-        result=StretchDIBits(dc,dx,dy,dstw,dsth,0,0,(int)w,(int)h,g_color,&bi,DIB_RGB_COLORS,SRCCOPY);
+        result=StretchDIBits(dc,dx,dy,dstw,dsth,0,0,(int)w,(int)h,pixels,&bi,DIB_RGB_COLORS,SRCCOPY);
     if(result==0 || (unsigned)result==GDI_ERROR){
         g_preview_failures++;
         if(g_preview_failures<=3)logtext("PREVIEW_GDI StretchDIBits FAILED");
@@ -1692,7 +1712,7 @@ static void preview_present(void){
     }
     if(g_vk_active){
         DWORD t=GetTickCount();
-        int status=matrox_vk_present((const WORD*)g_color,(DWORD)g_info.msiColor.Pitch);
+        int status=matrox_vk_present(version_pixels(),(DWORD)g_info.msiColor.Pitch);
         g_vk_ms+=GetTickCount()-t;
         if(status==0){g_vk_frames++;g_preview_presented++;g_vk_retry_streak=0;}
         else if(status==2){g_vk_skipped++;}
@@ -3098,6 +3118,10 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
       buf[n]=0;logtext(buf);
     }
     if(g_initialized)clean();
+    g_version_visibility=(ScVersionVisibility){0};
+    g_version_label[0]=0;
+    {DWORD n=GetEnvironmentVariableA("SCORCHED_FIX_SIGNATURE",g_version_label,sizeof(g_version_label));
+     if(!n||n>=sizeof(g_version_label))g_version_label[0]=0;}
     g_boot_tick=GetTickCount();
     g_raster_ms=g_preview_ms=g_state_ms=0;
     g_last_triangle_tick=g_boot_tick;
