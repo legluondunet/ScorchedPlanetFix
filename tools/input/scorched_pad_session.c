@@ -8,7 +8,7 @@
 #include "scorched_pointer.h"
 
 static ScSdl3 pad;
-static unsigned attempted,reported,last_id,last_armed,last_focus;
+static unsigned attempted,reported,last_id,last_armed,last_focus,swap_fire_accel;
 static wchar_t runtime_path[1024];
 static ScWinmmPort native_port;
 static unsigned native_selection_attempted;
@@ -132,6 +132,9 @@ void sc_pad_session_begin(ScPadReport report){
         if(!sc_sdl3_init(&pad,runtime_path)){
             note(report,"init_failed",0,edges);return;
         }
+        wchar_t swapped[4]={0};
+        swap_fire_accel=GetEnvironmentVariableW(L"SCORCHED_PAD_SWAP_FIRE_ACCEL",swapped,4)==1u&&swapped[0]==L'1';
+        note(report,swap_fire_accel?"layout_cross_accel_r2_fire":"layout_r2_accel_cross_fire",0,edges);
         note(report,"ready",0,edges);
 }
 void sc_pad_session_begin_early(ScPadReport report){
@@ -213,7 +216,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     refresh_engine_phase(report);
     if(!sc_sdl3_poll(&pad,foreground,&edges)){
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};
-        if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,&sc_layout_native_map);
+        if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,sc_layout_button_map(swap_fire_accel));
         return;
     }
     unsigned usable=foreground&&pad.state.armed&&native_route_active&&binding_live;
@@ -235,7 +238,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     if(native_port.reserved){
         ScPadState native=sc_layout_native(&pad.state);
-        sc_winmm_update(&native_port,pad.id!=0,menu_rearm||(engine_state?!context_flight():menu_active)?NULL:&native,&sc_layout_native_map);
+        sc_winmm_update(&native_port,pad.id!=0,menu_rearm||(engine_state?!context_flight():menu_active)?NULL:&native,sc_layout_button_map(swap_fire_accel));
         if(native_waiting&&pad.id){
             native_waiting=0;
             note(report,"native_hotplug_ready",pad.id,(ScPadEdges){0});
@@ -384,7 +387,7 @@ int sc_pad_session_select_native(unsigned slot,ScPadReport report){
     unsigned connected=pad.id!=0;
     if(!sc_sdl3_poll(&pad,0,&edges)||!connected)return 0;
     if(!sc_winmm_reserve(&native_port,slot))return 0;
-    sc_winmm_update(&native_port,connected,&pad.state,&sc_layout_native_map);
+    sc_winmm_update(&native_port,connected,&pad.state,sc_layout_button_map(swap_fire_accel));
     note(report,"native_selected",pad.id,(ScPadEdges){0});
     return 1;
 }
@@ -648,5 +651,5 @@ void sc_pad_session_stop(ScPadReport report){
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
-    attempted=reported=last_id=last_armed=last_focus=0;
+    attempted=reported=last_id=last_armed=last_focus=swap_fire_accel=0;
 }

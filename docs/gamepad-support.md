@@ -340,3 +340,16 @@ with id=1 indicates successful installation (id=3 indicates a protection
 restoration failure); `controls_carousel_unavailable` means unsupported
 (id=0) or protection/cache error (id=2 or 4). Existing probe state events
 remain available. Native visual behavior requires physical validation.
+
+### Optional Cross acceleration / R2 fire trial
+
+Launch with `SCORCHED_PAD_SWAP_FIRE_ACCEL=1` to swap only the two
+continuous gameplay actions, for both 3dfx and Matrox. Cross/A accelerates
+while held; release and press it again to deliver the second native
+acceleration press to the original boost logic. R2/RT fires while held.
+Steering and fire/acceleration remain independent. Other actions,
+Cross menu click and movie/briefing confirmation, keyboard controls and
+default bindings are unchanged. The environment is read once per SDL
+session and the journal reports the selected layout. Without the variable,
+the previously validated R2 acceleration / Cross fire remains active.
+Physical turbo behavior requires in-game confirmation.

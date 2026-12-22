@@ -37,6 +37,22 @@ int main(void){
     assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==1);
     p.physical=SP_UP;native=sc_layout_native(&p);
     assert(sc_legacy_snapshot(&native,&sc_layout_native_map,&value)&&value.buttons==0);
+    /* Alternate native mapping: keep R2 held while steering and
+     * deliver two distinct Cross acceleration edges (1,3,1,3,1). */
+    const ScLegacyButtonMap *swapped=sc_layout_button_map(1);
+    assert(sc_layout_button_map(0)==&sc_layout_native_map);
+    p.lx=32767;p.ly=-32768;p.analog=SP_RT;p.physical=0;
+    for(unsigned i=0;i<5;i++){
+        p.physical=(i&1u)?SP_SOUTH:0;
+        native=sc_layout_native(&p);
+        assert(sc_legacy_snapshot(&native,swapped,&value));
+        assert(value.x==SC_JOY_MAX&&value.y==SC_JOY_MIN&&value.buttons==((i&1u)?3u:1u));
+    }
+    p.analog=0;p.physical=SP_SOUTH;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,swapped,&value)&&value.buttons==2);
+    p.armed=0;native=sc_layout_native(&p);
+    assert(sc_legacy_snapshot(&native,swapped,&value)&&value.buttons==0&&value.x==SC_JOY_CENTER);
+    p.armed=1;p.lx=p.ly=0;p.physical=0;
     ScPointerViewport v=sc_pointer_viewport(1536,960);
     assert(v.x==128&&v.y==0&&v.w==1280&&v.h==960);
     assert(sc_pointer_oem_coords(128,0,1536,960)==0);

@@ -534,12 +534,14 @@ static void test_intro(void){
 /* Engine phases repeat after New Game and subsequent missions. Only a
  * fresh Cross press may confirm a screen; neither held fire nor Square
  * can leak through any phase change, including native discovery polls. */
-static void test_engine_screens(void){
+static void test_engine_screens(unsigned swapped){
+    assert(SetEnvironmentVariableW(L"SCORCHED_PAD_SWAP_FIRE_ACCEL",swapped?L"1":NULL));
     DWORD phase=4;
     JOYINFOEX info={0};info.dwSize=sizeof(info);info.dwFlags=0x83;
     sample=(ScPadSample){.id=17};
     sc_pad_session_begin_game(fixture_window(),NULL);
     assert(binding_installed&&fixture_import_count()==1);
+    assert(swap_fire_accel==swapped);
     engine_state=&phase;
     DWORD control_mode=2;
     JOYCAPSA caps;
@@ -612,6 +614,19 @@ static void test_engine_screens(void){
     assert(control_mode==2); /* native polling does not write mode */
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(drop_down==enters&&control_mode==1&&engine_mode_owned);
+    /* Both layouts still isolate the native acceleration bit (2) from
+     * fire (1). Simultaneous steering and continuous fire remain intact. */
+    unsigned accel_edges=native_accel_reports;
+    for(unsigned i=0;i<5;i++){
+        sample.buttons=swapped?((i&1u)?SP_SOUTH:0):SP_SOUTH;
+        sample.rt=(swapped||(i&1u))?32767:0;
+        assert(fixture_import_poll(0,&info)==JOYERR_NOERROR);
+        assert(info.dwXpos==65534&&info.dwButtons==((i&1u)?3u:1u));
+    }
+    assert(native_accel_reports==accel_edges+4);
+    sample.buttons=0;sample.rt=0;
+    assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
+    assert(drop_down==enters&&pointer_down==clicks);
     /* Pending gameplay lock is discarded on transition to results. */
     sample.buttons=SP_RSTICK;sc_pad_session_tick(fixture_window(),NULL);
     assert(extra_pending&SP_RSTICK);
@@ -627,6 +642,8 @@ static void test_engine_screens(void){
     assert(drop_down==enters);
     assert(fixture_import_poll(0,&info)==JOYERR_NOERROR&&!info.dwButtons);
     sc_pad_session_stop(NULL);
+    assert(!swap_fire_accel);
+    assert(SetEnvironmentVariableW(L"SCORCHED_PAD_SWAP_FIRE_ACCEL",NULL));
 }
 
 /* No rendering while the actual game's phase-1 input loop waits. The
@@ -705,6 +722,7 @@ static void test_static_briefing(void){
 int main(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
+    assert(SetEnvironmentVariableW(L"SCORCHED_PAD_SWAP_FIRE_ACCEL",NULL));
     sc_pad_session_begin_early(NULL);
     assert(!initializations);
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",L"1"));
@@ -776,7 +794,8 @@ int main(void){
     test_controls_menu_operands();
     test_binding();
     test_intro();
-    test_engine_screens();
+    test_engine_screens(0);
+    test_engine_screens(1);
     test_static_briefing();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;
