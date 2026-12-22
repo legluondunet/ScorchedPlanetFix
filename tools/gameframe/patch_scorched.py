@@ -388,7 +388,7 @@ struct Renderer {""")
     # image, but no game artwork is copied into distributed artifacts.
     glyph_header=(Path(__file__).resolve().parents[1]/"input/scorched_menu_version.h").read_text(encoding="utf-8")
     glyph_entries=re.findall(r"'(.)',\{([0-9,]+)\}\}",glyph_header)
-    if len(glyph_entries)!=30:
+    if len(glyph_entries)!=33:
         raise RuntimeError("Unexpected shared version glyph table")
     rust_glyphs="\n        ".join(f"'{c}'=>[{rows}]," for c,rows in glyph_entries)
     (ROOT / "render" / "menu_overlay.rs").write_text(r'''//! Menu-only presentation overlay. Nothing written into original game buffers.
@@ -430,7 +430,9 @@ fn text_image(text:&str)->(i32,i32,Vec<u8>){
 fn version_rect(w:i32,h:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32)->(f32,f32,f32,f32){
     let sx=vw as f32/640.0;
     let sy=vh as f32/400.0;
-    (x0 as f32+6.0*sx,(ch-y0-vh) as f32+4.0*sy,w as f32*sx/2.0,h as f32*sy/2.0)
+    let sw=w as f32*sx/2.0;
+    let sh=h as f32*sy/2.0;
+    ((x0+vw) as f32-6.0*sx-sw,(ch-y0) as f32-4.0*sy-sh,sw,sh)
 }
 
 #[derive(Clone,Copy)]
@@ -587,11 +589,13 @@ impl MenuOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn top_left_version_stays_inside_centered_viewport() {
+    #[test] fn bottom_right_version_stays_inside_centered_viewport() {
         for (x,y,w,h,ch) in [(240,0,1440,1080,1080),(0,60,640,480,600)] {
             let (l,t,sw,sh)=version_rect(360,14,ch,x,y,w,h);
             assert!(l>x as f32&&t>(ch-y-h) as f32);
             assert!(l+sw<(x+w) as f32&&t+sh<(ch-y) as f32);
+            assert!(((x+w) as f32-l-sw-6.0*w as f32/640.0).abs()<0.01);
+            assert!(((ch-y) as f32-t-sh-4.0*h as f32/400.0).abs()<0.01);
         }
     }
     #[test] fn normalize_only_proven_nonflight_padding() {

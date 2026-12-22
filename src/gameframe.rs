@@ -281,7 +281,7 @@ fn configure_process_impl(command:&mut Command,game:&Path,session_id:&str,check_
     // Carry the launcher identity into the 32-bit renderer. Do not hardcode
     // the GameFrame source commit or an old release version as the UI identity.
     command.env("SCORCHED_FIX_SIGNATURE",format!(
-        "ScorchedPlanetFix {}-{}",env!("CARGO_PKG_VERSION"),env!("SCORCHED_COMMIT")));
+        "ScorchedPlanetFix {}-{} - 3DFX",env!("CARGO_PKG_VERSION"),env!("SCORCHED_COMMIT")));
     command.env("SCORCHED_FIX_SESSION_ID",session_id);
     // The pinned Scorched-only GameFrame shim checks this flag before ANY
     // file or stderr log write. No renderer log for the normal Log=0 mode.
@@ -393,7 +393,7 @@ mod tests{
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_FIX_LOG"
             && val==Some(std::ffi::OsStr::new("1"))));
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_FIX_SIGNATURE"
-            && val.is_some_and(|s|s.to_string_lossy().starts_with(concat!("ScorchedPlanetFix ", env!("CARGO_PKG_VERSION"), "-")))));
+            && val.is_some_and(|s|{let v=s.to_string_lossy(); v.starts_with(concat!("ScorchedPlanetFix ", env!("CARGO_PKG_VERSION"), "-")) && v.ends_with(" - 3DFX")})));
         // First verified launch overrides default Log=0 without changing it.
         fs::write(base.join("ScorchedPlanetFix.ini"),b"[Debug]\nLog=0\n").unwrap();
         configure_process(&mut cmd,&root,"first-play",true,|_|{}).unwrap();

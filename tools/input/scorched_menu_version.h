@@ -4,13 +4,16 @@
 #ifndef SCORCHED_MENU_VERSION_H
 #define SCORCHED_MENU_VERSION_H
 #include <stdint.h>
-enum { SC_VERSION_X=6, SC_VERSION_Y=4, SC_VERSION_MAX=72 };
+enum { SC_VERSION_MARGIN_X=6, SC_VERSION_Y=389, SC_VERSION_MAX=72 };
 #define SC_VERSION_RGB565 0xe670u /* pale gold, RGB 224/204/128 */
 typedef struct { char c; unsigned char rows[7]; } ScVersionGlyph;
 static const ScVersionGlyph sc_version_glyphs[]={
     {'S',{14,17,16,14,1,17,14}},
     {'P',{30,17,17,30,16,16,16}},
     {'F',{31,16,16,30,16,16,16}},
+    {'D',{30,17,17,17,17,17,30}},
+    {'X',{17,17,10,4,10,17,17}},
+    {'M',{17,27,21,21,17,17,17}},
     {'c',{0,0,14,17,16,17,14}},
     {'o',{0,0,14,17,17,17,14}},
     {'r',{0,0,22,25,16,16,16}},
@@ -60,11 +63,14 @@ static inline unsigned sc_version_visible(ScVersionVisibility *s,unsigned phase,
 }
 /* Destination is a private 640x400 RGB565 presentation copy. */
 static inline void sc_version_paint(uint16_t *pixels,const char *label){
-    for(unsigned i=0;i<SC_VERSION_MAX&&label[i];i++){
+    unsigned len=0;
+    while(len<SC_VERSION_MAX&&label[len])++len;
+    unsigned left=640u-SC_VERSION_MARGIN_X-len*6u;
+    for(unsigned i=0;i<len;i++){
         const unsigned char *rows=sc_version_glyph(label[i]);
         for(unsigned y=0;y<7;y++)for(unsigned x=0;x<5;x++)
             if(rows[y]&(1u<<(4u-x)))
-                pixels[(SC_VERSION_Y+y)*640u+SC_VERSION_X+i*6u+x]=SC_VERSION_RGB565;
+                pixels[(SC_VERSION_Y+y)*640u+left+i*6u+x]=SC_VERSION_RGB565;
     }
 }
 #endif

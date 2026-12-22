@@ -75,7 +75,7 @@ if ((Get-FileHash (Join-Path $inputRoot "scorched_native_winmm.h") -Algorithm SH
 if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm_binding.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "b7a80664449d147e769b594a038a3d79866c21b3eeec250acc22d6c32ca40bfb") { throw "SDL3 WinMM binding source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_layout.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "2cb11c57cf843be27fa528f3832f92bd7b24228fe82166a11ddf4550b82b6e83") { throw "SDL3 active layout source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pointer.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "bdba2fd219072b107983db0b5df6eb4937218133f08ed1e842beb38a1e9d27ae") { throw "SDL3 pointer viewport source checksum mismatch" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_menu_version.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d60ffa4277e3a5509ab3f4d48ec103ec91626a0bb638581a5307f3fa1abccaad") { throw "Menu version source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_menu_version.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "61334839271a1740999197094f28ac902731b9ec9e63bb817815e1538c5c3497") { throw "Menu version source checksum mismatch" }
 $padObj = Join-Path $build "scorched_sdl3.obj"
 $padSessionObj = Join-Path $build "scorched_pad_session.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj
