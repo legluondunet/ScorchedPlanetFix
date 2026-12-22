@@ -14,10 +14,10 @@ typedef struct {
     ScGuideInit init;
     ScSdl3 *pad;
     ScPadReport report;
-    const volatile DWORD *texture,*background,*device,*submenu,*mode;
-    volatile DWORD *page;
+    const volatile DWORD *texture,*background,*submenu,*mode;
+    volatile DWORD *page,*device,*rotation_count,*rotation_delta;
     const char *volatile *keyboard,*joystick;
-    unsigned guide_enabled,guide_active,guide_device,guide_page,pending,old_mode,guide_close_requested;
+    unsigned guide_enabled,guide_active,guide_device,guide_page,old_mode,guide_close_requested;
     unsigned last_root_report,matrox;
     int guide_type;
     char guide_name[SC_CONTROLLER_LABEL_MAX+1];
@@ -97,18 +97,26 @@ static void sc_guide_draw(unsigned force){
     if(sc_status.report)sc_status.report("controls_guide_drawn",device,page,n,(unsigned)type);
 }
 static void WINAPI sc_guide_select(DWORD device){
-    sc_status.guide_device=device==1u;sc_status.guide_page=0;sc_status.pending=1;
+    unsigned selected=device==1u;
+    /* The carousel is only a visual selector now. A direct click is the
+     * only way to switch its model; schedule one native half-turn while
+     * the guide is open, so the matching device faces the user on return. */
+    if(*sc_status.device!=selected){
+        if(*sc_status.device<=1u){
+            *sc_status.rotation_delta=0x43340000u; /* 180.0f */
+            *sc_status.rotation_count=1u;
+        }
+        *sc_status.device=selected;
+    }
+    sc_status.guide_device=selected;sc_status.guide_page=0;
 }
 static void __cdecl sc_guide_rebuild(void){
     sc_status.init();
     if(*sc_status.page==1u){
-        if(!sc_status.guide_active){
-            if(!sc_status.pending){sc_status.guide_device=*sc_status.device==1u;sc_status.guide_page=0;}
-            sc_status.guide_active=1;sc_status.pending=0;
-        }
+        sc_status.guide_active=1;
         sc_guide_draw(1);
     }else {
-        sc_status.guide_active=sc_status.pending=sc_status.guide_close_requested=0;
+        sc_status.guide_active=sc_status.guide_close_requested=0;
         if(*sc_status.page==0u){
             if(sc_status.matrox){
                 DWORD tex=*sc_status.texture;
@@ -119,19 +127,20 @@ static void __cdecl sc_guide_rebuild(void){
         }
     }
 }
-static void WINAPI sc_guide_previous(void){
-    if(sc_status.guide_page)sc_status.guide_page--;
-    else *sc_status.page=0;
+static void sc_guide_turn(unsigned forward){
+    unsigned slot=*sc_status.page==1u?sc_status.guide_page+1u:0u;
+    unsigned next=sc_guide_cycle(sc_status.guide_device,slot,forward);
+    *sc_status.page=next?1u:0u;
+    sc_status.guide_page=next?next-1u:0u;
 }
-static void WINAPI sc_guide_next(void){
-    if(sc_status.guide_page+1u<sc_guide_count(sc_status.guide_device))sc_status.guide_page++;
-    else *sc_status.page=0;
-}
+static void WINAPI sc_guide_previous(void){sc_guide_turn(0);}
+static void WINAPI sc_guide_next(void){sc_guide_turn(1);}
 static void WINAPI sc_guide_no_op(void){}
 static DWORD WINAPI sc_guide_capture_mode(void){
     DWORD mode=*sc_status.mode;
     sc_status.old_mode=mode<=1u?mode:0;
-    sc_status.guide_active=sc_status.pending=sc_status.guide_page=sc_status.guide_close_requested=0;
+    sc_status.guide_active=sc_status.guide_page=sc_status.guide_close_requested=0;
+    sc_status.guide_device=sc_status.old_mode==1u;
     return mode;
 }
 static DWORD WINAPI sc_guide_save_mode(void){return sc_status.old_mode;}
@@ -225,7 +234,7 @@ static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsign
     sc_status.page=sc_game_range(base,size,p->device+0x1cu,sizeof(DWORD));
     if(!sc_status.texture||!sc_status.background||!sc_status.keyboard||!sc_status.joystick||
        !sc_status.page||!submenu)return 0;
-    sc_status.device=device;sc_status.submenu=submenu;sc_status.pad=pad;sc_status.report=report;sc_status.matrox=matrox;
+    sc_status.device=(volatile DWORD*)device;sc_status.submenu=submenu;sc_status.pad=pad;sc_status.report=report;sc_status.matrox=matrox;
     sc_status.font=(ScStatusFont)(uintptr_t)(base+p->font);
     sc_status.blit=(ScStatusBlit)(uintptr_t)(base+p->blit);
     unsigned result=sc_apply_carousel_plan(base,code,len,&plan.edits);
@@ -234,8 +243,10 @@ static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsign
     const ScGuideSites *sites=sc_guide_sites+(p-sc_status_profiles);
     sc_status.init=(ScGuideInit)(uintptr_t)(base+sites->init);
     sc_status.mode=sc_game_range(base,size,sites->mode,sizeof(DWORD));
+    sc_status.rotation_count=sc_game_range(base,size,sites->rotation_count,sizeof(DWORD));
+    sc_status.rotation_delta=sc_game_range(base,size,sites->rotation_delta,sizeof(DWORD));
     unsigned installed=0;
-    if(sc_status.mode&&sc_guide_patch_plan(p,code,len,(uint32_t)(uintptr_t)base,code_rva,
+    if(sc_status.mode&&sc_status.rotation_count&&sc_status.rotation_delta&&sc_guide_patch_plan(p,code,len,(uint32_t)(uintptr_t)base,code_rva,
             (uint32_t)(uintptr_t)&sc_guide_select,(uint32_t)(uintptr_t)&sc_guide_rebuild,
             (uint32_t)(uintptr_t)&sc_guide_previous,(uint32_t)(uintptr_t)&sc_guide_next,
             (uint32_t)(uintptr_t)&sc_guide_no_op,(uint32_t)(uintptr_t)&sc_guide_capture_mode,

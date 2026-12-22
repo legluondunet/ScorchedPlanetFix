@@ -33,6 +33,20 @@ int main(int argc,char **argv){
             }
         }
     }
+    /* Both device cycles include the icon panel and keep their selection.
+     * Reverse is the exact inverse of forward, including both boundaries. */
+    for(unsigned device=0;device<=1;device++){
+        unsigned n=sc_guide_count(device),slot=0;
+        for(unsigned i=1;i<=n;i++){slot=sc_guide_cycle(device,slot,1);assert(slot==i);}
+        assert(sc_guide_cycle(device,slot,1)==0);
+        slot=0;
+        for(unsigned i=n;i;i--){slot=sc_guide_cycle(device,slot,0);assert(slot==i);}
+        assert(sc_guide_cycle(device,slot,0)==0);
+        for(unsigned i=0;i<=n;i++){
+            assert(sc_guide_cycle(device,sc_guide_cycle(device,i,1),0)==i);
+            assert(sc_guide_cycle(device,sc_guide_cycle(device,i,0),1)==i);
+        }
+    }
     assert(!strcmp(sc_guide_button(sc_guide_pilot+1,1,5,SC_LANG_EN),"R2"));
     assert(!strcmp(sc_guide_button(sc_guide_pilot+5,1,5,SC_LANG_FR),"CROIX"));
     assert(!strcmp(sc_guide_button(sc_guide_pilot+5,1,0,SC_LANG_EN),"A"));
@@ -60,6 +74,14 @@ int main(int argc,char **argv){
         assert(!sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
                 0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,&guide));
         code[sites->icon-0x1000]^=1;
+        /* Also reject a mismatched native arrow press/release site. */
+        const unsigned arrow_sites[]={sites->down_left,sites->down_right,sites->root_left};
+        for(unsigned i=0;i<3;i++){
+            code[arrow_sites[i]-0x1000]^=1;
+            assert(!sc_guide_patch_plan(plan.profile,code,len,0x400000,0x1000,
+                    0x700000,0x700100,0x700200,0x700300,0x700400,0x700500,0x700600,&guide));
+            code[arrow_sites[i]-0x1000]^=1;
+        }
         ScCarouselPatch a=plan.edits.patch[0],b=plan.edits.patch[1];
         assert(b.length==4);
         if(plan.profile->matrox)assert(a.before==0xa1&&a.after==0xe8);

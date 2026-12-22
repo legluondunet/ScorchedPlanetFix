@@ -371,9 +371,12 @@ The native font fits a compact twelve-character status line. Clicking either
 model opens the corresponding read-only reference in the original panel.
 The joystick reference has three pages (pilot/fire, actions, menus); the
 keyboard and mouse default-controls reference has five pages, including
-the additional keys and graphics controls. The left/right arrows paginate
-and return to the selector at either end; Circle/B also returns to the
-selector. The active controller type determines PlayStation or Xbox
+the additional keys and graphics controls. The left/right arrows cycle
+through the selected device's icon screen and all its guide pages in
+both directions. Only clicking a model changes the selected device;
+the original arrow-press rotations are suppressed and release navigates
+once. Clicking a different model brings it forward when the icon screen
+returns. Circle/B also returns to the selector without changing device. The active controller type determines PlayStation or Xbox
 button names; no controller uses the Xbox 360 reference. Other logical
 controllers use Xbox-style names. Reference text uses English or French
 according to the native menu language (English fallback elsewhere).
