@@ -299,3 +299,21 @@ Keep NativeGamepadProbe=1 and verified SDL3 runtime requirements.
 Log the reason for an inactive native route in the launcher, and explicit
 native_not_authorized in the GameFrame log. No binding changes to Matrox
 or the approved layout. Real 3dfx validation remains pending.
+
+### Native controls-menu qualification
+
+Both renderer builds share a read-only probe of the original options submenu.
+It independently verifies the game input-mode variable and submenu dispatcher,
+then recognizes the options-entry initialization of the selected device,
+controls view and row. It does not write game memory, change controller mapping,
+hide any model, or alter the original menu yet. With logging enabled, look for:
+
+- `controls_menu_bound` (or `controls_menu_unavailable` on unrecognized games).
+- `controls_menu_state`: `id` = device (0 keyboard, 1 joystick, 2 mouse),
+  `held` = original view (0 selector, 1 table, 2 rebind),
+  `pressed` = original row/index, `released` = 1 (in controls).
+- `controls_menu_leave` on returning to another screen.
+
+Qualification: enter Controls, select keyboard and joystick, enter their
+command pages, navigate both pages and return to the device selector; repeat
+in both renderers. The existing controls and mouse navigation remain unchanged.

@@ -204,6 +204,20 @@ extern UINT fixture_import_count(void);
 extern MMRESULT fixture_import_caps(UINT_PTR,LPJOYCAPSA,UINT);
 extern MMRESULT fixture_import_poll(UINT,LPJOYINFOEX);
 extern BOOL fixture_import_peek(LPMSG,HWND,UINT,UINT,UINT);
+static void test_controls_menu_operands(void){
+    unsigned char code[37]={
+        0xa1,0x00,0x20,0x60,0x00,0xc7,0x05,0x00,0x20,0x60,0x00,2,0,0,0,
+        0xa3,0x00,0x30,0x60,0x00,0x33,0xc0,0xa3,0x1c,0x30,0x60,0x00,
+        0xa3,0x20,0x30,0x60,0x00,0xe8,0,0,0,0};
+    DWORD d=0,p=0,r=0;
+    assert(sc_controls_menu_operands(code,0x602000,&d,&p,&r));
+    assert(d==0x603000&&p==0x60301c&&r==0x603020);
+    assert(!sc_controls_menu_operands(code,0x602004,&d,&p,&r));
+    code[28]=0x24;
+    assert(!sc_controls_menu_operands(code,0x602000,&d,&p,&r));
+    code[28]=0x20;code[20]=0x90;
+    assert(!sc_controls_menu_operands(code,0x602000,&d,&p,&r));
+}
 static void test_binding(void){
     JOYCAPSA caps;
     JOYINFOEX info={0};
@@ -759,6 +773,7 @@ int main(void){
     sc_pad_session_stop(NULL);
     assert(initializations==3&&shutdowns==3);
     test_route();
+    test_controls_menu_operands();
     test_binding();
     test_intro();
     test_engine_screens();

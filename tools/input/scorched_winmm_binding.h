@@ -245,6 +245,58 @@ static const volatile DWORD *sc_find_game_submenu(unsigned char *base){
     }
     return (const volatile DWORD*)(uintptr_t)found;
 }
+/* Read-only native controls-menu probe. Match the options-entry
+ * initialization only after the actual input mode has independently
+ * been verified against the joystick poll. Never infer menu addresses
+ * from the renderer, language, or controller connection. */
+typedef struct {
+    const volatile DWORD *device,*page,*row;
+} ScControlsMenu;
+static int sc_controls_menu_operands(const unsigned char *p,DWORD mode,DWORD *device,DWORD *page,DWORD *row){
+    if(p[0]!=0xa1||sc_game_u32(p+1)!=mode||p[5]!=0xc7||p[6]!=0x05||
+       sc_game_u32(p+7)!=mode||sc_game_u32(p+11)!=2u||p[15]!=0xa3||
+       p[20]!=0x33||p[21]!=0xc0||p[22]!=0xa3||p[27]!=0xa3||
+       p[32]!=0xe8)return 0;
+    DWORD d=sc_game_u32(p+16),a=sc_game_u32(p+23),r=sc_game_u32(p+28);
+    if((d&3u)||a<=d||a-d!=0x1cu||r<=a||r-a!=4u||mode==d||mode==a||mode==r)return 0;
+    *device=d;*page=a;*row=r;
+    return 1;
+}
+static ScControlsMenu sc_find_controls_menu(unsigned char *base,const volatile DWORD *mode){
+    ScControlsMenu result={0};
+    if(!base||!mode)return result;
+    IMAGE_DOS_HEADER *dos=sc_game_range(base,4096,0,sizeof(*dos));
+    if(!dos||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<64||
+       dos->e_lfanew>4096-(LONG)sizeof(IMAGE_NT_HEADERS32))return result;
+    IMAGE_NT_HEADERS32 *nt=sc_game_range(base,4096,(DWORD)dos->e_lfanew,sizeof(*nt));
+    if(!nt||nt->Signature!=IMAGE_NT_SIGNATURE||nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_I386||
+       nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC||
+       nt->FileHeader.SizeOfOptionalHeader<sizeof(IMAGE_OPTIONAL_HEADER32))return result;
+    DWORD size=nt->OptionalHeader.SizeOfImage;
+    DWORD sections=(DWORD)dos->e_lfanew+4u+sizeof(IMAGE_FILE_HEADER)+nt->FileHeader.SizeOfOptionalHeader;
+    IMAGE_SECTION_HEADER *first=sc_game_range(base,4096,sections,sizeof(*first));
+    if(!first||!(first->Characteristics&IMAGE_SCN_CNT_CODE)||
+       !(first->Characteristics&IMAGE_SCN_MEM_EXECUTE)||
+       first->VirtualAddress!=nt->OptionalHeader.BaseOfCode)return result;
+    DWORD lo=first->VirtualAddress,length=first->Misc.VirtualSize;
+    if(size<4096||size>32u*1024u*1024u||length<37u||length>0x200000u)return result;
+    const unsigned char *code=sc_game_range(base,size,lo,length);
+    if(!code)return result;
+    DWORD image=(DWORD)(uintptr_t)base;
+    for(DWORD i=0;i<=length-37u;i++){
+        DWORD device,page,row;
+        if(!sc_controls_menu_operands(code+i,(DWORD)(uintptr_t)mode,&device,&page,&row))continue;
+        if(result.device||device<image||!sc_game_range(base,size,device-image,0x24u))
+            return (ScControlsMenu){0};
+        MEMORY_BASIC_INFORMATION m;
+        if(VirtualQuery((void*)(uintptr_t)device,&m,sizeof(m))!=sizeof(m)||
+           m.Type!=MEM_IMAGE||(m.Protect!=PAGE_READWRITE&&m.Protect!=PAGE_WRITECOPY))
+            return (ScControlsMenu){0};
+        result=(ScControlsMenu){(const volatile DWORD*)(uintptr_t)device,
+            (const volatile DWORD*)(uintptr_t)page,(const volatile DWORD*)(uintptr_t)row};
+    }
+    return result;
+}
 /* All selected slots must occupy one ordinary data page. Check every
  * original pointer, restore protection and roll back on failure. Only
  * the game input thread changes its own executable's imports. */

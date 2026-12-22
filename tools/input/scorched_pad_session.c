@@ -47,6 +47,38 @@ unsigned sc_pad_session_visual_phase(void){
     return raw<=4u?raw:5u;
 }
 
+/* Qualify the original carousel/table transitions in both renderers.
+ * This probe remains independent of the SDL input route, writes no game
+ * memory and reports only changes while inside the controls submenu. */
+static void controls_menu_probe(ScPadReport report){
+    static unsigned searched,active,last_device,last_page,last_row;
+    static const volatile DWORD *submenu;
+    static ScControlsMenu menu;
+    if(!report)return;
+    unsigned phase=sc_pad_session_visual_phase();
+    if(phase==0u&&!searched){
+        searched=1;
+        HMODULE exe=GetModuleHandleW(NULL);
+        if(exe){
+            unsigned char *base=(unsigned char*)exe;
+            submenu=engine_submenu?engine_submenu:sc_find_game_submenu(base);
+            const volatile DWORD *mode=engine_control_mode?engine_control_mode:sc_find_game_control_mode(base);
+            if(submenu)menu=sc_find_controls_menu(base,mode);
+        }
+        report(menu.device?"controls_menu_bound":"controls_menu_unavailable",0,0,0,0);
+    }
+    if(phase!=0u||!menu.device||!submenu||*submenu!=2u){
+        if(active)report("controls_menu_leave",0,0,0,0);
+        active=0;return;
+    }
+    DWORD device=*menu.device,page=*menu.page,row=*menu.row;
+    if(device>2u||page>2u)return;
+    if(!active||device!=last_device||page!=last_page||row!=last_row){
+        report("controls_menu_state",device,page,row,1u);
+        last_device=device;last_page=page;last_row=row;active=1;
+    }
+}
+
 static unsigned context_menu(void){
     return menu_active&&(!engine_state||engine_phase==0u);
 }
@@ -273,6 +305,7 @@ static void weapon_step(HWND hwnd,unsigned extra,ScPadReport report){
 void sc_pad_session_outer_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    controls_menu_probe(report);
     sc_pad_session_tick(window,report);
     /* Let the native caller see the neutral release before restoring the
      * previous input mode on controller disconnection. */
