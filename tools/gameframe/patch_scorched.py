@@ -253,9 +253,135 @@ mod scorched_horizon_trial_tests {
 """)
 
 
+def apply_atmosphere_patch() -> None:
+    # Optional visual enhancement, not a claim about native Voodoo accuracy.
+    # Limit it to the three fog-enabled world states observed in test D.
+    replace("render/shaders.rs",
+            "uniform int uScorchedHorizon; // diagnostic-only false colours",
+            """uniform int uScorchedHorizon; // diagnostic-only false colours
+uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world""")
+    replace("render/shaders.rs",
+            "    if (uFog == 2) c = mix(c, uFogColor, fogTable(vOow) / 255.0);",
+            """    if (uFog == 2) {
+        float f = fogTable(vOow) / 255.0;
+        // A restrained, slightly warm neutral haze, not a global gamma lift.
+        // At maximum fog the terrain joins the same colour as the flat band.
+        const vec3 haze = vec3(48.0, 35.0, 30.0) / 255.0;
+        if (uScorchedAtmosphere == 1) {
+            c = haze;
+        } else if (uScorchedAtmosphere == 2 && uTexFn != 0 && uTexFn != 10) {
+            c = mix(c, haze, f * f);
+        } else {
+            c = mix(c, uFogColor, f);
+        }
+    }""")
+    replace("render/shaders.rs",
+            '"uFogColor", "uScorchedHorizon",',
+            '"uFogColor", "uScorchedHorizon", "uScorchedAtmosphere",')
+    replace("render/state.rs",
+            "        if fog == 2 {",
+            """        // Explicit diagnostic modes take precedence. Update the uniform
+        // on every draw while enabled so nothing leaks into the HUD or menus.
+        if scorched_atmosphere_enabled() {
+            let kind = if horizon == ScorchedHorizonTrial::Normal {
+                scorched_atmosphere_kind(s, fog)
+            } else { 0 };
+            (gl.Uniform1i)(p.loc("uScorchedAtmosphere"), kind);
+            scorched_atmosphere_log(kind);
+        }
+        if fog == 2 {""")
+    with (ROOT / "render/state.rs").open("a", encoding="utf-8") as out:
+        out.write(r"""
+
+// Launcher supplies this process-local value from [Features] in the root INI.
+fn scorched_atmosphere_from(value: &str) -> bool { value == "1" }
+
+fn scorched_atmosphere_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let enabled = scorched_atmosphere_from(
+            &std::env::var("SCORCHED_GLIDE_ENHANCED_ATMOSPHERE").unwrap_or_default());
+        crate::log::log!("SCORCHED_ATMOSPHERE enabled={}", enabled as u8);
+        enabled
+    })
+}
+
+fn scorched_atmosphere_kind(s: &State, effective_fog: i32) -> i32 {
+    // Black table fog, no depth test/write, original opaque world-draw
+    // combiner/blend/alpha setup. Never touch fog-free UI or other effects.
+    if effective_fog != 2 || s.fog_mode != 2 || s.fog_color & 0x00ff_ffff != 0 ||
+        s.depth_mode != DEPTHBUFFER_DISABLE || s.depth_mask || s.chroma ||
+        s.alpha_test != [5, 0] || s.blend != [1, 5, 4, 0] || s.tex_fn != 1 {
+        return 0;
+    }
+    if s.cc == [1, 0, 1, 2, 0] && s.constant == 0xff08_0808 && !s.uses_texture() {
+        1 // original flat RGB(8,8,8) horizon
+    } else if (s.cc == [3, 1, 0, 1, 0] || s.cc == [3, 1, 1, 1, 0]) && s.uses_texture() {
+        2 // textured world; shader also checks actual texture binding
+    } else { 0 }
+}
+
+fn scorched_atmosphere_log(kind: i32) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static SEEN: AtomicU8 = AtomicU8::new(0);
+    if kind == 0 { return; }
+    let bit = 1u8 << kind;
+    if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        crate::log::log!("SCORCHED_ATMOSPHERE matched={} haze=0x30231E",
+            if kind == 1 { "flat_horizon" } else { "textured_world" });
+    }
+}
+
+#[cfg(test)]
+mod scorched_atmosphere_tests {
+    use super::*;
+    #[test]
+    fn only_explicit_one_enables_enhancement() {
+        for value in ["", "0", "1", "true", "off", "2"] {
+            assert_eq!(scorched_atmosphere_from(value), value == "1");
+        }
+    }
+    #[test]
+    fn only_matching_black_fog_world_states_are_enhanced() {
+        let mut s = State::new(640, 480);
+        assert_eq!(scorched_atmosphere_kind(&s, 0), 0);
+        s.fog_mode = 2;
+        s.blend = [1, 5, 4, 0];
+        s.alpha_test = [5, 0];
+        s.cc = [1, 0, 1, 2, 0];
+        s.constant = 0xff08_0808;
+        assert_eq!(scorched_atmosphere_kind(&s, 2), 1);
+        assert_eq!(scorched_atmosphere_kind(&s, 0), 0);
+        s.constant = 0xff00_0000;
+        assert_eq!(scorched_atmosphere_kind(&s, 2), 0);
+        for cc in [[3, 1, 0, 1, 0], [3, 1, 1, 1, 0]] {
+            s.cc = cc;
+            assert_eq!(scorched_atmosphere_kind(&s, 2), 2);
+            s.fog_color = 0x0000_0001;
+            assert_eq!(scorched_atmosphere_kind(&s, 2), 0);
+            s.fog_color = 0;
+            s.chroma = true;
+            assert_eq!(scorched_atmosphere_kind(&s, 2), 0);
+            s.chroma = false;
+            s.depth_mask = true;
+            assert_eq!(scorched_atmosphere_kind(&s, 2), 0);
+            s.depth_mask = false;
+            s.blend = [1, 0, 1, 0];
+            assert_eq!(scorched_atmosphere_kind(&s, 2), 0);
+            s.blend = [1, 5, 4, 0];
+            s.fog_mode = 0;
+            assert_eq!(scorched_atmosphere_kind(&s, 2), 0);
+            s.fog_mode = 2;
+        }
+    }
+}
+""")
+
+
 def main() -> None:
     apply_fog_trial_patch()
     apply_horizon_trial_patch()
+    apply_atmosphere_patch()
     # Keep GameFrame's existing GLIDE_LOG output file and write a shared
     # session identifier as soon as the DLL initializes, even if rendering
     # fails before the menu probe starts. The launcher uses its own log.

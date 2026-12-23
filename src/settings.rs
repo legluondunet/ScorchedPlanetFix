@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Launcher-owned ScorchedPlanetFix.ini. The game's native splanet.ini is
-//! independent. [Graphics] applies to both renderers; [Matrox] and [Cheats]
+//! independent. [Graphics] applies to both renderers; [Features] contains optional
+//! enhancements; [Matrox] and [Cheats]
 //! retain their own feature namespaces. Legacy [scorch] FPSLimit is migrated.
 use std::fs::{self,OpenOptions};
 use std::io::Write;
@@ -10,6 +11,7 @@ const MAX_INI_SIZE:usize=256*1024;
 const OPTION_HELP_MARKER: &[u8] = b"; ScorchedPlanetFix option descriptions";
 const OPTION_HELP: &[u8] = b"; ScorchedPlanetFix option descriptions\r\n\
 ; [Graphics] FPSLimit: 0=unlimited, 1..240=maximum FPS for both renderers\r\n\
+; [Features] Enhanced3DFXAtmosphere: 0=original (default), 1=softer distant fog and horizon (3DFX only)\r\n\
 ; [Matrox] Dither: 0=off, 1=ordered dithering when requested by the game (Matrox only)\r\n\
 ; [Matrox] Icon01Opaque: 0=unchanged, 1=experimental original icon01 black background (signature-locked)\r\n\
 ; [Matrox] WorldBilinear: 0=1996 original nearest, 1=optional smooth opaque 3D world textures only\r\n\
@@ -31,6 +33,7 @@ impl MatroxRenderer{
 pub struct GameSettings{
     pub renderer:MatroxRenderer,
     pub fps_limit:u32,
+    pub enhanced_3dfx_atmosphere:bool,
     pub dither:bool,
     pub rgb888_lighting:bool,
     pub presentation_smooth:bool,
@@ -43,11 +46,11 @@ pub struct GameSettings{
     pub native_gamepad_probe:bool,
 }
 impl Default for GameSettings {
-    fn default()->Self{Self{fps_limit:DEFAULT_FPS,dither:false,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false}}
+    fn default()->Self{Self{fps_limit:DEFAULT_FPS,enhanced_3dfx_atmosphere:false,dither:false,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false}}
 }
 #[derive(Default)]
 struct Presence{
-    graphics:bool,matrox:bool,cheats:bool,
+    graphics:bool,matrox:bool,cheats:bool,features:bool,enhanced_3dfx_atmosphere:bool,
     graphics_fps:bool,legacy_fps:bool,dither:bool,icon01_opaque:bool,world_bilinear:bool,rgb888_lighting:bool,presentation_smooth:bool,renderer:bool,unlimited_fuel:bool,
     aliah:bool,fatal:bool,debug:bool,log:bool,
     legacy_value:Option<u32>,
@@ -94,6 +97,7 @@ fn section(line:&[u8])->u8{
     else if line.eq_ignore_ascii_case(b"[cheats]"){4}
     else if line.eq_ignore_ascii_case(b"[debug]"){5}
     else if line.eq_ignore_ascii_case(b"[input]"){6}
+    else if line.eq_ignore_ascii_case(b"[features]"){7}
     else {0}
 }
 fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
@@ -106,7 +110,7 @@ fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
         if line.is_empty()||line.starts_with(b";")||line.starts_with(b"#"){continue;}
         if line.starts_with(b"[")&&line.ends_with(b"]"){
             current=section(line);
-            match current{1=>seen.graphics=true,3=>seen.matrox=true,4=>seen.cheats=true,5=>seen.debug=true,_=>{}}
+            match current{1=>seen.graphics=true,3=>seen.matrox=true,4=>seen.cheats=true,5=>seen.debug=true,7=>seen.features=true,_=>{}}
             continue;
         }
         let Some((name,value))=key(line) else {continue};
@@ -171,6 +175,11 @@ fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
                 seen.native_gamepad_probe=true;
                 result.native_gamepad_probe=switch(value,"[Input] NativeGamepadProbe")?;
             },
+            7 if name.eq_ignore_ascii_case(b"Enhanced3DFXAtmosphere")=>{
+                if seen.enhanced_3dfx_atmosphere{return Err("INI: duplicate [Features] Enhanced3DFXAtmosphere".into());}
+                seen.enhanced_3dfx_atmosphere=true;
+                result.enhanced_3dfx_atmosphere=switch(value,"[Features] Enhanced3DFXAtmosphere")?;
+            },
             _=>{},
         }
     }
@@ -187,6 +196,10 @@ fn append(out:&mut Vec<u8>,line:&[u8]){
     if !out.is_empty()&&!out.ends_with(b"\n"){out.extend_from_slice(b"\r\n");}
     out.extend_from_slice(line);out.extend_from_slice(b"\r\n");
 }
+fn append_atmosphere(out:&mut Vec<u8>){
+    append(out,b"; Experimental 3DFX-only distant fog and horizon enhancement; 0=original, 1=enabled");
+    append(out,b"Enhanced3DFXAtmosphere=0");
+}
 /// Create missing defaults and migrate the former [scorch] FPSLimit to
 /// [Graphics], preserving the actual player choice, comments, unrelated
 /// sections, and arbitrary legacy non-UTF8 bytes. Called only in verified
@@ -196,6 +209,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let original=existing.as_deref().unwrap_or(crate::layout::INI_EXAMPLE.as_bytes());
     let (before,seen)=parse(original)?;
     let add_fps=!seen.graphics_fps;
+    let add_atmosphere=!seen.enhanced_3dfx_atmosphere;
     let add_dither=matrox&&!seen.dither;
     let add_rgb888=matrox&&!seen.rgb888_lighting;
     let add_smooth=matrox&&!seen.presentation_smooth;
@@ -208,12 +222,13 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let add_log=!seen.log;
     let add_descriptions=!original.windows(OPTION_HELP_MARKER.len())
         .any(|slice|slice==OPTION_HELP_MARKER);
-    if existing.is_some()&&!add_descriptions&&!add_fps&&!add_dither&&!add_rgb888&&!add_smooth&&!add_renderer&&!add_icon01_opaque&&!add_world_bilinear&&!add_fuel&&!add_aliah&&!add_fatal&&!add_log&&!seen.legacy_fps{return Ok(());}
+    if existing.is_some()&&!add_descriptions&&!add_fps&&!add_atmosphere&&!add_dither&&!add_rgb888&&!add_smooth&&!add_renderer&&!add_icon01_opaque&&!add_world_bilinear&&!add_fuel&&!add_aliah&&!add_fatal&&!add_log&&!seen.legacy_fps{return Ok(());}
     let fpsline=format!("FPSLimit={}",before.fps_limit);
     let mut out=Vec::with_capacity(original.len()+OPTION_HELP.len()+160);
     if add_descriptions {out.extend_from_slice(OPTION_HELP);}
     let mut current=0u8;
     let mut did_fps=false;
+    let mut did_atmosphere=false;
     let mut did_dither=false;
     let mut did_rgb888=false;
     let mut did_smooth=false;
@@ -226,6 +241,9 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let mut did_log=false;
     let mut finish=|old:u8,out:&mut Vec<u8>|{
         if old==1&&add_fps&&!did_fps{append(out,fpsline.as_bytes());did_fps=true;}
+        if old==7&&add_atmosphere&&!did_atmosphere{
+            append_atmosphere(out);did_atmosphere=true;
+        }
         if old==3&&add_dither&&!did_dither{append(out,b"Dither=0");did_dither=true;}
         if old==3&&add_rgb888&&!did_rgb888{append(out,b"; Experimental RGB888 /256 lighting; 0=legacy, 1=experimental");append(out,b"RGB888Lighting=0");did_rgb888=true;}
         if old==3&&add_renderer&&!did_renderer{append(out,b"; Experimental GPU presentation: software (default), auto, vulkan; GDI fallback");append(out,b"Renderer=software");did_renderer=true;}
@@ -262,6 +280,8 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     finish(current,&mut out);
     if !seen.graphics{append(&mut out,b"[Graphics]");}
     if add_fps&&!did_fps{append(&mut out,fpsline.as_bytes());}
+    if !seen.features{append(&mut out,b"[Features]");}
+    if add_atmosphere&&!did_atmosphere{append_atmosphere(&mut out);}
     if matrox&&!seen.matrox{append(&mut out,b"[matrox]");}
     if add_dither&&!did_dither{append(&mut out,b"Dither=0");}
     if add_rgb888&&!did_rgb888{append(&mut out,b"; Experimental RGB888 /256 lighting; 0=legacy, 1=experimental");append(&mut out,b"RGB888Lighting=0");}
@@ -341,7 +361,7 @@ mod tests{
     fn graphics_fps_and_matrox_dither_and_cheat_are_separate(){
         let data=b"[Graphics]\nFPSLimit=120\n[matrox]\nDither=1\n[Cheats]\nUnlimitedFuel=1\nALIAH=1\nFATAL=1\n";
         assert_eq!(parse(data).unwrap().0,GameSettings{
-            fps_limit:120,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:true,aliah:true,fatal:true,log:false,native_gamepad_probe:false});
+            fps_limit:120,enhanced_3dfx_atmosphere:false,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:true,aliah:true,fatal:true,log:false,native_gamepad_probe:false});
         assert_eq!(parse(b"[Graphics]\nFPSLimit=0\n").unwrap().0.fps_limit,0);
         assert!(parse(b"[Graphics]\nFPSLimit=-1").is_err());
         assert!(parse(b"[Graphics]\nFPSLimit=241").is_err());
@@ -380,6 +400,31 @@ mod tests{
         assert!(parse(b"[Debug]\nLog=0\nlog=1").is_err());
     }
     #[test]
+    fn optional_atmosphere_defaults_and_migration(){
+        assert!(!parse(b"").unwrap().0.enhanced_3dfx_atmosphere);
+        assert!(parse(b"[features]\nenhanced3dfxatmosphere=1").unwrap().0.enhanced_3dfx_atmosphere);
+        assert!(!parse(b"[Matrox]\nEnhanced3DFXAtmosphere=1").unwrap().0.enhanced_3dfx_atmosphere);
+        assert!(parse(b"[Features]\nEnhanced3DFXAtmosphere=2").is_err());
+        assert!(parse(b"[Features]\nEnhanced3DFXAtmosphere=1\nEnhanced3DFXAtmosphere=0").is_err());
+        let p=fixture();let ini=p.join("ScorchedPlanetFix.ini");
+        for matrox in [false,true]{
+            fs::write(&ini,b"[Features]\nUserKey=preserve\n[Graphics]\nFPSLimit=45\n").unwrap();
+            ensure_defaults(&ini,matrox).unwrap();
+            let content=fs::read_to_string(&ini).unwrap();
+            assert_eq!(content.lines().filter(|l| l.trim()=="[Features]").count(),1);
+            assert_eq!(content.matches("Enhanced3DFXAtmosphere=0").count(),1);
+            assert!(content.contains("UserKey=preserve"));
+            assert!(!read_settings(&ini).unwrap().enhanced_3dfx_atmosphere);
+            assert_eq!(read_settings(&ini).unwrap().fps_limit,45);
+            fs::write(&ini,content.replace("Enhanced3DFXAtmosphere=0","Enhanced3DFXAtmosphere=1")).unwrap();
+            let enabled=fs::read(&ini).unwrap();
+            ensure_defaults(&ini,matrox).unwrap();
+            assert_eq!(fs::read(&ini).unwrap(),enabled);
+            assert!(read_settings(&ini).unwrap().enhanced_3dfx_atmosphere);
+        }
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
     fn legacy_fps_migrates_without_losing_player_values(){
         let p=fixture();let ini=p.join("ScorchedPlanetFix.ini");
         let original=b"[scorch]\r\nlanguage=2\r\nFPSLimit=75\r\n[Other]\r\nnotes=\xff\r\n[Matrox]\r\nDither=1\r\n";
@@ -399,7 +444,7 @@ mod tests{
         assert!(out.windows(b"[Debug]".len()).any(|v|v==b"[Debug]"));
         assert!(out.windows(b"Log=0".len()).any(|v|v==b"Log=0"));
         assert_eq!(out.windows(b"FPSLimit=".len()).filter(|s|*s==b"FPSLimit=").count(),1);
-        assert_eq!(read_settings(&ini).unwrap(),GameSettings{fps_limit:75,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false});
+        assert_eq!(read_settings(&ini).unwrap(),GameSettings{fps_limit:75,enhanced_3dfx_atmosphere:false,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false});
         ensure_defaults(&ini,true).unwrap();
         assert_eq!(fs::read(&ini).unwrap(),out);
         fs::remove_dir_all(p).unwrap();
@@ -411,6 +456,8 @@ mod tests{
         let s=fs::read_to_string(&ini).unwrap();
         assert!(s.contains("[Graphics]\r\n"));
         assert!(s.contains("FPSLimit=60"));
+        assert!(s.contains("[Features]\r\n"));
+        assert!(s.contains("Enhanced3DFXAtmosphere=0"));
         assert!(s.contains("[Matrox]\r\n"));
         assert!(s.contains("Dither=0"));
         assert!(s.contains("RGB888Lighting=0"));

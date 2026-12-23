@@ -278,6 +278,8 @@ fn configure_process_impl(command:&mut Command,game:&Path,session_id:&str,check_
     let configured=settings::read_settings(&fixer_ini)?;
     command.env_remove("SCORCHED_GLIDE_FPS_60");
     command.env("SCORCHED_GLIDE_FPS_LIMIT",configured.fps_limit.to_string());
+    // INI is authoritative, even if an old environment variable was inherited.
+    command.env("SCORCHED_GLIDE_ENHANCED_ATMOSPHERE",if configured.enhanced_3dfx_atmosphere{"1"}else{"0"});
     // Carry the launcher identity into the 32-bit renderer. Do not hardcode
     // the GameFrame source commit or an old release version as the UI identity.
     command.env("SCORCHED_FIX_SIGNATURE",format!(
@@ -300,7 +302,7 @@ fn configure_process_impl(command:&mut Command,game:&Path,session_id:&str,check_
     }
     let prior=std::env::var("WINEDLLOVERRIDES").unwrap_or_default();
     command.env("WINEDLLOVERRIDES",format!("glide=n;{prior}"));
-    log(&format!("GAMEFRAME: backend=OpenGL, API=Glide 2.11, original=640x480, desktop={dw}x{dh} unchanged, 4:3 content={cw}x{ch} centered, one borderless native game HWND, cap={}fps (0=unlimited), override=glide=n", configured.fps_limit));
+    log(&format!("GAMEFRAME: backend=OpenGL, API=Glide 2.11, original=640x480, desktop={dw}x{dh} unchanged, 4:3 content={cw}x{ch} centered, one borderless native game HWND, cap={}fps (0=unlimited), Enhanced3DFXAtmosphere={}, override=glide=n", configured.fps_limit, configured.enhanced_3dfx_atmosphere as u8));
     Ok(())
 }
 
@@ -331,6 +333,22 @@ mod tests{
             && value==Some(std::ffi::OsStr::new("ci-unchecked-42"))));
         assert!(!game.exists(),"unchecked mode must not create game directory");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn atmosphere_is_controlled_by_ini_and_defaults_off(){
+        let root=fixture();
+        let game=root.join("game");
+        let ini=root.join("ScorchedPlanetFix.ini");
+        let mut command=Command::new(game.join("spvoodoo.exe"));
+        for (contents, expected) in [(None,"0"),(Some("[Features]\nEnhanced3DFXAtmosphere=1\n"),"1"),
+                                    (Some("[Features]\nEnhanced3DFXAtmosphere=0\n"),"0")]{
+            if let Some(contents)=contents{fs::write(&ini,contents).unwrap();}
+            configure_process_unchecked(&mut command,&game,"atmosphere-test",|_|{}).unwrap();
+            assert!(command.get_envs().any(|(key,value)|key=="SCORCHED_GLIDE_ENHANCED_ATMOSPHERE"
+                && value==Some(std::ffi::OsStr::new(expected))));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

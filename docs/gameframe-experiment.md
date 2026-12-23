@@ -244,3 +244,45 @@ RGB and alpha, and unchanged alpha/chroma discard. A physical screenshot
 is still needed. If blue confirms a native dark constant, a reference
 renderer comparison (or a deliberately optional enhancement, clearly not
 a compatibility fix) is preferable to silently changing the game's colours.
+
+
+### Test D result and optional atmosphere enhancement (December 23)
+
+Maintainer test `ScorchedPlanetFix(20261223-051200).log` and screenshot
+`image(20261223-051139).webp` from build #804 show the distant band in
+blue, confirming a native flat dark RGB source (rather than a black clear
+or missing geometry in that band). The fog-enabled state matches the
+flat constant RGB(8,8,8) and the two textured modulation states from
+test C. A Voodoo reference has not been established, so this is not
+evidence that the original renderer should render a brighter horizon.
+
+An explicitly optional aesthetic enhancement is now controlled by the
+root INI:
+
+```ini
+[Features]
+; Experimental 3DFX-only distant fog and horizon enhancement
+Enhanced3DFXAtmosphere=0
+```
+
+Set to 1 and restart for the A/B comparison. Use the ordinary launcher
+without either diagnostic variable (false-colour horizon diagnostics
+take precedence over the enhancement). Existing INIs gain the missing
+key on a normal verified launch and preserve existing settings. Both
+editions expose the key, but only the GameFrame launcher passes it on.
+
+The first experimental preset uses a restrained, slightly warm neutral
+haze (RGB 48,35,30) and a squared native table-fog factor. Only matching
+black table-fog world states are affected; fog curves remain monotonic,
+and fully fogged textured surfaces converge to the same colour as the
+matched flat distant band. No gamma, depth, blending, alpha, chroma,
+HUD or LFB presentation changes. The target colour is fixed, chosen for
+the observed starting mission; it is not sampled dynamically from sky
+textures, and other planets need visual validation. Default off.
+
+With `[Debug] Log=1`, the renderer logs `SCORCHED_ATMOSPHERE enabled=1`
+and a bounded first match for `flat_horizon` and `textured_world`. Local
+Mesa OpenGL 4.5 / GLSL 1.30 and 1.50 checks passed, including original
+pixels, full and intermediate fog, flat horizon, non-fog draw, missing
+texture, chroma and alpha-test cases. Rust configuration and world-state
+unit tests are included for Windows CI; physical game testing is pending.

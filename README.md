@@ -84,6 +84,23 @@ Additional commands:
 
 An older `game/glide.dll` from another wrapper or GameFrame build is replaced automatically after the game audit, with no permanent backup. The earlier DLL is held in `.glide-gameframe-rollback.tmp` solely until the new DLL is verified, then that temporary file is deleted. Any `glide.dll.bak` already present from an older installation is preserved without alteration (not silently deleted). `--verify` stays strictly read-only; symlinks and non-regular active DLL paths are not replaced.
 
+### Optional 3DFX atmosphere enhancement
+
+In the root `ScorchedPlanetFix.ini`:
+
+```ini
+[Features]
+Enhanced3DFXAtmosphere=0
+```
+
+Set this option to `1` for a softer distant fog and a less black horizon
+in the 3DFX/GameFrame edition; restart the game to apply changes. The
+default `0` preserves the original renderer behaviour. This is an
+experimental visual preference, not a verified Voodoo accuracy fix.
+It is ignored by Matrox and leaves the controller, display aspect ratio,
+HUD, menus and videos on their normal paths. Existing INIs receive the
+missing option automatically without resetting other values.
+
 ### Platforms
 
 The combined GameFrame build was validated by the maintainer on **Windows 11, Wine-staging and GE-Proton**. The v2.0.0 release candidate was separately exercised on native Windows 11 and Wine-staging 11.17, including installation, launch and verification. CI builds and checks the Windows x64 launcher and integrated x86 Glide DLL.
