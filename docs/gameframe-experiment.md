@@ -333,3 +333,38 @@ in the same scene under the same controller settings. Without an explicit
 trial, the old combined behaviour remains selectable but unvalidated;
 keep `EnhancedAtmosphere=0` for normal play. The 3DFX and Matrox
 renderers, input bindings, and 4:3 presentation are otherwise unchanged.
+
+### Test H: isolate stale colour-buffer contents (December 23)
+
+Test F (horizon-only) was rejected: the maintainer reported blocked movement
+and grey bird/building shadows, so the flat-colour predicate is too broad.
+Test G (fog-only, signature `bf11c546`) was also rejected: the supplied
+23-second recording shows persistent explosion rings and debris, frozen
+patches of scene, metallic tile patterns and black gaps. The cockpit still
+updates. Its accompanying log confirms `FogOnly` and the textured-world
+match, no reported GL error, and `clear:0` throughout the sampled mission
+intervals. A native no-clear frame can be legitimate if geometry covers
+it completely; the log alone does not establish a renderer bug or
+a causal connection to the RGB-only atmosphere change.
+
+Test H repeats G with exactly one additional, explicit diagnostic:
+clear the **back colour buffer only** to black before the first drawing
+command per swap while the verified game phase is 2. A native clear
+or earlier drawing command consumes the opportunity; do not erase
+the front buffer, change the depth buffer or alter the shader treatment.
+Use the same INI values as G (`[3DFX] EnhancedAtmosphere=1`,
+`[Debug] Log=1`):
+
+```bash
+env -u SCORCHED_GLIDE_FOG_TRIAL -u SCORCHED_GLIDE_HORIZON_TRIAL SCORCHED_GLIDE_ATMOSPHERE_TRIAL=fog-only SCORCHED_GLIDE_FRAME_CLEAR_TRIAL=color WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+Look for `SCORCHED_FRAME_CLEAR_TRIAL color_clears=...` in the session log
+and repeat the same mission through the late combat scene. If trails
+become black gaps, old colour pixels were involved but new geometry
+still fails to cover the screen. If trails remain, investigate the
+draw stream/textures instead. If the scene is entirely correct, repeat
+the comparison before treating a forced clear as a fix. Keep atmosphere
+disabled for normal play; clearing without the environment variable
+remains exactly as the game requested. Do not infer a movement/physics
+fix from this visual test. No Matrox or control changes.

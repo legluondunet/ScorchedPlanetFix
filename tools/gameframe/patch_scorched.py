@@ -416,10 +416,127 @@ mod scorched_atmosphere_tests {
 """)
 
 
+def apply_frame_clear_trial_patch() -> None:
+    # Test H: isolate stale colour-buffer pixels. Scorched normally requests
+    # no explicit clear during missions; leave that behaviour as the default.
+    replace("render/mod.rs", "struct Renderer {", r"""// Renderer-local, opt-in trial. No change to native Glide state or depth.
+struct ScorchedFrameClearTrial {
+    enabled: bool,
+    touched: bool,
+    clears: u64,
+}
+
+impl ScorchedFrameClearTrial {
+    fn new() -> Self {
+        let enabled = Self::enabled_from(
+            &std::env::var("SCORCHED_GLIDE_FRAME_CLEAR_TRIAL").unwrap_or_default());
+        if enabled {
+            log!("SCORCHED_FRAME_CLEAR_TRIAL mode=color scope=mission-back-buffer");
+        }
+        Self { enabled, touched: false, clears: 0 }
+    }
+
+    fn enabled_from(value: &str) -> bool { value == "color" }
+
+    fn reset(&mut self) { self.touched = false; }
+
+    fn note_native_clear(&mut self) { self.touched = true; }
+
+    // Consume the first drawing command even when ineligible. Never erase
+    // earlier LFB or geometry, a native clear, or the visible front buffer.
+    fn first_draw(&mut self, phase: u32, front: bool) -> bool {
+        if self.touched { return false; }
+        self.touched = true;
+        self.enabled && phase == 2 && !front
+    }
+}
+
+#[cfg(test)]
+mod scorched_frame_clear_tests {
+    use super::*;
+    fn trial(enabled: bool) -> ScorchedFrameClearTrial {
+        ScorchedFrameClearTrial { enabled, touched: false, clears: 0 }
+    }
+
+    #[test]
+    fn only_explicit_color_trial_and_first_mission_back_draw() {
+        for value in ["", "0", "1", "COLOR", "depth", "invalid"] {
+            assert!(!ScorchedFrameClearTrial::enabled_from(value));
+        }
+        assert!(ScorchedFrameClearTrial::enabled_from("color"));
+        assert!(!trial(false).first_draw(2, false));
+        for phase in [0, 1, 3, 4, 5] {
+            let mut t = trial(true);
+            assert!(!t.first_draw(phase, false));
+            assert!(!t.first_draw(2, false));
+        }
+        let mut t = trial(true);
+        assert!(t.first_draw(2, false));
+        assert!(!t.first_draw(2, false));
+        t.reset();
+        assert!(!t.first_draw(2, true));
+        assert!(!t.first_draw(2, false));
+        t.reset();
+        t.note_native_clear();
+        assert!(!t.first_draw(2, false));
+        t.reset();
+        assert!(t.first_draw(2, false));
+    }
+}
+
+struct Renderer {""")
+    replace("render/mod.rs",
+            "    dirty: bool,",
+            "    dirty: bool,\n    scorched_frame_clear: ScorchedFrameClearTrial,")
+    replace("render/mod.rs",
+            "        dirty: true,",
+            "        dirty: true,\n        scorched_frame_clear: ScorchedFrameClearTrial::new(),")
+    replace("render/mod.rs",
+            "    unsafe fn exec(&mut self, c: Cmd) {",
+            r"""    unsafe fn scorched_trial_before_command(&mut self, c: &Cmd) {
+        if !self.scorched_frame_clear.enabled { return; }
+        match c {
+            Cmd::Open { .. } | Cmd::Swap => self.scorched_frame_clear.reset(),
+            Cmd::Clear { .. } => self.scorched_frame_clear.note_native_clear(),
+            Cmd::Triangle(_) | Cmd::Line(_) | Cmd::Point(_) | Cmd::Lfb(_) => {
+                let Some(g) = &self.gpu else { return; };
+                let phase = crate::scorched_pad::visual_phase();
+                if self.scorched_frame_clear.first_draw(phase, g.frame.front) {
+                    // Must run before the first draw of this frame and after
+                    // the previous swap flushed its batch. Bind the intended
+                    // FBO, clear colour only, and reapply scene state before
+                    // the next draw. No depth clear or texture changes.
+                    if !self.batch.is_empty() { return; }
+                    unsafe {
+                        let gl = &g.gl;
+                        g.frame.bind_back(gl);
+                        (gl.Disable)(SCISSOR_TEST);
+                        (gl.ColorMask)(1, 1, 1, 1);
+                        (gl.ClearColor)(0.0, 0.0, 0.0, 1.0);
+                        (gl.Clear)(COLOR_BUFFER_BIT);
+                    }
+                    self.dirty = true;
+                    self.scorched_frame_clear.clears += 1;
+                    let count = self.scorched_frame_clear.clears;
+                    if count == 1 || count % 600 == 0 {
+                        log!("SCORCHED_FRAME_CLEAR_TRIAL color_clears={} frame={} phase={}",
+                            count, self.frames, phase);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    unsafe fn exec(&mut self, c: Cmd) {
+        unsafe { self.scorched_trial_before_command(&c) };""")
+
+
 def main() -> None:
     apply_fog_trial_patch()
     apply_horizon_trial_patch()
     apply_atmosphere_patch()
+    apply_frame_clear_trial_patch()
     # Keep GameFrame's existing GLIDE_LOG output file and write a shared
     # session identifier as soon as the DLL initializes, even if rendering
     # fails before the menu probe starts. The launcher uses its own log.
