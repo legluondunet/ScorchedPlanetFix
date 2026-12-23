@@ -87,8 +87,138 @@ mod scorched_fog_trial_tests {
 """)
 
 
+def apply_horizon_trial_patch() -> None:
+    # Issue #26: the no-fog screenshot still has a black band. Mark the
+    # origin of dark pixels, rather than globally increasing brightness.
+    replace("render/shaders.rs",
+            "uniform int uFog;        // 0 off, 1 iterated alpha, 2 table",
+            """uniform int uFog;        // 0 off, 1 iterated alpha, 2 table
+uniform int uScorchedHorizon; // diagnostic-only false colours""")
+    replace("render/shaders.rs",
+            """    if (uFog == 2) c = mix(c, uFogColor, fogTable(vOow) / 255.0);
+    else if (uFog == 1) c = mix(c, uFogColor, vColor.a);
+    oColor = vec4(c, a);""",
+            """    vec3 beforeFog = c;
+    if (uFog == 2) c = mix(c, uFogColor, fogTable(vOow) / 255.0);
+    else if (uFog == 1) c = mix(c, uFogColor, vColor.a);
+    // Keep alpha, chroma and rasterization unchanged. Mark only fragments
+    // whose final RGB is nearly black (8/255 or below before presentation).
+    if (uScorchedHorizon == 1 && all(lessThanEqual(c, vec3(8.0 / 255.0)))) {
+        if (any(greaterThan(beforeFog, vec3(8.0 / 255.0)))) {
+            c = vec3(0.0, 1.0, 0.0); // green: darkened by fog
+        } else if (uTexFn != 0 && uTexFn != 10 && uCC.w == 1 &&
+                   all(lessThanEqual(tex.rgb, vec3(8.0 / 255.0)))) {
+            c = vec3(1.0, 1.0, 0.0); // yellow: dark sampled texture
+        } else {
+            c = vec3(1.0, 0.0, 1.0); // magenta: dark before fog, other source
+        }
+    }
+    oColor = vec4(c, a);""")
+    replace("render/shaders.rs",
+            '"uConst", "uChroma", "uKey", "uFog", "uFogTable", "uFogColor",',
+            '"uConst", "uChroma", "uKey", "uFog", "uFogTable", "uFogColor", "uScorchedHorizon",')
+    replace("render/state.rs",
+            '        (gl.Uniform1i)(p.loc("uFog"), fog);',
+            """        (gl.Uniform1i)(p.loc("uFog"), fog);
+        let horizon = scorched_horizon_trial();
+        // This uniform is zero by default after linking; an environment
+        // variable is read once per process, so normal mode needs no GL call.
+        if horizon == ScorchedHorizonTrial::Classify {
+            (gl.Uniform1i)(p.loc("uScorchedHorizon"), 1);
+        }
+        if horizon != ScorchedHorizonTrial::Normal {
+            scorched_horizon_state(s, fog);
+        }""")
+    replace("render/state.rs",
+            "            (gl.DepthFunc)(NEVER + (s.depth_func & 7));",
+            """            (gl.DepthFunc)(NEVER + scorched_horizon_depth_func(scorched_horizon_trial(), s.depth_func));""")
+    replace("render/mod.rs",
+            """            (gl.ClearColor)(c(16), c(8), c(0), alpha as f32 / 255.0);""",
+            """            let [r, g, b] = state::scorched_horizon_clear_rgb([c(16), c(8), c(0)]);
+            (gl.ClearColor)(r, g, b, alpha as f32 / 255.0);""")
+    with (ROOT / "render/state.rs").open("a", encoding="utf-8") as out:
+        out.write(r"""
+
+// Explicit, process-local diagnostics. Neither mode is enabled by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScorchedHorizonTrial { Normal, Classify, DepthAlways }
+
+fn scorched_horizon_trial_from(value: &str) -> ScorchedHorizonTrial {
+    match value {
+        "classify" => ScorchedHorizonTrial::Classify,
+        "depth-always" => ScorchedHorizonTrial::DepthAlways,
+        _ => ScorchedHorizonTrial::Normal,
+    }
+}
+
+fn scorched_horizon_trial() -> ScorchedHorizonTrial {
+    static TRIAL: std::sync::OnceLock<ScorchedHorizonTrial> = std::sync::OnceLock::new();
+    *TRIAL.get_or_init(|| {
+        let trial = scorched_horizon_trial_from(
+            &std::env::var("SCORCHED_GLIDE_HORIZON_TRIAL").unwrap_or_default());
+        if trial != ScorchedHorizonTrial::Normal {
+            crate::log::log!("SCORCHED_HORIZON_TRIAL mode={trial:?}");
+        }
+        trial
+    })
+}
+
+fn scorched_horizon_depth_func(trial: ScorchedHorizonTrial, requested: u32) -> u32 {
+    if trial == ScorchedHorizonTrial::DepthAlways { 7 } else { requested & 7 }
+}
+
+fn scorched_horizon_clear(trial: ScorchedHorizonTrial, rgb: [f32; 3]) -> [f32; 3] {
+    if trial == ScorchedHorizonTrial::Classify && rgb == [0.0; 3] {
+        [0.0, 1.0, 1.0] // cyan: black game clear colour, not a drawn triangle
+    } else { rgb }
+}
+
+pub(super) fn scorched_horizon_clear_rgb(rgb: [f32; 3]) -> [f32; 3] {
+    scorched_horizon_clear(scorched_horizon_trial(), rgb)
+}
+
+// Bounded, once-per-state telemetry, only for fog or depth-enabled draws.
+// Do not trace individual triangles or grow the log without limit.
+fn scorched_horizon_state(s: &State, effective_fog: i32) {
+    use std::sync::{Mutex, OnceLock};
+    if s.fog_mode == 0 && s.depth_mode == DEPTHBUFFER_DISABLE { return; }
+    static SEEN: OnceLock<Mutex<Vec<[u32; 16]>>> = OnceLock::new();
+    let key = [s.fog_mode, s.depth_mode, s.depth_func, s.depth_mask as u32,
+        s.cc[0], s.cc[1], s.cc[2], s.cc[3], s.cc[4], s.tex_fn,
+        s.chroma as u32, s.alpha_test[0], s.blend[0], s.blend[1],
+        s.source.is_some() as u32, s.uses_texture() as u32];
+    let mut seen = SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() >= 48 || seen.contains(&key) { return; }
+    seen.push(key);
+    crate::log::log!("SCORCHED_HORIZON_STATE raw_fog=0x{:X} fog={} color=0x{:08X} depth_mode={} depth_func={} depth_write={} cc={:?} tex_fn={} source={} texture_used={} chroma={} alpha_test={:?} blend={:?} constant=0x{:08X}",
+        s.fog_mode, effective_fog, s.fog_color, s.depth_mode, s.depth_func,
+        s.depth_mask, s.cc, s.tex_fn, s.source.is_some(), s.uses_texture(),
+        s.chroma, s.alpha_test, s.blend, s.constant);
+}
+
+#[cfg(test)]
+mod scorched_horizon_trial_tests {
+    use super::*;
+    #[test]
+    fn horizon_diagnostics_are_independent_and_opt_in() {
+        for value in ["", "0", "1", "invalid", "Classify", "off", "classify", "depth-always"] {
+            let trial = scorched_horizon_trial_from(value);
+            for func in 0..=15 {
+                assert_eq!(scorched_horizon_depth_func(trial, func),
+                    if value == "depth-always" { 7 } else { func & 7 });
+            }
+            assert_eq!(scorched_horizon_clear(trial, [0.0; 3]),
+                if value == "classify" { [0.0, 1.0, 1.0] } else { [0.0; 3] });
+            assert_eq!(scorched_horizon_clear(trial, [0.1, 0.0, 0.0]), [0.1, 0.0, 0.0]);
+        }
+    }
+}
+""")
+
+
 def main() -> None:
     apply_fog_trial_patch()
+    apply_horizon_trial_patch()
     # Keep GameFrame's existing GLIDE_LOG output file and write a shared
     # session identifier as soon as the DLL initializes, even if rendering
     # fails before the menu probe starts. The launcher uses its own log.

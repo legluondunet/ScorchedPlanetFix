@@ -152,3 +152,58 @@ combiner, game file or Matrox change. Unset the variable to restore normal
 operation. If the dark area is unchanged, inspect depth/clip or iterated
 vertex lighting next; if it changes, investigate fog semantics against a
 reference instead of leaving fog disabled. This is diagnostic only.
+
+### Follow-up: classify the residual black horizon (December 23)
+
+The A/B screenshots show that disabling fog reveals more terrain and
+buildings, but a solid-black distant band remains. The off-mode 3dfx log
+`ScorchedPlanetFix(20261222-142303).log` confirms requested table fog
+(raw mode 2), an effective mode of 0, black fog colour and table values
+7..255. This proves fog contributes to the darkness, not that GameFrame's
+fog is incorrect. The Matrox reference also has dark distant scenery, so
+do not assume that removing black terrain is an authentic correction.
+
+To isolate the remaining dark fragments, start the **3dfx** installation
+with `[Debug] Log=1` and the diagnostic below. It keeps normal fog and the
+original geometry, depth, alpha and chroma operations. The game framebuffer
+is deliberately false-coloured, including any black elements in menus/HUD;
+this is not a proposed appearance or a replacement for the reference art.
+
+```bash
+SCORCHED_GLIDE_HORIZON_TRIAL=classify SCORCHED_GLIDE_FOG_TRIAL=observe WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+- **Green:** nearly black RGB after fog, but brighter before fog.
+- **Yellow:** nearly black RGB before fog, with a dark sampled texture
+  selected as the colour combiner's other source.
+- **Magenta:** nearly black RGB before fog from another source (for example
+  iterated/constant colour, its modulation by a texture, or a combiner).
+- **Cyan:** marks an otherwise black game buffer clear, so a region of cyan
+  may indicate that no opaque scene fragment covered that cleared region.
+- **Remaining black:** not classified; possible blend, LFB/presentation,
+  previously retained buffer data, or other output. The classification is
+  performed before blending; it is not an authoritative pixel provenance map.
+
+If cyan or unexplained dark regions remain, a second diagnostic compares
+against the previous fog-off pass, with depth comparison forced to ALWAYS
+only where depth testing was requested by the game. It intentionally breaks
+occlusion; use only for diagnosis, never as a correction:
+
+```bash
+SCORCHED_GLIDE_HORIZON_TRIAL=depth-always SCORCHED_GLIDE_FOG_TRIAL=off WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+Capture the same starting position before driving. The log contains one
+`SCORCHED_HORIZON_TRIAL` heading and at most 48 distinct fog/depth-related
+state samples (combiner, depth, texture and blend). This instrumentation
+does not alter Matrox, default fog, default depth test, gamma, saves/settings,
+controller layout or the normal 4:3 presentation. Unset the two variables
+(or relaunch normally) to restore the normal renderer. Validate the visual
+result against the reference before considering any production change.
+
+Local verification against the pinned upstream source: both patch stages
+apply exactly; the modified scene GLSL compiles and links in Mesa OpenGL
+4.5 using GLSL 1.30 and 1.50. Offscreen fragment tests confirmed unchanged
+normal bright pixels, green fogged black, yellow texture black, magenta
+other-source black, unchanged alpha and chroma/alpha-test discards.
+Full Windows build and physical game comparison remain pending.
