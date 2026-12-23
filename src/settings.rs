@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Launcher-owned ScorchedPlanetFix.ini. The game's native splanet.ini is
-//! independent. [Graphics] applies to both renderers; [Features] contains optional
-//! enhancements; [Matrox] and [Cheats]
-//! retain their own feature namespaces. Legacy [scorch] FPSLimit is migrated.
+//! independent. [Graphics] applies to both renderers; [3DFX], [Matrox] and
+//! [Cheats] retain their own feature namespaces. Legacy [scorch] FPSLimit
+//! and [Features] Enhanced3DFXAtmosphere are migrated.
 use std::fs::{self,OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -11,7 +11,7 @@ const MAX_INI_SIZE:usize=256*1024;
 const OPTION_HELP_MARKER: &[u8] = b"; ScorchedPlanetFix option descriptions";
 const OPTION_HELP: &[u8] = b"; ScorchedPlanetFix option descriptions\r\n\
 ; [Graphics] FPSLimit: 0=unlimited, 1..240=maximum FPS for both renderers\r\n\
-; [Features] Enhanced3DFXAtmosphere: 0=original (default), 1=softer distant fog and horizon (3DFX only)\r\n\
+; [3DFX] EnhancedAtmosphere: 0=original (default), 1=experimental distant fog and horizon\r\n\
 ; [Matrox] Dither: 0=off, 1=ordered dithering when requested by the game (Matrox only)\r\n\
 ; [Matrox] Icon01Opaque: 0=unchanged, 1=experimental original icon01 black background (signature-locked)\r\n\
 ; [Matrox] WorldBilinear: 0=1996 original nearest, 1=optional smooth opaque 3D world textures only\r\n\
@@ -50,7 +50,8 @@ impl Default for GameSettings {
 }
 #[derive(Default)]
 struct Presence{
-    graphics:bool,matrox:bool,cheats:bool,features:bool,enhanced_3dfx_atmosphere:bool,
+    graphics:bool,matrox:bool,cheats:bool,three_dfx:bool,enhanced_3dfx_atmosphere:bool,
+    legacy_atmosphere:Option<bool>,
     graphics_fps:bool,legacy_fps:bool,dither:bool,icon01_opaque:bool,world_bilinear:bool,rgb888_lighting:bool,presentation_smooth:bool,renderer:bool,unlimited_fuel:bool,
     aliah:bool,fatal:bool,debug:bool,log:bool,
     legacy_value:Option<u32>,
@@ -98,6 +99,7 @@ fn section(line:&[u8])->u8{
     else if line.eq_ignore_ascii_case(b"[debug]"){5}
     else if line.eq_ignore_ascii_case(b"[input]"){6}
     else if line.eq_ignore_ascii_case(b"[features]"){7}
+    else if line.eq_ignore_ascii_case(b"[3DFX]"){8}
     else {0}
 }
 fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
@@ -110,7 +112,7 @@ fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
         if line.is_empty()||line.starts_with(b";")||line.starts_with(b"#"){continue;}
         if line.starts_with(b"[")&&line.ends_with(b"]"){
             current=section(line);
-            match current{1=>seen.graphics=true,3=>seen.matrox=true,4=>seen.cheats=true,5=>seen.debug=true,7=>seen.features=true,_=>{}}
+            match current{1=>seen.graphics=true,3=>seen.matrox=true,4=>seen.cheats=true,5=>seen.debug=true,8=>seen.three_dfx=true,_=>{}}
             continue;
         }
         let Some((name,value))=key(line) else {continue};
@@ -176,14 +178,21 @@ fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
                 result.native_gamepad_probe=switch(value,"[Input] NativeGamepadProbe")?;
             },
             7 if name.eq_ignore_ascii_case(b"Enhanced3DFXAtmosphere")=>{
-                if seen.enhanced_3dfx_atmosphere{return Err("INI: duplicate [Features] Enhanced3DFXAtmosphere".into());}
+                if seen.legacy_atmosphere.is_some(){return Err("INI: duplicate legacy [Features] Enhanced3DFXAtmosphere".into());}
+                seen.legacy_atmosphere=Some(switch(value,"[Features] Enhanced3DFXAtmosphere")?);
+            },
+            8 if name.eq_ignore_ascii_case(b"EnhancedAtmosphere")=>{
+                if seen.enhanced_3dfx_atmosphere{return Err("INI: duplicate [3DFX] EnhancedAtmosphere".into());}
                 seen.enhanced_3dfx_atmosphere=true;
-                result.enhanced_3dfx_atmosphere=switch(value,"[Features] Enhanced3DFXAtmosphere")?;
+                result.enhanced_3dfx_atmosphere=switch(value,"[3DFX] EnhancedAtmosphere")?;
             },
             _=>{},
         }
     }
     result.fps_limit=graphics_fps.or(seen.legacy_value).unwrap_or(DEFAULT_FPS);
+    if !seen.enhanced_3dfx_atmosphere {
+        result.enhanced_3dfx_atmosphere=seen.legacy_atmosphere.unwrap_or(false);
+    }
     Ok((result,seen))
 }
 pub fn read_settings(path:&Path)->Result<GameSettings,String>{
@@ -196,9 +205,9 @@ fn append(out:&mut Vec<u8>,line:&[u8]){
     if !out.is_empty()&&!out.ends_with(b"\n"){out.extend_from_slice(b"\r\n");}
     out.extend_from_slice(line);out.extend_from_slice(b"\r\n");
 }
-fn append_atmosphere(out:&mut Vec<u8>){
-    append(out,b"; Experimental 3DFX-only distant fog and horizon enhancement; 0=original, 1=enabled");
-    append(out,b"Enhanced3DFXAtmosphere=0");
+fn append_atmosphere(out:&mut Vec<u8>,enabled:bool){
+    append(out,b"; Experimental distant fog and horizon enhancement; 0=original, 1=enabled");
+    append(out,if enabled{b"EnhancedAtmosphere=1"}else{b"EnhancedAtmosphere=0"});
 }
 /// Create missing defaults and migrate the former [scorch] FPSLimit to
 /// [Graphics], preserving the actual player choice, comments, unrelated
@@ -222,7 +231,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let add_log=!seen.log;
     let add_descriptions=!original.windows(OPTION_HELP_MARKER.len())
         .any(|slice|slice==OPTION_HELP_MARKER);
-    if existing.is_some()&&!add_descriptions&&!add_fps&&!add_atmosphere&&!add_dither&&!add_rgb888&&!add_smooth&&!add_renderer&&!add_icon01_opaque&&!add_world_bilinear&&!add_fuel&&!add_aliah&&!add_fatal&&!add_log&&!seen.legacy_fps{return Ok(());}
+    if existing.is_some()&&!add_descriptions&&!add_fps&&!add_atmosphere&&!add_dither&&!add_rgb888&&!add_smooth&&!add_renderer&&!add_icon01_opaque&&!add_world_bilinear&&!add_fuel&&!add_aliah&&!add_fatal&&!add_log&&!seen.legacy_fps&&seen.legacy_atmosphere.is_none(){return Ok(());}
     let fpsline=format!("FPSLimit={}",before.fps_limit);
     let mut out=Vec::with_capacity(original.len()+OPTION_HELP.len()+160);
     if add_descriptions {out.extend_from_slice(OPTION_HELP);}
@@ -241,8 +250,8 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let mut did_log=false;
     let mut finish=|old:u8,out:&mut Vec<u8>|{
         if old==1&&add_fps&&!did_fps{append(out,fpsline.as_bytes());did_fps=true;}
-        if old==7&&add_atmosphere&&!did_atmosphere{
-            append_atmosphere(out);did_atmosphere=true;
+        if old==8&&add_atmosphere&&!did_atmosphere{
+            append_atmosphere(out,before.enhanced_3dfx_atmosphere);did_atmosphere=true;
         }
         if old==3&&add_dither&&!did_dither{append(out,b"Dither=0");did_dither=true;}
         if old==3&&add_rgb888&&!did_rgb888{append(out,b"; Experimental RGB888 /256 lighting; 0=legacy, 1=experimental");append(out,b"RGB888Lighting=0");did_rgb888=true;}
@@ -275,13 +284,27 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
         if current==2 && key(trimmed).is_some_and(|(name,_)|name.eq_ignore_ascii_case(b"FPSLimit")){
             continue;
         }
+        // Migrate only the former atmosphere assignment and its exact generated
+        // help strings, not any unrelated [Features] keys or player comments.
+        if current==7 && key(trimmed).is_some_and(|(name,_)|name.eq_ignore_ascii_case(b"Enhanced3DFXAtmosphere")){
+            continue;
+        }
+        if seen.legacy_atmosphere.is_some(){
+            if trimmed==b"; [Features] Enhanced3DFXAtmosphere: 0=original (default), 1=softer distant fog and horizon (3DFX only)" {
+                append(&mut out,b"; [3DFX] EnhancedAtmosphere: 0=original (default), 1=experimental distant fog and horizon");
+                continue;
+            }
+            if current==7 && trimmed==b"; Experimental 3DFX-only distant fog and horizon enhancement; 0=original, 1=enabled" {
+                continue;
+            }
+        }
         out.extend_from_slice(line);
     }
     finish(current,&mut out);
     if !seen.graphics{append(&mut out,b"[Graphics]");}
     if add_fps&&!did_fps{append(&mut out,fpsline.as_bytes());}
-    if !seen.features{append(&mut out,b"[Features]");}
-    if add_atmosphere&&!did_atmosphere{append_atmosphere(&mut out);}
+    if !seen.three_dfx{append(&mut out,b"[3DFX]");}
+    if add_atmosphere&&!did_atmosphere{append_atmosphere(&mut out,before.enhanced_3dfx_atmosphere);}
     if matrox&&!seen.matrox{append(&mut out,b"[matrox]");}
     if add_dither&&!did_dither{append(&mut out,b"Dither=0");}
     if add_rgb888&&!did_rgb888{append(&mut out,b"; Experimental RGB888 /256 lighting; 0=legacy, 1=experimental");append(&mut out,b"RGB888Lighting=0");}
@@ -402,25 +425,34 @@ mod tests{
     #[test]
     fn optional_atmosphere_defaults_and_migration(){
         assert!(!parse(b"").unwrap().0.enhanced_3dfx_atmosphere);
+        assert!(parse(b"[3dfx]\nenhancedatmosphere=1").unwrap().0.enhanced_3dfx_atmosphere);
         assert!(parse(b"[features]\nenhanced3dfxatmosphere=1").unwrap().0.enhanced_3dfx_atmosphere);
-        assert!(!parse(b"[Matrox]\nEnhanced3DFXAtmosphere=1").unwrap().0.enhanced_3dfx_atmosphere);
+        assert!(!parse(b"[Matrox]\nEnhancedAtmosphere=1").unwrap().0.enhanced_3dfx_atmosphere);
+        assert!(parse(b"[3DFX]\nEnhancedAtmosphere=2").is_err());
+        assert!(parse(b"[3DFX]\nEnhancedAtmosphere=1\nEnhancedAtmosphere=0").is_err());
+        assert!(!parse(b"[3DFX]\nEnhancedAtmosphere=0\n[Features]\nEnhanced3DFXAtmosphere=1").unwrap().0.enhanced_3dfx_atmosphere);
         assert!(parse(b"[Features]\nEnhanced3DFXAtmosphere=2").is_err());
         assert!(parse(b"[Features]\nEnhanced3DFXAtmosphere=1\nEnhanced3DFXAtmosphere=0").is_err());
         let p=fixture();let ini=p.join("ScorchedPlanetFix.ini");
         for matrox in [false,true]{
-            fs::write(&ini,b"[Features]\nUserKey=preserve\n[Graphics]\nFPSLimit=45\n").unwrap();
-            ensure_defaults(&ini,matrox).unwrap();
-            let content=fs::read_to_string(&ini).unwrap();
-            assert_eq!(content.lines().filter(|l| l.trim()=="[Features]").count(),1);
-            assert_eq!(content.matches("Enhanced3DFXAtmosphere=0").count(),1);
-            assert!(content.contains("UserKey=preserve"));
-            assert!(!read_settings(&ini).unwrap().enhanced_3dfx_atmosphere);
-            assert_eq!(read_settings(&ini).unwrap().fps_limit,45);
-            fs::write(&ini,content.replace("Enhanced3DFXAtmosphere=0","Enhanced3DFXAtmosphere=1")).unwrap();
-            let enabled=fs::read(&ini).unwrap();
-            ensure_defaults(&ini,matrox).unwrap();
-            assert_eq!(fs::read(&ini).unwrap(),enabled);
-            assert!(read_settings(&ini).unwrap().enhanced_3dfx_atmosphere);
+            for (original,expected) in [
+                ("[Graphics]\nFPSLimit=45\n[Features]\nUserKey=preserve\n",false),
+                ("[Graphics]\nFPSLimit=45\n[Features]\nUserKey=preserve\nEnhanced3DFXAtmosphere=1\n",true),
+                ("[Graphics]\nFPSLimit=45\n[Features]\nUserKey=preserve\nEnhanced3DFXAtmosphere=0\n",false),
+                ("[Graphics]\nFPSLimit=45\n[Features]\nUserKey=preserve\nEnhanced3DFXAtmosphere=1\n[3DFX]\nEnhancedAtmosphere=0\n",false),
+            ]{
+                fs::write(&ini,original).unwrap();
+                ensure_defaults(&ini,matrox).unwrap();
+                let content=fs::read_to_string(&ini).unwrap();
+                assert_eq!(content.lines().filter(|l| l.trim()=="[3DFX]").count(),1);
+                assert_eq!(content.lines().filter(|l| l.starts_with("EnhancedAtmosphere=")).count(),1);
+                assert!(!content.contains("Enhanced3DFXAtmosphere="));
+                assert!(content.contains("UserKey=preserve"));
+                assert_eq!(read_settings(&ini).unwrap().enhanced_3dfx_atmosphere,expected);
+                assert_eq!(read_settings(&ini).unwrap().fps_limit,45);
+                ensure_defaults(&ini,matrox).unwrap();
+                assert_eq!(fs::read_to_string(&ini).unwrap(),content);
+            }
         }
         fs::remove_dir_all(p).unwrap();
     }
@@ -456,8 +488,8 @@ mod tests{
         let s=fs::read_to_string(&ini).unwrap();
         assert!(s.contains("[Graphics]\r\n"));
         assert!(s.contains("FPSLimit=60"));
-        assert!(s.contains("[Features]\r\n"));
-        assert!(s.contains("Enhanced3DFXAtmosphere=0"));
+        assert!(s.contains("[3DFX]\r\n"));
+        assert!(s.contains("EnhancedAtmosphere=0"));
         assert!(s.contains("[Matrox]\r\n"));
         assert!(s.contains("Dither=0"));
         assert!(s.contains("RGB888Lighting=0"));

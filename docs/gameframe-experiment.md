@@ -286,3 +286,50 @@ Mesa OpenGL 4.5 / GLSL 1.30 and 1.50 checks passed, including original
 pixels, full and intermediate fog, flat horizon, non-fog draw, missing
 texture, chroma and alpha-test cases. Rust configuration and world-state
 unit tests are included for Windows CI; physical game testing is pending.
+
+
+### Follow-up: isolate the two enhancements (December 23)
+
+Build #805, signature `83f18ea8`: the first enabled screenshot
+(`image(20261223-053741).webp`) showed a much more natural distant
+horizon. The maintainer subsequently reported vehicle movement blocking
+and animation trails. Logs `ScorchedPlanetFix(20261223-053704).log` and
+`ScorchedPlanetFix(20261223-054629).log` confirmed both matching states,
+with continued game frames and controller sampling and no reported GL
+error. The reference run `ScorchedPlanetFix(20261223-055346).log`
+confirmed `enabled=0`; the maintainer reported neither symptom in that
+run. The association warrants isolation, not a proven shader cause for
+the movement problem.
+
+This build moves the option to its own renderer namespace:
+
+```ini
+[3DFX]
+EnhancedAtmosphere=0
+```
+
+The previous `[Features] Enhanced3DFXAtmosphere` is read and migrated
+without changing the value; a canonical `[3DFX] EnhancedAtmosphere`
+takes precedence. Unrelated features/settings stay untouched.
+
+For both diagnostic launches, set `EnhancedAtmosphere=1` and
+`[Debug] Log=1`. The two flags select **one** unchanged treatment each
+with the same state predicates, fog curve, haze colour and per-draw
+uniform update as build #805. Neither flag bypasses the INI switch.
+Unset earlier fog/source diagnostic variables:
+
+```bash
+env -u SCORCHED_GLIDE_FOG_TRIAL -u SCORCHED_GLIDE_HORIZON_TRIAL SCORCHED_GLIDE_ATMOSPHERE_TRIAL=horizon-only WINEDEBUG=-all wine ScorchedPlanetFix.exe
+env -u SCORCHED_GLIDE_FOG_TRIAL -u SCORCHED_GLIDE_HORIZON_TRIAL SCORCHED_GLIDE_ATMOSPHERE_TRIAL=fog-only WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+With the first, the flat dark horizon receives the haze tint but native
+terrain fog is unchanged. With the second, only textured-world fog is
+modified and the native flat horizon remains dark. The resulting mixed
+appearance is intentional for diagnosis. Log mode must be
+`HorizonOnly` or `FogOnly`, respectively; only the corresponding
+state should match. Check each for vehicle blocking and animation trails
+in the same scene under the same controller settings. Without an explicit
+trial, the old combined behaviour remains selectable but unvalidated;
+keep `EnhancedAtmosphere=0` for normal play. The 3DFX and Matrox
+renderers, input bindings, and 4:3 presentation are otherwise unchanged.

@@ -282,9 +282,10 @@ uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world
             "        if fog == 2 {",
             """        // Explicit diagnostic modes take precedence. Update the uniform
         // on every draw while enabled so nothing leaks into the HUD or menus.
-        if scorched_atmosphere_enabled() {
+        let atmosphere = scorched_atmosphere_mode();
+        if atmosphere != ScorchedAtmosphereMode::Off {
             let kind = if horizon == ScorchedHorizonTrial::Normal {
-                scorched_atmosphere_kind(s, fog)
+                scorched_atmosphere_filter(atmosphere, scorched_atmosphere_kind(s, fog))
             } else { 0 };
             (gl.Uniform1i)(p.loc("uScorchedAtmosphere"), kind);
             scorched_atmosphere_log(kind);
@@ -293,17 +294,40 @@ uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world
     with (ROOT / "render/state.rs").open("a", encoding="utf-8") as out:
         out.write(r"""
 
-// Launcher supplies this process-local value from [Features] in the root INI.
-fn scorched_atmosphere_from(value: &str) -> bool { value == "1" }
+// Launcher supplies this process-local value from [3DFX] in the root INI.
+// One build can test either treatment by itself; the selected mode is fixed
+// for the entire process to keep the comparison and uniform reset predictable.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScorchedAtmosphereMode { Off, Both, HorizonOnly, FogOnly }
 
-fn scorched_atmosphere_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        let enabled = scorched_atmosphere_from(
-            &std::env::var("SCORCHED_GLIDE_ENHANCED_ATMOSPHERE").unwrap_or_default());
-        crate::log::log!("SCORCHED_ATMOSPHERE enabled={}", enabled as u8);
-        enabled
+fn scorched_atmosphere_from(value: &str, trial: &str) -> ScorchedAtmosphereMode {
+    if value != "1" { return ScorchedAtmosphereMode::Off; }
+    match trial {
+        "" | "both" => ScorchedAtmosphereMode::Both,
+        "horizon-only" => ScorchedAtmosphereMode::HorizonOnly,
+        "fog-only" => ScorchedAtmosphereMode::FogOnly,
+        _ => ScorchedAtmosphereMode::Off,
+    }
+}
+
+fn scorched_atmosphere_mode() -> ScorchedAtmosphereMode {
+    static MODE: std::sync::OnceLock<ScorchedAtmosphereMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = scorched_atmosphere_from(
+            &std::env::var("SCORCHED_GLIDE_ENHANCED_ATMOSPHERE").unwrap_or_default(),
+            &std::env::var("SCORCHED_GLIDE_ATMOSPHERE_TRIAL").unwrap_or_default());
+        crate::log::log!("SCORCHED_ATMOSPHERE enabled={} mode={mode:?}",
+            (mode != ScorchedAtmosphereMode::Off) as u8);
+        mode
     })
+}
+
+fn scorched_atmosphere_filter(mode: ScorchedAtmosphereMode, kind: i32) -> i32 {
+    match (mode, kind) {
+        (ScorchedAtmosphereMode::Both | ScorchedAtmosphereMode::HorizonOnly, 1) => 1,
+        (ScorchedAtmosphereMode::Both | ScorchedAtmosphereMode::FogOnly, 2) => 2,
+        _ => 0,
+    }
 }
 
 fn scorched_atmosphere_kind(s: &State, effective_fog: i32) -> i32 {
@@ -337,8 +361,22 @@ mod scorched_atmosphere_tests {
     use super::*;
     #[test]
     fn only_explicit_one_enables_enhancement() {
-        for value in ["", "0", "1", "true", "off", "2"] {
-            assert_eq!(scorched_atmosphere_from(value), value == "1");
+        for value in ["", "0", "true", "off", "2"] {
+            for trial in ["", "both", "horizon-only", "fog-only", "invalid"] {
+                assert_eq!(scorched_atmosphere_from(value, trial), ScorchedAtmosphereMode::Off);
+            }
+        }
+        for (trial,mode,kinds) in [
+            ("",ScorchedAtmosphereMode::Both,[0,1,2]),
+            ("both",ScorchedAtmosphereMode::Both,[0,1,2]),
+            ("horizon-only",ScorchedAtmosphereMode::HorizonOnly,[0,1,0]),
+            ("fog-only",ScorchedAtmosphereMode::FogOnly,[0,0,2]),
+            ("invalid",ScorchedAtmosphereMode::Off,[0,0,0]),
+        ] {
+            assert_eq!(scorched_atmosphere_from("1", trial), mode);
+            for (kind,expected) in kinds.iter().copied().enumerate() {
+                assert_eq!(scorched_atmosphere_filter(mode, kind as i32), expected);
+            }
         }
     }
     #[test]

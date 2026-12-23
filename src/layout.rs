@@ -20,9 +20,9 @@ pub const INI_EXAMPLE: &str = "\
 ; Frame-rate limit for both renderers, 0=unlimited, 1..240=maximum FPS\r\n\
 FPSLimit=60\r\n\
 \r\n\
-[Features]\r\n\
-; Experimental 3DFX-only distant fog and horizon enhancement; 0=original, 1=enabled\r\n\
-Enhanced3DFXAtmosphere=0\r\n\
+[3DFX]\r\n\
+; Experimental distant fog and horizon enhancement; 0=original, 1=enabled\r\n\
+EnhancedAtmosphere=0\r\n\
 \r\n\
 [Matrox]\r\n\
 ; Ordered dithering: 0=off (default), 1=allow game-requested dither\r\n\

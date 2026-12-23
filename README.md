@@ -89,8 +89,8 @@ An older `game/glide.dll` from another wrapper or GameFrame build is replaced au
 In the root `ScorchedPlanetFix.ini`:
 
 ```ini
-[Features]
-Enhanced3DFXAtmosphere=0
+[3DFX]
+EnhancedAtmosphere=0
 ```
 
 Set this option to `1` for a softer distant fog and a less black horizon
@@ -99,7 +99,12 @@ default `0` preserves the original renderer behaviour. This is an
 experimental visual preference, not a verified Voodoo accuracy fix.
 It is ignored by Matrox and leaves the controller, display aspect ratio,
 HUD, menus and videos on their normal paths. Existing INIs receive the
-missing option automatically without resetting other values.
+missing option automatically without resetting other values. An earlier
+`[Features] Enhanced3DFXAtmosphere` value is migrated to
+`[3DFX] EnhancedAtmosphere`; an existing new value takes precedence.
+The combined enhancement is currently experimental and has reported
+visual/gameplay regressions; keep 0 for normal play. Separate developer
+trials are documented in the GameFrame implementation notes.
 
 ### Platforms
 
