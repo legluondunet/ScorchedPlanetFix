@@ -207,3 +207,40 @@ apply exactly; the modified scene GLSL compiles and links in Mesa OpenGL
 normal bright pixels, green fogged black, yellow texture black, magenta
 other-source black, unchanged alpha and chroma/alpha-test discards.
 Full Windows build and physical game comparison remain pending.
+
+### Test C result and source isolation (December 23)
+
+Maintainer test `ScorchedPlanetFix(20261223-045625).log` and screenshot
+`image(20261223-045621).webp` from Windows build #803 show green terrain and
+buildings with a large magenta band behind the terrain. There is no cyan in
+that band. Fog therefore accounts for some dark terrain, but the band is
+produced by already-dark fragments, not simply the black buffer clear.
+The log contains three distinct fog/depth-related states: all have
+depth_mode=0, depth_func=7, depth_write=false; table fog is requested and
+black. They include a flat local-constant combiner (cc=[1,0,1,2,0],
+texture_used=false, constant=0xFF080808), textured iterated modulation,
+and textured constant modulation. These samples do not associate a specific
+draw with the magenta area. Do not spend a test on forcing depth comparison
+for these depth-disabled draws.
+
+The new source marker is a refinement of the same shader diagnostic:
+
+```bash
+SCORCHED_GLIDE_HORIZON_TRIAL=source SCORCHED_GLIDE_FOG_TRIAL=observe WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+Green, yellow, cyan and residual magenta retain their previous meanings.
+For near-black before-fog pixels, **blue** now identifies FUNC_LOCAL with
+LOCAL_CONSTANT and no inversion (the RGB is directly supplied by the
+game, not a texture/vertex-light calculation). Orange identifies a
+texture modulated by a near-black constant, red a texture modulated by
+a near-black interpolated vertex colour. Bounded state telemetry includes
+distinct dark flat RGB values and logs SCORCHED_HORIZON_FLAT. The proposed
+mode only identifies the source; it does not change ordinary rendering.
+The earlier classify mode is retained. The shader compiled and linked on
+Mesa in both GLSL 1.30 and 1.50; local offscreen tests exercise all added
+colours, including flat RGB(8,8,8) with/without fog, unchanged ordinary
+RGB and alpha, and unchanged alpha/chroma discard. A physical screenshot
+is still needed. If blue confirms a native dark constant, a reference
+renderer comparison (or a deliberately optional enhancement, clearly not
+a compatibility fix) is preferable to silently changing the game's colours.

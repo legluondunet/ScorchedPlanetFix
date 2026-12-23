@@ -103,12 +103,25 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
     else if (uFog == 1) c = mix(c, uFogColor, vColor.a);
     // Keep alpha, chroma and rasterization unchanged. Mark only fragments
     // whose final RGB is nearly black (8/255 or below before presentation).
-    if (uScorchedHorizon == 1 && all(lessThanEqual(c, vec3(8.0 / 255.0)))) {
+    if (uScorchedHorizon != 0 && all(lessThanEqual(c, vec3(8.0 / 255.0)))) {
         if (any(greaterThan(beforeFog, vec3(8.0 / 255.0)))) {
             c = vec3(0.0, 1.0, 0.0); // green: darkened by fog
+        } else if (uScorchedHorizon == 2 && uCC.x == 1 && uCC.z == 1 &&
+                   uCCInvert == 0) {
+            // FUNC_LOCAL + LOCAL_CONSTANT, no inversion: the dark RGB
+            // was supplied directly by the game (no texture or lighting).
+            c = vec3(0.0, 0.0, 1.0);
         } else if (uTexFn != 0 && uTexFn != 10 && uCC.w == 1 &&
                    all(lessThanEqual(tex.rgb, vec3(8.0 / 255.0)))) {
             c = vec3(1.0, 1.0, 0.0); // yellow: dark sampled texture
+        } else if (uScorchedHorizon == 2 && uCC.x == 3 && uCC.y == 1 &&
+                   uCC.w == 1 && uCCInvert == 0 && uCC.z == 1 &&
+                   all(lessThanEqual(uConst.rgb, vec3(8.0 / 255.0)))) {
+            c = vec3(1.0, 0.5, 0.0); // orange: texture x dark constant
+        } else if (uScorchedHorizon == 2 && uCC.x == 3 && uCC.y == 1 &&
+                   uCC.w == 1 && uCCInvert == 0 && uCC.z == 0 &&
+                   all(lessThanEqual(vColor.rgb, vec3(8.0 / 255.0)))) {
+            c = vec3(1.0, 0.0, 0.0); // red: texture x dark iterated vertex colour
         } else {
             c = vec3(1.0, 0.0, 1.0); // magenta: dark before fog, other source
         }
@@ -123,8 +136,9 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
         let horizon = scorched_horizon_trial();
         // This uniform is zero by default after linking; an environment
         // variable is read once per process, so normal mode needs no GL call.
-        if horizon == ScorchedHorizonTrial::Classify {
-            (gl.Uniform1i)(p.loc("uScorchedHorizon"), 1);
+        let marker = scorched_horizon_marker(horizon);
+        if marker != 0 {
+            (gl.Uniform1i)(p.loc("uScorchedHorizon"), marker);
         }
         if horizon != ScorchedHorizonTrial::Normal {
             scorched_horizon_state(s, fog);
@@ -141,11 +155,12 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
 
 // Explicit, process-local diagnostics. Neither mode is enabled by default.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ScorchedHorizonTrial { Normal, Classify, DepthAlways }
+enum ScorchedHorizonTrial { Normal, Classify, Source, DepthAlways }
 
 fn scorched_horizon_trial_from(value: &str) -> ScorchedHorizonTrial {
     match value {
         "classify" => ScorchedHorizonTrial::Classify,
+        "source" => ScorchedHorizonTrial::Source,
         "depth-always" => ScorchedHorizonTrial::DepthAlways,
         _ => ScorchedHorizonTrial::Normal,
     }
@@ -163,12 +178,20 @@ fn scorched_horizon_trial() -> ScorchedHorizonTrial {
     })
 }
 
+fn scorched_horizon_marker(trial: ScorchedHorizonTrial) -> i32 {
+    match trial {
+        ScorchedHorizonTrial::Classify => 1,
+        ScorchedHorizonTrial::Source => 2,
+        _ => 0,
+    }
+}
+
 fn scorched_horizon_depth_func(trial: ScorchedHorizonTrial, requested: u32) -> u32 {
     if trial == ScorchedHorizonTrial::DepthAlways { 7 } else { requested & 7 }
 }
 
 fn scorched_horizon_clear(trial: ScorchedHorizonTrial, rgb: [f32; 3]) -> [f32; 3] {
-    if trial == ScorchedHorizonTrial::Classify && rgb == [0.0; 3] {
+    if scorched_horizon_marker(trial) != 0 && rgb == [0.0; 3] {
         [0.0, 1.0, 1.0] // cyan: black game clear colour, not a drawn triangle
     } else { rgb }
 }
@@ -177,16 +200,23 @@ pub(super) fn scorched_horizon_clear_rgb(rgb: [f32; 3]) -> [f32; 3] {
     scorched_horizon_clear(scorched_horizon_trial(), rgb)
 }
 
-// Bounded, once-per-state telemetry, only for fog or depth-enabled draws.
+// Bounded, once-per-state telemetry for fog/depth draws or dark flat RGB.
 // Do not trace individual triangles or grow the log without limit.
 fn scorched_horizon_state(s: &State, effective_fog: i32) {
     use std::sync::{Mutex, OnceLock};
-    if s.fog_mode == 0 && s.depth_mode == DEPTHBUFFER_DISABLE { return; }
-    static SEEN: OnceLock<Mutex<Vec<[u32; 16]>>> = OnceLock::new();
+    static SEEN: OnceLock<Mutex<Vec<[u32; 17]>>> = OnceLock::new();
+    // In a flat-constant draw the RGB is itself the source. Keep every
+    // observed dark constant separate; do not treat unrelated changing
+    // constants (for example fade or object state) as new states.
+    let [r, g, b] = rgb(s.constant);
+    let dark_flat = s.cc[0] == FUNC_LOCAL && s.cc[2] == LOCAL_CONSTANT &&
+        s.cc[4] == 0 && r <= 8.0/255.0 && g <= 8.0/255.0 && b <= 8.0/255.0;
+    let flat_rgb = if dark_flat { s.constant & 0x00ff_ffff } else { u32::MAX };
+    if s.fog_mode == 0 && s.depth_mode == DEPTHBUFFER_DISABLE && !dark_flat { return; }
     let key = [s.fog_mode, s.depth_mode, s.depth_func, s.depth_mask as u32,
         s.cc[0], s.cc[1], s.cc[2], s.cc[3], s.cc[4], s.tex_fn,
         s.chroma as u32, s.alpha_test[0], s.blend[0], s.blend[1],
-        s.source.is_some() as u32, s.uses_texture() as u32];
+        s.source.is_some() as u32, s.uses_texture() as u32, flat_rgb];
     let mut seen = SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
     if seen.len() >= 48 || seen.contains(&key) { return; }
     seen.push(key);
@@ -194,6 +224,10 @@ fn scorched_horizon_state(s: &State, effective_fog: i32) {
         s.fog_mode, effective_fog, s.fog_color, s.depth_mode, s.depth_func,
         s.depth_mask, s.cc, s.tex_fn, s.source.is_some(), s.uses_texture(),
         s.chroma, s.alpha_test, s.blend, s.constant);
+    if dark_flat {
+        crate::log::log!("SCORCHED_HORIZON_FLAT rgb=0x{:06X} fog={} depth_mode={} texture_used={}",
+            flat_rgb, effective_fog, s.depth_mode, s.uses_texture());
+    }
 }
 
 #[cfg(test)]
@@ -201,14 +235,17 @@ mod scorched_horizon_trial_tests {
     use super::*;
     #[test]
     fn horizon_diagnostics_are_independent_and_opt_in() {
-        for value in ["", "0", "1", "invalid", "Classify", "off", "classify", "depth-always"] {
+        for value in ["", "0", "1", "invalid", "Classify", "off", "classify", "source", "depth-always"] {
             let trial = scorched_horizon_trial_from(value);
+            assert_eq!(scorched_horizon_marker(trial), match value {
+                "classify" => 1, "source" => 2, _ => 0
+            });
             for func in 0..=15 {
                 assert_eq!(scorched_horizon_depth_func(trial, func),
                     if value == "depth-always" { 7 } else { func & 7 });
             }
             assert_eq!(scorched_horizon_clear(trial, [0.0; 3]),
-                if value == "classify" { [0.0, 1.0, 1.0] } else { [0.0; 3] });
+                if matches!(value, "classify" | "source") { [0.0, 1.0, 1.0] } else { [0.0; 3] });
             assert_eq!(scorched_horizon_clear(trial, [0.1, 0.0, 0.0]), [0.1, 0.0, 0.0]);
         }
     }
