@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Compact original-menu reference, not a binding editor. The original
+ * Compact original-menu control reference and keyboard editor. The original
  * texture has 16 eight-pixel character columns and 128 rows. */
 #ifndef SCORCHED_CONTROL_GUIDE_H
 #define SCORCHED_CONTROL_GUIDE_H
 #include "scorched_controller_label.h"
-typedef struct {const char *en,*fr,*key,*xbox,*ps;} ScGuideRow;
+#include "scorched_keyboard.h"
+typedef struct {const char *en,*fr,*key,*xbox,*ps;unsigned action;} ScGuideRow;
 typedef struct {const char *en,*fr;const ScGuideRow *rows;unsigned count;} ScGuidePage;
-#define SC_GROW(en,fr,k,x,p) {en,fr,k,x,p}
+#define SC_GROW(en,fr,k,x,p) {en,fr,k,x,p,0}
 static const ScGuideRow sc_guide_pilot[]={
     SC_GROW("STEER","DIR.","ARROWS","L-STICK","L-STICK"),
     SC_GROW("ACCEL","ACCEL","SHIFT","RT","R2"),
@@ -54,9 +55,61 @@ static const ScGuidePage sc_guide_pages[]={
     SC_GPAGE("OTHER KEYS","AUTRES TOUCHES",sc_guide_keyboard_extra),
     SC_GPAGE("GRAPHICS","AFFICHAGE",sc_guide_keyboard_video),
 };
+/* Keep the joystick's three pages byte-for-byte unchanged. The keyboard
+ * exposes individual steering keys, and identifies the native action IDs. */
+#define SC_KROW(en,fr,key,action) {en,fr,key,"","",action}
+static const ScGuideRow sc_keyboard_pilot[]={
+    SC_KROW("LEFT","GAUCHE","LEFT",SC_K_LEFT),
+    SC_KROW("RIGHT","DROITE","RIGHT",SC_K_RIGHT),
+    SC_KROW("UP","HAUT","UP",SC_K_UP),
+    SC_KROW("DOWN","BAS","DOWN",SC_K_DOWN),
+    SC_KROW("ACCEL","ACCEL","SHIFT",SC_K_ACCEL),
+    SC_KROW("BOOST","TURBO","SHIFT X2",SC_K_ACCEL),
+    SC_KROW("180","180","SPACE",SC_K_TURN),
+};
+static const ScGuideRow sc_keyboard_combat[]={
+    SC_KROW("FLY/LAND","VOL/SOL","END",SC_K_TRANSFORM),
+    SC_KROW("FIRE","TIRER","CTRL",SC_K_FIRE),
+    SC_KROW("TARGET","CIBLE","T",SC_K_TARGET),
+    SC_KROW("LOCK","VERR.","L",SC_K_LOCK),
+    SC_KROW("TURR+DIR","TOUR+DIR","ALT",SC_K_TURRET),
+    SC_KROW("WEAPONS","ARMES","0-9",0),
+};
+static const ScGuideRow sc_keyboard_items[]={
+    SC_KROW("CALL","APPEL","HOME",SC_K_CALL),
+    SC_KROW("ITEM -","OBJET -","[",SC_K_ITEM_PREV),
+    SC_KROW("ITEM +","OBJET +","]",SC_K_ITEM_NEXT),
+    SC_KROW("DROP","LARGUER","ENTER",SC_K_DROP),
+    SC_KROW("MAP","CARTE","TAB",0),
+};
+static const ScGuideRow sc_keyboard_other[]={
+    SC_KROW("MISSILE","MISSILE","M",0),
+    SC_KROW("CAMERA","CAMERA","F1-F10",0),
+    SC_KROW("RADAR -","RADAR -","<",0),
+    SC_KROW("RADAR +","RADAR +",">",0),
+    SC_KROW("PAUSE","PAUSE","P",0),
+    SC_KROW("SHADOW","OMBRES","S",0),
+    SC_KROW("LIGHT -","LUM. -","-",0),
+    SC_KROW("LIGHT +","LUM. +","+",0),
+};
+static const ScGuideRow sc_keyboard_reset[]={
+    SC_KROW("RESET","DEFAUT","RESET",SC_K_RESET),
+};
+static const ScGuidePage sc_keyboard_pages[]={
+    SC_GPAGE("PILOT","PILOTAGE",sc_keyboard_pilot),
+    SC_GPAGE("COMBAT","COMBAT",sc_keyboard_combat),
+    SC_GPAGE("ITEMS","OBJETS",sc_keyboard_items),
+    SC_GPAGE("MENUS","MENUS",sc_guide_menus),
+    SC_GPAGE("OTHER KEYS","AUTRES TOUCHES",sc_keyboard_other),
+    SC_GPAGE("DEFAULT KEYS","TOUCHES DEFAUT",sc_keyboard_reset),
+};
+#undef SC_KROW
 #undef SC_GPAGE
 #undef SC_GROW
-static inline unsigned sc_guide_count(unsigned device){return device?3u:5u;}
+static inline unsigned sc_guide_count(unsigned device){return device?3u:6u;}
+static inline const ScGuidePage *sc_guide_get_page(unsigned device,unsigned page){
+    return (device?sc_guide_pages:sc_keyboard_pages)+page;
+}
 /* Wrap only within the guide, never into the selector. */
 static inline unsigned sc_guide_cycle(unsigned device,unsigned page,unsigned forward){
     unsigned n=sc_guide_count(device);
@@ -90,6 +143,32 @@ static inline const char *sc_guide_button(const ScGuideRow *row,unsigned device,
 static inline const char *sc_guide_action(const ScGuideRow *row,unsigned lang){
     return lang==SC_LANG_FR?row->fr:row->en;
 }
-/* Only a compact, unambiguous default key reference. No native key or
- * joystick binding is written by the guide. */
+
+/* Short keyboard names fit the native 16-column dialog. */
+static inline const char *sc_guide_key_name(unsigned k,unsigned lang,char out[8]){
+    if((k>='A'&&k<='Z')||(k>='0'&&k<='9')){out[0]=(char)k;out[1]=0;return out;}
+    if(k>=0x60&&k<=0x69){out[0]='N';out[1]='U';out[2]='M';out[3]=(char)('0'+k-0x60);out[4]=0;return out;}
+    if(k>=0x70&&k<=0x79){out[0]='F';out[1]=k==0x79?'1':(char)('1'+k-0x70);out[2]=k==0x79?'0':0;out[3]=0;return out;}
+    switch(k){
+    case 0x08:return "BACK";
+    case 0x09:return "TAB";
+    case 0x0d:return lang==SC_LANG_FR?"ENTREE":"ENTER";
+    case 0x10:return lang==SC_LANG_FR?"MAJ":"SHIFT";
+    case 0x11:return "CTRL";case 0x12:return "ALT";
+    case 0x20:return lang==SC_LANG_FR?"ESPACE":"SPACE";
+    case 0x21:return "PGUP";case 0x22:return "PGDN";
+    case 0x23:return lang==SC_LANG_FR?"FIN":"END";
+    case 0x24:return lang==SC_LANG_FR?"DEBUT":"HOME";
+    case 0x25:return lang==SC_LANG_FR?"GAUCHE":"LEFT";
+    case 0x26:return lang==SC_LANG_FR?"HAUT":"UP";
+    case 0x27:return lang==SC_LANG_FR?"DROITE":"RIGHT";
+    case 0x28:return lang==SC_LANG_FR?"BAS":"DOWN";
+    case 0x2d:return "INS";case 0x2e:return "DEL";
+    case 0xba:return ";";case 0xbb:return "+";case 0xbc:return ",";
+    case 0xbd:return "-";case 0xbe:return ".";case 0xbf:return "/";
+    case 0xc0:return "`";case 0xdb:return "[";case 0xdc:return "\\";
+    case 0xdd:return "]";case 0xde:return "'";case 0xe2:return "<";
+    default:return k?"?":"---";
+    }
+}
 #endif

@@ -218,4 +218,62 @@ static int sc_guide_patch_plan(const ScStatusProfile *status,const unsigned char
         if(!sc_guide_call(plan,code,len,base,crva,s->rebuild[i],s->init,rebuild))return 0;
     plan->matched=1;return 1;
 }
+/* Independent qualification of the native keyboard storage and preference
+ * writer. The mouse dispatch wrapper only handles editable texture rows. */
+#include "scorched_keyboard.h"
+typedef struct {
+    uint32_t table,reset,save,save_loop,mouse_call,mouse_handler,mouse_coords,width,height;
+} ScKeyboardSites;
+static const ScKeyboardSites sc_keyboard_sites[]={
+    {0x12c080,0x17eb0,0x7a8b0,0x7a954,0x35afc,0x28670,0x28703,0x1746d4,0x128f2c},
+    {0x12c050,0x17d70,0x7a600,0x7a6a4,0x3586c,0x28520,0x285b0,0x1746a4,0x128efc},
+    {0x249930,0x2c370,0x7b330,0x7b3cd,0x3466c,0x45f60,0x45fe6,0x291b24,0x2460e8},
+};
+static int sc_keyboard_plan(const ScStatusProfile *status,const unsigned char *code,unsigned len,
+                            uint32_t base,uint32_t crva,uint32_t hook,ScCarouselPlan *plan){
+    plan->count=plan->matched=0;
+    unsigned index=(unsigned)(status-sc_status_profiles);
+    if(index>=sizeof(sc_keyboard_sites)/sizeof(sc_keyboard_sites[0]))return 0;
+    const ScKeyboardSites *k=sc_keyboard_sites+index;
+    uint32_t table=base+k->table;
+    const unsigned char *p=sc_status_code(code,len,crva,k->reset,0x1e0);
+    if(!p||!sc_status_bytes(p,"\x57\x33\xc0\xbf","xxxx",4)||sc_carousel_read(p+4,4)!=table||
+       !sc_status_bytes(p+8,"\xb9\x41\x00\x00\x00\xf3\xab","xxxxxxx",7))return 0;
+    unsigned registers_found=0;
+    for(unsigned j=15;j+21<=0x1e0;j++)
+        if(sc_status_bytes(p+j,"\xb8\x1d\x00\x00\x00\xb9\x25\x00\x00\x00\xa2","xxxxxxxxxxx",11)&&
+           sc_carousel_read(p+j+11,4)==table+0x11u&&p[j+15]==0x88&&p[j+16]==0x0d&&
+           sc_carousel_read(p+j+17,4)==table+0x10u)registers_found=1;
+    if(!registers_found)return 0;
+    /* Check every editable default against the actual reset code, including
+     * the two register stores used for Ctrl and Shift. */
+    for(unsigned i=0;i<sizeof(sc_key_defaults)/sizeof(sc_key_defaults[0]);i++){
+        const ScKeyDefault *d=sc_key_defaults+i;unsigned found=0;
+        for(unsigned j=15;j+7<=0x1e0;j++){
+            if(p[j]==0xc6&&p[j+1]==0x05&&sc_carousel_read(p+j+2,4)==table+d->key&&p[j+6]==d->action)found=1;
+            if(d->action==SC_K_FIRE&&p[j]==0xa2&&sc_carousel_read(p+j+1,4)==table+d->key)found=1;
+            if(d->action==SC_K_ACCEL&&p[j]==0x88&&p[j+1]==0x0d&&sc_carousel_read(p+j+2,4)==table+d->key)found=1;
+        }
+        if(!found)return 0;
+    }
+    const unsigned char *save=sc_status_code(code,len,crva,k->save,6);
+    const unsigned char *loop=sc_status_code(code,len,crva,k->save_loop,41);
+    if(!save||!loop||!(status->matrox?sc_status_bytes(save,"\x56\x57\x68","xxx",3):
+        sc_status_bytes(save,"\x83\xec\x20\x56\x57\x68","xxxxxx",6))||
+       loop[0]!=0x8a||loop[1]!=0x87||sc_carousel_read(loop+2,4)!=table||
+       loop[6]!=0x50||loop[32]!=0x47||loop[33]!=0x81||loop[34]!=0xff||
+       sc_carousel_read(loop+35,4)!=SC_K_SIZE||loop[39]!=0x7c)return 0;
+    const unsigned char *mouse=sc_status_code(code,len,crva,k->mouse_call-20u,33);
+    static const unsigned char before[]={0x8b,0x44,0x24,0x1c,0x8b,0x4c,0x24,0x18,0x8b,0x54,0x24,0x14,0x50,0x8b,0x44,0x24,0x14,0x51,0x52,0x50};
+    if(!mouse)return 0;
+    for(unsigned i=0;i<sizeof(before);i++)if(mouse[i]!=before[i])return 0;
+    if(!sc_status_bytes(mouse+25,"\x5f\x5e\x5b\xc2\x10\x00","xxxxxx",6))return 0;
+    const unsigned char *coords=sc_status_code(code,len,crva,k->mouse_coords,55);
+    if(!coords||coords[0]!=0x8b||coords[1]!=0x35||sc_carousel_read(coords+2,4)!=base+k->width)return 0;
+    unsigned h=0;
+    for(unsigned i=6;i+6<=55;i++)if(coords[i]==0x8b&&(coords[i+1]==0x35||coords[i+1]==0x3d)&&
+        sc_carousel_read(coords+i+2,4)==base+k->height)h=1;
+    if(!h||!sc_guide_call(plan,code,len,base,crva,k->mouse_call,k->mouse_handler,hook))return 0;
+    plan->matched=1;return 1;
+}
 #endif

@@ -9,18 +9,24 @@ typedef void (WINAPI *ScStatusFont)(const char*,DWORD,int,int,unsigned);
 typedef void (WINAPI *ScStatusBlit)(DWORD,DWORD,int,int,int,int,int,int,unsigned);
 typedef void (__cdecl *ScGuideInit)(void);
 typedef DWORD (WINAPI *ScGuideKey)(DWORD,DWORD,DWORD);
+typedef DWORD (WINAPI *ScGuideMouse)(float,float,DWORD,DWORD);
+typedef int (__cdecl *ScKeyboardSave)(void);
 typedef struct {
     ScStatusFont font;
     ScStatusBlit blit;
     ScGuideInit init;
     ScGuideKey key;
+    ScGuideMouse mouse;
+    ScKeyboardSave save_keyboard;
+    volatile unsigned char *keymap;
+    const volatile DWORD *menu_width,*menu_height;
     ScSdl3 *pad;
     ScPadReport report;
-    const volatile DWORD *texture,*background,*submenu,*mode;
-    volatile DWORD *page,*device,*rotation_count,*rotation_delta,*transition_duration,*transition_count;
+    const volatile DWORD *texture,*background,*submenu;
+    volatile DWORD *mode,*page,*device,*rotation_count,*rotation_delta,*transition_duration,*transition_count;
     const char *volatile *keyboard,*joystick;
     unsigned guide_enabled,guide_active,guide_device,guide_page,old_mode,guide_close_requested;
-    unsigned last_root_report,matrox;
+    unsigned last_root_report,matrox,editor_enabled,edit_action,edit_row,edit_message,edit_block_key;
     int guide_type;
     char guide_name[SC_CONTROLLER_LABEL_MAX+1];
 } ScStatusRuntime;
@@ -55,13 +61,45 @@ static unsigned sc_guide_is_active(void){
     return sc_status.guide_enabled&&sc_status.guide_active&&sc_status.submenu&&
         *sc_status.submenu==2u&&*sc_status.page==1u;
 }
+static unsigned sc_guide_page_count(unsigned device){
+    return !device&&!sc_status.editor_enabled?5u:sc_guide_count(device);
+}
+static const ScGuidePage *sc_guide_current_page(void){
+    return !sc_status.guide_device&&!sc_status.editor_enabled?
+        sc_guide_pages+sc_status.guide_page:sc_guide_get_page(sc_status.guide_device,sc_status.guide_page);
+}
+enum {SC_EDIT_NONE,SC_EDIT_CONFLICT,SC_EDIT_UNSUPPORTED,SC_EDIT_SAVED,SC_EDIT_SAVE_FAILED,SC_EDIT_CANCELLED};
+static void sc_guide_edit_clear(void){sc_status.edit_action=sc_status.edit_message=sc_status.edit_row=0;}
+static const char *sc_guide_edit_status(unsigned lang){
+    unsigned fr=lang==SC_LANG_FR;
+    switch(sc_status.edit_message){
+    case SC_EDIT_CONFLICT:return fr?"TOUCHE OCCUPEE":"KEY IN USE";
+    case SC_EDIT_UNSUPPORTED:return fr?"TOUCHE INVALIDE":"INVALID KEY";
+    case SC_EDIT_SAVED:return fr?"SAUVEGARDE":"SAVED";
+    case SC_EDIT_SAVE_FAILED:return fr?"NON SAUVEGARDE":"SAVE FAILED";
+    case SC_EDIT_CANCELLED:return fr?"ANNULE":"CANCELLED";
+    }
+    if(sc_status.edit_action==SC_K_RESET)return fr?"ENTREE=CONF.":"ENTER=CONFIRM";
+    if(sc_status.edit_action)return fr?"APPUYEZ TOUCHE":"PRESS A KEY";
+    return fr?"CLIC POUR MODIF":"CLICK TO EDIT";
+}
+static unsigned sc_guide_save_keyboard(void){
+    /* Native preference writer also saves control mode. Never persist
+     * the temporary mouse mode used in the controls menu. */
+    DWORD mode=*sc_status.mode;
+    *sc_status.mode=sc_status.old_mode;
+    int saved=sc_status.save_keyboard();
+    *sc_status.mode=mode;
+    if(sc_status.report)sc_status.report("keyboard_preferences_saved",saved!=0,0,0,0);
+    return saved?SC_EDIT_SAVED:SC_EDIT_SAVE_FAILED;
+}
 static void sc_guide_draw(unsigned force){
     if(!sc_status.guide_enabled||*sc_status.page!=1u)return;
     unsigned lang=sc_status_lang(),device=sc_status.guide_device;
     char name[SC_CONTROLLER_LABEL_MAX+1];
     int type=sc_sdl3_controller_type(sc_status.pad);
     if(!device){
-        const char *s=lang==SC_LANG_FR?"CLAVIER DEF.":"KEYBOARD DEF";
+        const char *s=sc_status.editor_enabled?(lang==SC_LANG_FR?"CLAVIER":"KEYBOARD"):(lang==SC_LANG_FR?"CLAVIER DEF.":"KEYBOARD DEF");
         unsigned i=0;for(;s[i];i++)name[i]=s[i];name[i]=0;type=0;
     }else if(!sc_sdl3_controller_label(sc_status.pad,name)){
         sc_controller_label(name,2,NULL);type=0;
@@ -77,17 +115,37 @@ static void sc_guide_draw(unsigned force){
     }
     if(!force&&!changed)return;
     sc_status.guide_type=type;
-    unsigned n=sc_guide_count(device),page=sc_status.guide_page;
+    unsigned n=sc_guide_page_count(device),page=sc_status.guide_page;
     if(page>=n)page=sc_status.guide_page=0;
-    const ScGuidePage *g=sc_guide_pages+page;
+    const ScGuidePage *g=sc_guide_current_page();
+    unsigned edit=!device&&sc_status.editor_enabled;
     DWORD tex=*sc_status.texture;
     sc_status.blit(*sc_status.background,tex,0,0,0,0,128,128,0);
-    sc_status_center(name,tex,12);
+    unsigned editable_page=0;
+    for(unsigned i=0;i<g->count;i++)if(g->rows[i].action)editable_page=1;
+    sc_status_center(edit&&editable_page?sc_guide_edit_status(lang):name,tex,12);
     sc_status_center(lang==SC_LANG_FR?g->fr:g->en,tex,24);
     for(unsigned i=0;i<g->count;i++){
         const ScGuideRow *r=g->rows+i;
         const char *action=sc_guide_action(r,lang),*key=sc_guide_button(r,device,type,lang);
-        unsigned y=36u+i*10u;
+        char keyname[8],label[12];
+        unsigned selected=edit&&sc_status.edit_action&&sc_status.edit_row==i;
+        unsigned can_edit=edit&&r->action;
+        if(can_edit&&r->action==SC_K_RESET&&lang==SC_LANG_FR)key="RAZ";
+        if(can_edit&&r->action!=SC_K_RESET){
+            unsigned vk=sc_key_find(sc_status.keymap,r->action);
+            key=sc_guide_key_name(vk,lang,keyname);
+            unsigned k=0;
+            /* Shift doubles as turbo; its row follows the same binding.
+             * The turret modifier combines with the assigned directions. */
+            unsigned suffix=r==sc_keyboard_pilot+5;
+            unsigned cap=suffix?5u:7u;
+            while(k<cap&&key[k]){label[k]=key[k];k++;}
+            if(suffix==1){label[k++]=' ';label[k++]='X';label[k++]='2';}
+            label[k]=0;key=label;
+        }
+        unsigned y=(edit?32u:36u)+i*10u;
+        if(can_edit)sc_status.font(selected?"*":">",tex,0,(int)y,1);
         sc_status.font(action,tex,8,(int)y,1);
         sc_status.font(key,tex,(int)(120u-8u*sc_label_length(key,16)),(int)y,1);
     }
@@ -101,7 +159,7 @@ static void sc_guide_draw(unsigned force){
 static void __cdecl sc_guide_rebuild(void);
 static void WINAPI sc_guide_select(DWORD device){
     if(!sc_status_is_root()||!sc_guide_can_open(*sc_status.device,device,(LONG)*sc_status.rotation_count>0))return;
-    sc_status.guide_device=device;sc_status.guide_page=0;
+    sc_status.guide_device=device;sc_status.guide_page=0;sc_guide_edit_clear();
     *sc_status.page=1u;
     sc_guide_rebuild();
 }
@@ -123,8 +181,11 @@ static void __cdecl sc_guide_rebuild(void){
     }
 }
 static void sc_guide_turn(unsigned forward){
-    if(sc_guide_is_active())
-        sc_status.guide_page=sc_guide_cycle(sc_status.guide_device,sc_status.guide_page,forward);
+    if(sc_guide_is_active()){
+        sc_guide_edit_clear();
+        unsigned n=sc_guide_page_count(sc_status.guide_device),p=sc_status.guide_page;
+        sc_status.guide_page=forward?(p+1u==n?0u:p+1u):(p?p-1u:n-1u);
+    }
     else if(sc_status_is_root())
         sc_status.key(forward?VK_RIGHT:VK_LEFT,0,0);
 }
@@ -132,7 +193,8 @@ static void WINAPI sc_guide_previous(void){sc_guide_turn(0);}
 static void WINAPI sc_guide_next(void){sc_guide_turn(1);}
 static unsigned sc_guide_close(void){
     if(!sc_guide_is_active())return 0;
-    *sc_status.page=0;sc_guide_rebuild();return 1;
+    if(sc_status.edit_action){sc_guide_edit_clear();sc_status.edit_message=SC_EDIT_CANCELLED;sc_guide_draw(1);return 1;}
+    sc_guide_edit_clear();*sc_status.page=0;sc_guide_rebuild();return 1;
 }
 static DWORD WINAPI sc_guide_mouse_close(DWORD ticks){
     if(sc_guide_close())return 0;
@@ -141,9 +203,38 @@ static DWORD WINAPI sc_guide_mouse_close(DWORD ticks){
     *sc_status.transition_duration=ticks;*sc_status.transition_count=ticks;
     return ticks;
 }
+static void sc_guide_edit_input(unsigned key){
+    unsigned action=sc_status.edit_action;
+    if(key==VK_ESCAPE){sc_guide_close();sc_status.edit_block_key=key;return;}
+    if(action==SC_K_RESET&&key!=VK_RETURN)return;
+    unsigned result=action==SC_K_RESET?sc_key_reset(sc_status.keymap):sc_key_rebind(sc_status.keymap,action,key);
+    if(sc_status.report)sc_status.report("keyboard_edit_result",action,key,result,0);
+    if(result==SC_KEY_OK){
+        sc_status.edit_action=0;sc_status.edit_message=sc_guide_save_keyboard();
+        sc_status.edit_block_key=key;
+    }else sc_status.edit_message=result==SC_KEY_CONFLICT?SC_EDIT_CONFLICT:SC_EDIT_UNSUPPORTED;
+    sc_guide_draw(1);
+}
+static DWORD WINAPI sc_guide_mouse(float x,float y,DWORD arg,DWORD arg2){
+    if(sc_guide_is_active()&&sc_status.editor_enabled&&!sc_status.guide_device&&
+       !*sc_status.transition_count&&(LONG)*sc_status.rotation_count<=0){
+        const ScGuidePage *g=sc_guide_current_page();
+        int row=sc_key_row(x,y,*sc_status.menu_width,*sc_status.menu_height,g->count);
+        if(row>=0&&g->rows[row].action){
+            sc_status.edit_action=g->rows[row].action;sc_status.edit_row=(unsigned)row;sc_status.edit_message=0;
+            if(sc_status.report)sc_status.report("keyboard_edit_begin",sc_status.edit_action,sc_status.guide_page,row,0);
+            sc_guide_draw(1);return 0;
+        }
+    }
+    return sc_status.mouse(x,y,arg,arg2);
+}
 static DWORD WINAPI sc_guide_key(DWORD key,DWORD modifiers,DWORD arg){
     if(sc_status.guide_enabled&&(sc_status_is_root()||sc_guide_is_active())){
-        /* Only the front mouse hit opens the read-only reference. */
+        /* Only the front mouse hit opens the reference. Capture keys
+         * before native hotkeys or page navigation can consume them. */
+        if(sc_guide_is_active()&&sc_status.edit_action){sc_guide_edit_input(key);return 0;}
+        if(sc_status.edit_block_key==key&&(GetAsyncKeyState((int)key)&0x8000))return 0;
+        sc_status.edit_block_key=0;
         if(key=='C')return 0;
         if(sc_guide_is_active()){
             if(key==VK_ESCAPE){
@@ -161,6 +252,7 @@ static DWORD WINAPI sc_guide_capture_mode(void){
     DWORD mode=*sc_status.mode;
     sc_status.old_mode=mode<=1u?mode:0;
     sc_status.guide_active=sc_status.guide_page=sc_status.guide_close_requested=0;
+    sc_guide_edit_clear();sc_status.edit_block_key=0;
     sc_status.guide_device=sc_status.old_mode==1u;
     return mode;
 }
@@ -289,6 +381,26 @@ static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsign
         }
         installed=sc_apply_carousel_plan(base,code,len,&guide);
         sc_status.guide_enabled=installed==1u||installed==3u;
+    }
+    if(sc_status.guide_enabled){
+        const ScKeyboardSites *k=sc_keyboard_sites+(p-sc_status_profiles);
+        ScCarouselPlan editor;
+        if(sc_keyboard_plan(p,code,len,(uint32_t)(uintptr_t)base,code_rva,(uint32_t)(uintptr_t)&sc_guide_mouse,&editor)){
+            sc_status.keymap=sc_game_range(base,size,k->table,SC_K_SIZE);
+            sc_status.menu_width=sc_game_range(base,size,k->width,sizeof(DWORD));
+            sc_status.menu_height=sc_game_range(base,size,k->height,sizeof(DWORD));
+            MEMORY_BASIC_INFORMATION memory;
+            if(sc_status.keymap&&sc_status.menu_width&&sc_status.menu_height&&
+               VirtualQuery((const void*)sc_status.keymap,&memory,sizeof(memory))==sizeof(memory)&&
+               (memory.Protect==PAGE_READWRITE||memory.Protect==PAGE_WRITECOPY)){
+                sc_status.mouse=(ScGuideMouse)(uintptr_t)(base+k->mouse_handler);
+                sc_status.save_keyboard=(ScKeyboardSave)(uintptr_t)(base+k->save);
+                unsigned edit=sc_apply_carousel_plan(base,code,len,&editor);
+                sc_status.editor_enabled=edit==1u||edit==3u;
+            }
+        }
+        if(!sc_status.editor_enabled)sc_status.keymap=NULL;
+        if(report)report(sc_status.editor_enabled?"keyboard_editor_installed":"keyboard_editor_unavailable",matrox?2u:1u,0,0,0);
     }
     if(report)report(sc_status.guide_enabled?"controls_guide_installed":"controls_guide_unavailable",installed,matrox?2u:1u,0,0);
     return result;

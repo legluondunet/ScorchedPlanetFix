@@ -392,3 +392,29 @@ Diagnostic events: controls_status_installed, controls_status_drawn,
 controls_guide_installed, controls_guide_drawn; unavailable if unsupported.
 All six supplied executable variants qualified offline. Real rendering,
 click navigation and live controller identity still need physical testing.
+
+
+### Keyboard customization in the controls guide
+
+The validated controller layout and two-device carousel remain unchanged.
+On supported executable profiles, the keyboard panel has six pages:
+pilot, combat, inventory, menus, other keys and defaults. The fifteen native
+editable keyboard actions are marked with an arrow. Click the key in the
+right column, then press a new key; Escape cancels. Acceleration and turbo
+share the same key. Conflicting or unsupported keys are rejected without
+changing the map. The defaults page restores only the fifteen editable
+keyboard mappings after Enter confirmation. Mouse/joystick assignments,
+fixed shortcuts, and other native actions remain intact. The game’s own
+preference writer persists successful edits while temporarily restoring
+the pre-menu input mode; failures are reported. Labels use compact native
+Windows key names (OEM punctuation retains the original labels). Fixed
+shortcuts are informational. Supplemental controller pulses resolve the
+live native action key; native held fire, acceleration and steering and
+fixed menu/video actions remain separate. Existing legacy configurations
+with a completely unbound action cannot dispatch that supplemental pulse
+until the action receives a key. Independently validate the native reset,
+preference writer, table and mouse-dispatch hook against each executable
+profile; fall back to the previous read-only guide if qualification fails.
+Offline checks pass for all six supplied binaries. Real game clicks,
+keyboard capture, persistence across restart, and French keyboard
+punctuation require physical testing.

@@ -67,7 +67,7 @@ $inputRoot = Join-Path $projectRoot "tools/input"
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "edfd1830e832b42c20b94e4c621c476e1a593f3fc9a990a685fe711f9f3faa90") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "51fb7b29eb348a0e9c4cd81122da1537f4d5cd0edf647dc98ec499fb6bc04f53") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5686f60cbc8b8ab3fd27d3017eb0e4724dd97a4df3ed22f05cd78a7ed08bf9e5") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9c012cc7e713a480a8b0cd0319215e698e442410cb0b2f67603df1f2cbfa6c00") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "eb8eda34e908ca73a3afc47101917b6bb6c2e40bf0fbcabc211704c25aa64dc0") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c01aa64442b87ec7481746e11d29d94a584837d781b20b34a6cad513c0e26944") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1fd851cca8236a794eb6acbe634cb6cf2219e3b6a4d34e8cb5fd8330165b9397") { throw "SDL3 WinMM source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_legacy_joy.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9f7433ae567c6649804024444983ca1b16978bfef3c486d5e72c6793f96a0413") { throw "SDL3 legacy joystick source checksum mismatch" }
@@ -77,11 +77,12 @@ if ((Get-FileHash (Join-Path $inputRoot "scorched_layout.h") -Algorithm SHA256).
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pointer.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "bdba2fd219072b107983db0b5df6eb4937218133f08ed1e842beb38a1e9d27ae") { throw "SDL3 pointer viewport source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_menu_version.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "61334839271a1740999197094f28ac902731b9ec9e63bb817815e1538c5c3497") { throw "Menu version source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "6bed68ee34b2e1153ca544012ddb291f5fae40e0459733cea76705ad7bf6c6be") { throw "Controls carousel source checksum mismatch: scorched_carousel.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel_runtime.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "401fdac8b3c8015950b6429911da0b3cff98fb38f316021afed8fe56aa8ec754") { throw "Controls carousel source checksum mismatch: scorched_carousel_runtime.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel_runtime.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "f75a36d4b19caa96fee8c65ebde73fdf8f35dcbcbb3c3b06bca644b353dbd43f") { throw "Controls carousel source checksum mismatch: scorched_carousel_runtime.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_controls_status.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "72f67946b6875ba86d4b0308eb260628674b873e4a2dfb23cce32ed77342e037") { throw "Controls status source checksum mismatch: scorched_controls_status.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_controller_label.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "724a7be9e62648262f41753928f64feb5bb57ababae9e09d1970890f4057256a") { throw "Controls status source checksum mismatch: scorched_controller_label.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_control_guide.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c4b4072fc52b2105c811d9da25d9ae0e146b388ec56252b8bbf79c7fc5b85f7e") { throw "Controls guide source checksum mismatch: scorched_control_guide.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_guide_sites.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "7cfcd497d618afedd8331612f58bb7f0a31a179a251bc1ecdfbb3090911ba5dc") { throw "Controls guide source checksum mismatch: scorched_guide_sites.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_control_guide.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "d33a98264af1d6d5faa496dd301024ac2e78200d960505427caf02ae2a1142ad") { throw "Controls guide source checksum mismatch: scorched_control_guide.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_guide_sites.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "053b360983d121510eb6864d5423b97a91f6c060e1cb7df81330d072d8d4081f") { throw "Controls guide source checksum mismatch: scorched_guide_sites.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_keyboard.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "2eac928419ff82cabfa312a6bd13389252d7ff320e817ebd9ae41e620242b1ab") { throw "Keyboard editor source checksum mismatch: scorched_keyboard.h" }
 $padObj = Join-Path $build "scorched_sdl3.obj"
 $padSessionObj = Join-Path $build "scorched_pad_session.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj
@@ -111,7 +112,7 @@ $apiAliases = @(
     "PeekMessageA@20",
     "TranslateMessage@4", "DispatchMessageA@4", "DefWindowProcA@16",
     "CallWindowProcA@20", "GetDC@4", "ReleaseDC@8",
-    "GetClientRect@8", "GetCursorPos@4", "SetCursorPos@8", "ScreenToClient@8", "ClientToScreen@8", "GetAsyncKeyState@4", "AdjustWindowRect@12", "GetSystemMetrics@4",
+    "GetClientRect@8", "GetCursorPos@4", "SetCursorPos@8", "ScreenToClient@8", "ClientToScreen@8", "GetAsyncKeyState@4", "MapVirtualKeyA@8", "AdjustWindowRect@12", "GetSystemMetrics@4",
     "DestroyWindow@4", "BeginPaint@8", "EndPaint@8",
     "StretchDIBits@52", "PatBlt@24", "SetStretchBltMode@8", "SetBrushOrgEx@16"
 )

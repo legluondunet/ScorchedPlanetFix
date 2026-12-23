@@ -21,6 +21,7 @@ static BOOL fixture_screen(HWND h,LPPOINT p){assert(h==fixture_window());(void)p
 static BOOL fixture_rect(HWND h,LPRECT r){assert(h==fixture_window());*r=(RECT){0,0,640,480};return TRUE;}
 static BOOL fixture_set_cursor(int x,int y){fixture_cursor=(POINT){x,y};++pointer_moves;return TRUE;}
 static SHORT fixture_async(int key){(void)key;return 0;}
+static UINT fixture_mapvk(UINT key,UINT type){assert(key=='T'&&type==4u);return 0x14;}
 static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
     assert(h==fixture_window()&&foreground&&!minimized);
     if(msg==WM_LBUTTONDOWN){assert(key==MK_LBUTTON);++pointer_down;return TRUE;}
@@ -59,6 +60,7 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
 #define GetClientRect fixture_rect
 #define SetCursorPos fixture_set_cursor
 #define GetAsyncKeyState fixture_async
+#define MapVirtualKeyA fixture_mapvk
 #define GetForegroundWindow fixture_foreground
 #define IsIconic fixture_iconic
 #include "scorched_pad_session.c"
@@ -72,6 +74,7 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
 #undef GetClientRect
 #undef SetCursorPos
 #undef GetAsyncKeyState
+#undef MapVirtualKeyA
 
 int sc_sdl3_init(ScSdl3 *s,const wchar_t *path){
     assert(path&&lstrcmpW(path,L"C:\\test\\SDL3.dll")==0);
@@ -708,6 +711,49 @@ static void test_static_briefing(void){
     assert(polls==prior);
 }
 
+static unsigned editor_saves;
+static DWORD editor_mode=2;
+static int __cdecl fixture_save_keyboard(void){assert(editor_mode==1);++editor_saves;return 1;}
+static void WINAPI fixture_guide_font(const char *text,DWORD texture,int x,int y,unsigned style){
+    (void)text;(void)texture;(void)x;(void)y;(void)style;
+}
+static void WINAPI fixture_guide_blit(DWORD a,DWORD b,int c,int d,int e,int f,int g,int h,unsigned i){
+    (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;
+}
+static DWORD WINAPI fixture_guide_mouse(float x,float y,DWORD a,DWORD b){(void)x;(void)y;(void)a;(void)b;return 99;}
+static void test_keyboard_editor(void){
+    static unsigned char map[SC_K_SIZE];
+    static DWORD submenu=2,page=1,texture=0,background=0,transition=0,rotation=0,width=640,height=400;
+    static const char *language="KEYBOARD";
+    assert(sc_key_reset(map)==SC_KEY_OK);
+    sc_status=(ScStatusRuntime){.font=fixture_guide_font,.blit=fixture_guide_blit,.mouse=fixture_guide_mouse,
+        .save_keyboard=fixture_save_keyboard,.keymap=map,.menu_width=&width,.menu_height=&height,
+        .pad=&pad,.texture=&texture,.background=&background,.submenu=&submenu,.mode=&editor_mode,
+        .page=&page,.rotation_count=&rotation,.transition_count=&transition,.keyboard=&language,
+        .guide_enabled=1,.guide_active=1,.editor_enabled=1,.old_mode=1};
+    assert(sc_guide_mouse(-.1f,-.27f,0,0)==99&&!sc_status.edit_action);
+    assert(sc_guide_mouse(.1f,-.27f,0,0)==0&&sc_status.edit_action==SC_K_LEFT);
+    assert(!sc_guide_key('L',0,0)&&sc_status.edit_message==SC_EDIT_CONFLICT&&editor_saves==0);
+    assert(!sc_guide_key(VK_ESCAPE,0,0)&&!sc_status.edit_action&&sc_status.edit_message==SC_EDIT_CANCELLED);
+    assert(sc_key_find(map,SC_K_LEFT)==VK_LEFT);
+    assert(sc_guide_mouse(.1f,-.27f,0,0)==0);
+    assert(!sc_guide_key('G',0,0)&&sc_status.edit_message==SC_EDIT_SAVED&&editor_saves==1&&editor_mode==2);
+    assert(sc_key_find(map,SC_K_LEFT)=='G');
+    /* A supplemental controller pulse follows the user's live assignment. */
+    assert(sc_key_rebind(map,SC_K_TARGET,'G')==SC_KEY_CONFLICT);
+    assert(sc_key_rebind(map,SC_K_TARGET,'H')==SC_KEY_OK);
+    assert(sc_key_rebind(map,SC_K_CALL,'T')==SC_KEY_OK);
+    foreground=1;minimized=0;
+    unsigned before=target_down;
+    assert(queue_action(fixture_window(),SC_K_CALL,VK_HOME,0x01470000u,"hatch_queued",NULL));
+    assert(target_down==before+1);
+    sc_status.guide_page=5;
+    assert(sc_guide_mouse(.1f,-.27f,0,0)==0&&sc_status.edit_action==SC_K_RESET);
+    assert(!sc_guide_key(VK_RETURN,0,0)&&editor_saves==2&&editor_mode==2);
+    assert(sc_key_find(map,SC_K_LEFT)==VK_LEFT&&sc_key_find(map,SC_K_CALL)==VK_HOME);
+    sc_status=(ScStatusRuntime){0};
+}
+
 int main(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
@@ -784,6 +830,7 @@ int main(void){
     test_intro();
     test_engine_screens();
     test_static_briefing();
+    test_keyboard_editor();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;
 }
