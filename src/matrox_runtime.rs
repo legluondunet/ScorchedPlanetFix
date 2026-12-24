@@ -380,6 +380,7 @@ fn configure(command: &mut Command,root:&Path,force_first_log:bool)->Result<(),S
     command.env("SCORCHED_FIX_SIGNATURE",format!(
         "ScorchedPlanetFix {}-{} - Matrox",env!("CARGO_PKG_VERSION"),env!("SCORCHED_COMMIT")));
     command.env("MATROX_MSI_FPS_LIMIT",configured.fps_limit.to_string());
+    command.env("SCORCHED_SHOW_FPS",if configured.show_fps{"1"}else{"0"});
     command.env("MATROX_MSI_DITHER",if configured.dither{"1"}else{"0"});
     command.env("MATROX_MSI_RGB888_LIGHTING",if configured.rgb888_lighting{"1"}else{"0"});
     command.env("MATROX_MSI_PRESENTATION_SMOOTH",if configured.presentation_smooth{"1"}else{"0"});
@@ -472,7 +473,7 @@ mod tests {
         let _=fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("ScorchedPlanetFix.ini"),
-            b"[scorch]\nFPSLimit=120\n[matrox]\nDither=1\nPresentationSmooth=1\nRenderer=auto\n").unwrap();
+            b"[Graphics]\nShowFPS=1\n[scorch]\nFPSLimit=120\n[matrox]\nDither=1\nPresentationSmooth=1\nRenderer=auto\n").unwrap();
         let mut c=Command::new("unused");
         configure(&mut c,&root,false).unwrap();
         let signature=format!("ScorchedPlanetFix {}-{} - Matrox",env!("CARGO_PKG_VERSION"),env!("SCORCHED_COMMIT"));
@@ -480,6 +481,7 @@ mod tests {
             v==Some(std::ffi::OsStr::new(&signature))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_FPS_LIMIT" &&
             v==Some(std::ffi::OsStr::new("120"))));
+        assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_SHOW_FPS" && v==Some(std::ffi::OsStr::new("1"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_DITHER" &&
             v==Some(std::ffi::OsStr::new("1"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_PRESENTATION_SMOOTH" &&
@@ -490,6 +492,7 @@ mod tests {
             v==Some(std::ffi::OsStr::new("0"))));
         fs::write(root.join("ScorchedPlanetFix.ini"),b"[Debug]\nLog=1\n").unwrap();
         configure(&mut c,&root,false).unwrap();
+        assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_SHOW_FPS" && v==Some(std::ffi::OsStr::new("0"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_PRESENTATION_SMOOTH" &&
             v==Some(std::ffi::OsStr::new("0"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_LOG" &&

@@ -84,6 +84,20 @@ Additional commands:
 
 An older `game/glide.dll` from another wrapper or GameFrame build is replaced automatically after the game audit, with no permanent backup. The earlier DLL is held in `.glide-gameframe-rollback.tmp` solely until the new DLL is verified, then that temporary file is deleted. Any `glide.dll.bak` already present from an older installation is preserved without alteration (not silently deleted). `--verify` stays strictly read-only; symlinks and non-regular active DLL paths are not replaced.
 
+### Optional FPS counter (3DFX and Matrox)
+
+```ini
+[Graphics]
+ShowFPS=0
+```
+
+Set `ShowFPS=1` and restart to display the measured frame rate at the
+top-left inside the 4:3 image. The counter updates about once a second,
+does not change `FPSLimit`, and does not require logging, a controller,
+or an external overlay. Existing INIs receive the missing option with
+the default 0 without resetting user settings. Both presentation paths
+draw the label without altering game pixels or the diagnostic captures.
+
 ### Optional 3DFX atmosphere enhancement
 
 In the root `ScorchedPlanetFix.ini`:

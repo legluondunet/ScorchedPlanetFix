@@ -1282,18 +1282,53 @@ static unsigned pad_menu_evidence(void);
 static ScVersionVisibility g_version_visibility;
 static char g_version_label[SC_VERSION_MAX+1];
 static WORD g_version_frame[640u*400u];
+static int g_fps_enabled;
+static unsigned g_fps_started,g_fps_frames,g_fps_value,g_fps_valid;
+static DWORD g_fps_since;
+/* Use successful final presentations, never WM_PAINT repaint calls or the cap.
+ * Unsigned tick deltas also handle GetTickCount wraparound. */
+static void fps_presented(DWORD now){
+    if(!g_fps_started){g_fps_started=1;g_fps_since=now;return;}
+    if(g_fps_frames<1000000u)++g_fps_frames;
+    DWORD ms=now-g_fps_since;
+    if(ms>=1000u){
+        /* Round and clamp the display; the real cap/simulation are unchanged. */
+        unsigned value=(g_fps_frames*1000u+ms/2u)/ms;
+        g_fps_value=value>999u?999u:value;
+        g_fps_valid=1;g_fps_frames=0;g_fps_since=now;
+    }
+}
+static void fps_paint(WORD *pixels){
+    char label[8]="FPS ---";
+    if(g_fps_valid){
+        unsigned n=g_fps_value;
+        label[4]=n>=100u?(char)('0'+n/100u):' ';
+        label[5]=n>=10u?(char)('0'+(n/10u)%10u):' ';
+        label[6]=(char)('0'+n%10u);
+    }
+    /* 46x11 black plaque and 5x7 pale gold glyphs, top left of 4:3 image. */
+    for(unsigned y=4u;y<15u;y++)
+        for(unsigned x=6u;x<52u;x++)pixels[y*640u+x]=0;
+    for(unsigned i=0;i<7u;i++){
+        const unsigned char *rows=sc_version_glyph(label[i]);
+        for(unsigned y=0;y<7u;y++)for(unsigned x=0;x<5u;x++)
+            if(rows[y]&(1u<<(4u-x)))
+                pixels[(6u+y)*640u+8u+i*6u+x]=SC_VERSION_RGB565;
+    }
+}
 static const WORD *version_pixels(void){
     if(!g_initialized||!g_color||g_info.msiColor.BytesPerPixel!=2||
        g_info.msiColor.Pitch!=1280||g_info.msiColor.MemSize!=512000||
-       !g_version_label[0])return (const WORD*)g_color;
+       (!g_version_label[0]&&!g_fps_enabled))return (const WORD*)g_color;
     unsigned phase=sc_pad_session_visual_phase();
     unsigned previous=g_version_visibility.visible;
     unsigned icons=(phase==0u||phase==5u)?pad_menu_evidence():0;
-    unsigned visible=sc_version_visible(&g_version_visibility,phase,icons);
+    unsigned visible=g_version_label[0]?sc_version_visible(&g_version_visibility,phase,icons):0;
     if(visible!=previous)logtext(visible?"MENU_VERSION visible=1":"MENU_VERSION visible=0");
-    if(!visible)return (const WORD*)g_color;
+    if(!visible&&!g_fps_enabled)return (const WORD*)g_color;
     msi_gpu_native_copy((BYTE*)g_version_frame,(const BYTE*)g_color);
-    sc_version_paint(g_version_frame,g_version_label);
+    if(visible)sc_version_paint(g_version_frame,g_version_label);
+    if(g_fps_enabled)fps_paint(g_version_frame);
     return g_version_frame;
 }
 static void preview_blit(HDC dc){
@@ -1710,6 +1745,7 @@ static void preview_present(void){
             else vk_report("initialization failed; active=software",status);
         }else logtext("PREVIEW_VULKAN unsupported native framebuffer; active=software");
     }
+    unsigned presented_before=g_preview_presented;
     if(g_vk_active){
         DWORD t=GetTickCount();
         int status=matrox_vk_present(version_pixels(),(DWORD)g_info.msiColor.Pitch);
@@ -1725,6 +1761,7 @@ static void preview_present(void){
         HDC dc=GetDC(g_preview);
         if(dc){preview_blit(dc);ReleaseDC(g_preview,dc);}
     }
+    if(g_fps_enabled&&g_preview_presented!=presented_before)fps_presented(GetTickCount());
     g_preview_ms += GetTickCount()-preview_tick;
     if(g_frames==5||g_frames==60||g_frames==240||g_frames%600==0){
         lognum("PREVIEW_PRESENT frames=",g_frames,"successful_blits=",g_preview_presented);
@@ -3119,6 +3156,9 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     }
     if(g_initialized)clean();
     g_version_visibility=(ScVersionVisibility){0};
+    g_fps_started=g_fps_frames=g_fps_value=g_fps_valid=0;g_fps_since=0;
+    {char setting[8]={0};DWORD n=GetEnvironmentVariableA("SCORCHED_SHOW_FPS",setting,sizeof(setting));
+     g_fps_enabled=n==1u&&setting[0]=='1';}
     g_version_label[0]=0;
     {DWORD n=GetEnvironmentVariableA("SCORCHED_FIX_SIGNATURE",g_version_label,sizeof(g_version_label));
      if(!n||n>=sizeof(g_version_label))g_version_label[0]=0;}

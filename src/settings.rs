@@ -33,6 +33,7 @@ impl MatroxRenderer{
 pub struct GameSettings{
     pub renderer:MatroxRenderer,
     pub fps_limit:u32,
+    pub show_fps:bool,
     pub enhanced_3dfx_atmosphere:bool,
     pub dither:bool,
     pub rgb888_lighting:bool,
@@ -46,13 +47,13 @@ pub struct GameSettings{
     pub native_gamepad_probe:bool,
 }
 impl Default for GameSettings {
-    fn default()->Self{Self{fps_limit:DEFAULT_FPS,enhanced_3dfx_atmosphere:false,dither:false,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false}}
+    fn default()->Self{Self{fps_limit:DEFAULT_FPS,show_fps:false,enhanced_3dfx_atmosphere:false,dither:false,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false}}
 }
 #[derive(Default)]
 struct Presence{
     graphics:bool,matrox:bool,cheats:bool,three_dfx:bool,enhanced_3dfx_atmosphere:bool,
     legacy_atmosphere:Option<bool>,
-    graphics_fps:bool,legacy_fps:bool,dither:bool,icon01_opaque:bool,world_bilinear:bool,rgb888_lighting:bool,presentation_smooth:bool,renderer:bool,unlimited_fuel:bool,
+    graphics_fps:bool,show_fps:bool,legacy_fps:bool,dither:bool,icon01_opaque:bool,world_bilinear:bool,rgb888_lighting:bool,presentation_smooth:bool,renderer:bool,unlimited_fuel:bool,
     aliah:bool,fatal:bool,debug:bool,log:bool,
     legacy_value:Option<u32>,
     native_gamepad_probe:bool,
@@ -121,6 +122,11 @@ fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
                 if seen.graphics_fps{return Err("INI: duplicate [Graphics] FPSLimit".into());}
                 seen.graphics_fps=true;
                 graphics_fps=Some(fps(value)?);
+            },
+            1 if name.eq_ignore_ascii_case(b"ShowFPS")=>{
+                if seen.show_fps{return Err("INI: duplicate [Graphics] ShowFPS".into());}
+                seen.show_fps=true;
+                result.show_fps=switch(value,"[Graphics] ShowFPS")?;
             },
             2 if name.eq_ignore_ascii_case(b"FPSLimit")=>{
                 if seen.legacy_fps{return Err("INI: duplicate legacy [scorch] FPSLimit".into());}
@@ -218,6 +224,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let original=existing.as_deref().unwrap_or(crate::layout::INI_EXAMPLE.as_bytes());
     let (before,seen)=parse(original)?;
     let add_fps=!seen.graphics_fps;
+    let add_show_fps=!seen.show_fps;
     let add_atmosphere=!seen.enhanced_3dfx_atmosphere;
     let add_dither=matrox&&!seen.dither;
     let add_rgb888=matrox&&!seen.rgb888_lighting;
@@ -231,12 +238,13 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let add_log=!seen.log;
     let add_descriptions=!original.windows(OPTION_HELP_MARKER.len())
         .any(|slice|slice==OPTION_HELP_MARKER);
-    if existing.is_some()&&!add_descriptions&&!add_fps&&!add_atmosphere&&!add_dither&&!add_rgb888&&!add_smooth&&!add_renderer&&!add_icon01_opaque&&!add_world_bilinear&&!add_fuel&&!add_aliah&&!add_fatal&&!add_log&&!seen.legacy_fps&&seen.legacy_atmosphere.is_none(){return Ok(());}
+    if existing.is_some()&&!add_descriptions&&!add_fps&&!add_show_fps&&!add_atmosphere&&!add_dither&&!add_rgb888&&!add_smooth&&!add_renderer&&!add_icon01_opaque&&!add_world_bilinear&&!add_fuel&&!add_aliah&&!add_fatal&&!add_log&&!seen.legacy_fps&&seen.legacy_atmosphere.is_none(){return Ok(());}
     let fpsline=format!("FPSLimit={}",before.fps_limit);
     let mut out=Vec::with_capacity(original.len()+OPTION_HELP.len()+160);
     if add_descriptions {out.extend_from_slice(OPTION_HELP);}
     let mut current=0u8;
     let mut did_fps=false;
+    let mut did_show_fps=false;
     let mut did_atmosphere=false;
     let mut did_dither=false;
     let mut did_rgb888=false;
@@ -250,6 +258,10 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let mut did_log=false;
     let mut finish=|old:u8,out:&mut Vec<u8>|{
         if old==1&&add_fps&&!did_fps{append(out,fpsline.as_bytes());did_fps=true;}
+        if old==1&&add_show_fps&&!did_show_fps{
+            append(out,b"; Display measured FPS in the 4:3 image; 0=off, 1=on");
+            append(out,b"ShowFPS=0");did_show_fps=true;
+        }
         if old==8&&add_atmosphere&&!did_atmosphere{
             append_atmosphere(out,before.enhanced_3dfx_atmosphere);did_atmosphere=true;
         }
@@ -303,6 +315,10 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     finish(current,&mut out);
     if !seen.graphics{append(&mut out,b"[Graphics]");}
     if add_fps&&!did_fps{append(&mut out,fpsline.as_bytes());}
+    if add_show_fps&&!did_show_fps{
+        append(&mut out,b"; Display measured FPS in the 4:3 image; 0=off, 1=on");
+        append(&mut out,b"ShowFPS=0");
+    }
     if !seen.three_dfx{append(&mut out,b"[3DFX]");}
     if add_atmosphere&&!did_atmosphere{append_atmosphere(&mut out,before.enhanced_3dfx_atmosphere);}
     if matrox&&!seen.matrox{append(&mut out,b"[matrox]");}
@@ -384,8 +400,13 @@ mod tests{
     fn graphics_fps_and_matrox_dither_and_cheat_are_separate(){
         let data=b"[Graphics]\nFPSLimit=120\n[matrox]\nDither=1\n[Cheats]\nUnlimitedFuel=1\nALIAH=1\nFATAL=1\n";
         assert_eq!(parse(data).unwrap().0,GameSettings{
-            fps_limit:120,enhanced_3dfx_atmosphere:false,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:true,aliah:true,fatal:true,log:false,native_gamepad_probe:false});
+            fps_limit:120,show_fps:false,enhanced_3dfx_atmosphere:false,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:true,aliah:true,fatal:true,log:false,native_gamepad_probe:false});
         assert_eq!(parse(b"[Graphics]\nFPSLimit=0\n").unwrap().0.fps_limit,0);
+        assert!(parse(b"[Graphics]\nShowFPS=1\n").unwrap().0.show_fps);
+        assert!(!parse(b"[Graphics]\nShowFPS=0\n").unwrap().0.show_fps);
+        assert!(parse(b"[Graphics]\nShowFPS=2\n").is_err());
+        assert!(parse(b"[Graphics]\nShowFPS=1\nshowfps=0\n").is_err());
+        assert!(!parse(b"[3DFX]\nShowFPS=1\n").unwrap().0.show_fps);
         assert!(parse(b"[Graphics]\nFPSLimit=-1").is_err());
         assert!(parse(b"[Graphics]\nFPSLimit=241").is_err());
         assert!(parse(b"[Graphics]\nFPSLimit=60\nfpslimit=30").is_err());
@@ -457,6 +478,27 @@ mod tests{
         fs::remove_dir_all(p).unwrap();
     }
     #[test]
+    fn fps_overlay_migration_preserves_enabled_value_and_limit(){
+        let p=fixture();let ini=p.join("ScorchedPlanetFix.ini");
+        for matrox in [false,true]{
+            for (original,show) in [
+                ("[Graphics]\nFPSLimit=45\n",false),
+                ("[Graphics]\nFPSLimit=45\nShowFPS=1\n",true),
+            ]{
+                fs::write(&ini,original).unwrap();
+                ensure_defaults(&ini,matrox).unwrap();
+                let content=fs::read_to_string(&ini).unwrap();
+                assert_eq!(content.lines().filter(|l|l.starts_with("ShowFPS=")).count(),1);
+                let settings=read_settings(&ini).unwrap();
+                assert_eq!(settings.show_fps,show);
+                assert_eq!(settings.fps_limit,45);
+                ensure_defaults(&ini,matrox).unwrap();
+                assert_eq!(fs::read_to_string(&ini).unwrap(),content);
+            }
+        }
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
     fn legacy_fps_migrates_without_losing_player_values(){
         let p=fixture();let ini=p.join("ScorchedPlanetFix.ini");
         let original=b"[scorch]\r\nlanguage=2\r\nFPSLimit=75\r\n[Other]\r\nnotes=\xff\r\n[Matrox]\r\nDither=1\r\n";
@@ -476,7 +518,7 @@ mod tests{
         assert!(out.windows(b"[Debug]".len()).any(|v|v==b"[Debug]"));
         assert!(out.windows(b"Log=0".len()).any(|v|v==b"Log=0"));
         assert_eq!(out.windows(b"FPSLimit=".len()).filter(|s|*s==b"FPSLimit=").count(),1);
-        assert_eq!(read_settings(&ini).unwrap(),GameSettings{fps_limit:75,enhanced_3dfx_atmosphere:false,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false});
+        assert_eq!(read_settings(&ini).unwrap(),GameSettings{fps_limit:75,show_fps:false,enhanced_3dfx_atmosphere:false,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false});
         ensure_defaults(&ini,true).unwrap();
         assert_eq!(fs::read(&ini).unwrap(),out);
         fs::remove_dir_all(p).unwrap();
@@ -488,6 +530,7 @@ mod tests{
         let s=fs::read_to_string(&ini).unwrap();
         assert!(s.contains("[Graphics]\r\n"));
         assert!(s.contains("FPSLimit=60"));
+        assert!(s.contains("ShowFPS=0"));
         assert!(s.contains("[3DFX]\r\n"));
         assert!(s.contains("EnhancedAtmosphere=0"));
         assert!(s.contains("[Matrox]\r\n"));

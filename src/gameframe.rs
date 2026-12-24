@@ -278,6 +278,7 @@ fn configure_process_impl(command:&mut Command,game:&Path,session_id:&str,check_
     let configured=settings::read_settings(&fixer_ini)?;
     command.env_remove("SCORCHED_GLIDE_FPS_60");
     command.env("SCORCHED_GLIDE_FPS_LIMIT",configured.fps_limit.to_string());
+    command.env("SCORCHED_SHOW_FPS",if configured.show_fps{"1"}else{"0"});
     // INI is authoritative, even if an old environment variable was inherited.
     command.env("SCORCHED_GLIDE_ENHANCED_ATMOSPHERE",if configured.enhanced_3dfx_atmosphere{"1"}else{"0"});
     // Carry the launcher identity into the 32-bit renderer. Do not hardcode
@@ -401,10 +402,12 @@ mod tests{
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_FIX_SESSION_ID"
             && val==Some(std::ffi::OsStr::new("123456-42"))));
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_GLIDE_FPS_LIMIT" && val==Some(std::ffi::OsStr::new("60"))));
-        fs::write(base.join("ScorchedPlanetFix.ini"),b"[Graphics]\nFPSLimit=120\n[Debug]\nLog=1\n").unwrap();
+        assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_SHOW_FPS" && val==Some(std::ffi::OsStr::new("0"))));
+        fs::write(base.join("ScorchedPlanetFix.ini"),b"[Graphics]\nFPSLimit=120\nShowFPS=1\n[Debug]\nLog=1\n").unwrap();
         configure_process(&mut cmd,&root,"123456-42",false,|_|{}).unwrap();
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_GLIDE_FPS_LIMIT"
             && val==Some(std::ffi::OsStr::new("120"))));
+        assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_SHOW_FPS" && val==Some(std::ffi::OsStr::new("1"))));
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_GLIDE_ADOPT_WINDOW" && val.is_some()));
         assert!(cmd.get_envs().any(|(key,val)|key=="GLIDE_SIZE" && val.is_some()));
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_MENU_PROBE" && val.is_some()));

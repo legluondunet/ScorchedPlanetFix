@@ -906,7 +906,7 @@ struct Renderer {""")
     if len(glyph_entries)!=33:
         raise RuntimeError("Unexpected shared version glyph table")
     rust_glyphs="\n        ".join(f"'{c}'=>[{rows}]," for c,rows in glyph_entries)
-    (ROOT / "render" / "menu_overlay.rs").write_text(r'''//! Menu-only presentation overlay. Nothing written into original game buffers.
+    (ROOT / "render" / "menu_overlay.rs").write_text(r'''//! Menu signature and optional FPS presentation overlays. Game buffers stay intact.
 //! Color-shape detection is specific to the verified original 4:3 root menu.
 use crate::gl::*;
 use crate::render::shaders::Program;
@@ -915,6 +915,51 @@ use crate::log::log;
 pub struct MenuOverlay {
     tex: u32, bitmap: Vec<u8>, width:i32, height:i32,
     ticks:u32, hits:u32, misses:u32, visible:bool,
+    fps: Option<FpsOverlay>,
+}
+const FPS_W:i32=92;
+const FPS_H:i32=22;
+struct FpsOverlay {
+    tex:u32, since:Option<std::time::Instant>, frames:u32,
+    value:Option<u32>, dirty:bool,
+}
+fn measured_fps(frames:u32,ms:u128)->u32 {
+    if ms==0{return 0;}
+    ((frames as u128*1000+ms/2)/ms).min(999) as u32
+}
+impl FpsOverlay {
+    fn new()->Self{
+        Self{tex:0,since:None,frames:0,value:None,dirty:true}
+    }
+    fn presented(&mut self,now:std::time::Instant){
+        let Some(since)=self.since else {self.since=Some(now);return;};
+        self.frames=self.frames.saturating_add(1);
+        let ms=now.saturating_duration_since(since).as_millis();
+        if ms>=1000 {
+            let value=Some(measured_fps(self.frames,ms));
+            self.dirty|=self.value!=value;
+            self.value=value;
+            self.frames=0;
+            self.since=Some(now);
+        }
+    }
+    fn bitmap(&self)->[u8;(FPS_W*FPS_H*4) as usize]{
+        let text=self.value.map(|v|format!("FPS {:>3}",v)).unwrap_or_else(||"FPS ---".into());
+        let mut pixels=[0u8;(FPS_W*FPS_H*4) as usize];
+        for p in pixels.chunks_exact_mut(4){p[3]=255;}
+        for (i,c) in text.chars().enumerate(){
+            for (y,r) in glyph(c).iter().enumerate(){
+                for x in 0..5usize {
+                    if r&(1<<(4-x))==0{continue;}
+                    for dy in 0..2 {for dx in 0..2 {
+                        let at=((4+y*2+dy)*FPS_W as usize+4+i*12+x*2+dx)*4;
+                        pixels[at..at+4].copy_from_slice(&[224,204,128,255]);
+                    }}
+                }
+            }
+        }
+        pixels
+    }
 }
 fn glyph(c:char)->[u8;7]{
     match c {
@@ -1034,7 +1079,55 @@ impl MenuOverlay {
         let signature=std::env::var("SCORCHED_FIX_SIGNATURE").unwrap_or_default();
         let (width,height,bitmap)=text_image(&signature);
         log!("SCORCHED_MENU_OVERLAY: label={} root-menu recognition enabled (fail-closed)",signature);
-        Self{tex:0,bitmap,width,height,ticks:0,hits:0,misses:0,visible:false}
+        let fps=if std::env::var("SCORCHED_SHOW_FPS").as_deref()==Ok("1") {
+            Some(FpsOverlay::new())
+        }else{None};
+        Self{tex:0,bitmap,width,height,ticks:0,hits:0,misses:0,visible:false,fps}
+    }
+    pub fn fps_presented(&mut self){
+        if let Some(fps)=self.fps.as_mut(){fps.presented(std::time::Instant::now());}
+    }
+    // Draw only into the final display framebuffer. No readback and no
+    // change to native Glide state or the game's buffers. One small texture
+    // is reused; its pixels are updated only when the displayed value changes.
+    pub unsafe fn draw_fps(&mut self,gl:&Gl,lfb:&Program,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
+        let Some(fps)=self.fps.as_mut() else {return;};
+        if cw<=0||ch<=0||vw<=0||vh<=0{return;}
+        unsafe {
+            (gl.ActiveTexture)(TEXTURE0);
+            if fps.tex==0 {
+                (gl.GenTextures)(1,&mut fps.tex);
+                (gl.BindTexture)(TEXTURE_2D,fps.tex);
+                (gl.TexParameteri)(TEXTURE_2D,TEXTURE_MIN_FILTER,NEAREST);
+                (gl.TexParameteri)(TEXTURE_2D,TEXTURE_MAG_FILTER,NEAREST);
+                (gl.TexParameteri)(TEXTURE_2D,TEXTURE_WRAP_S,CLAMP_TO_EDGE);
+                (gl.TexParameteri)(TEXTURE_2D,TEXTURE_WRAP_T,CLAMP_TO_EDGE);
+                fps.dirty=true;
+            }
+            (gl.BindTexture)(TEXTURE_2D,fps.tex);
+            if fps.dirty {
+                let pixels=fps.bitmap();
+                (gl.TexImage2D)(TEXTURE_2D,0,RGBA8 as i32,FPS_W,FPS_H,0,RGBA,UNSIGNED_BYTE,pixels.as_ptr().cast());
+                fps.dirty=false;
+            }
+            (gl.BindFramebuffer)(FRAMEBUFFER,0);
+            (gl.Disable)(SCISSOR_TEST);
+            (gl.Disable)(DEPTH_TEST);
+            (gl.DepthMask)(0);
+            (gl.ColorMask)(1,1,1,1);
+            (gl.Disable)(BLEND);
+            (gl.Viewport)(0,0,cw,ch);
+            (gl.UseProgram)(lfb.id);
+            (gl.Uniform1i)(lfb.loc("uImg"),0);
+            (gl.Uniform1i)(lfb.loc("uChroma"),0);
+            (gl.Uniform2f)(lfb.loc("uScreen"),cw as f32,ch as f32);
+            let sx=vw as f32/640.0;
+            let sy=vh as f32/400.0;
+            let left=x0 as f32+6.0*sx;
+            let top=(ch-y0-vh) as f32+4.0*sy;
+            (gl.Uniform4f)(lfb.loc("uRect"),left,top,left+46.0*sx,top+11.0*sy);
+            (gl.DrawArrays)(0x0005,0,4);
+        }
     }
     pub unsafe fn analyze(&mut self,gl:&Gl,
                        cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
@@ -1104,6 +1197,19 @@ impl MenuOverlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn fps_uses_elapsed_time_not_the_limit() {
+        assert_eq!(measured_fps(60,1000),60);
+        assert_eq!(measured_fps(25,1250),20);
+        assert_eq!(measured_fps(23,1100),21);
+        assert_eq!(measured_fps(2000,1000),999);
+        let mut fps=FpsOverlay::new();
+        let now=std::time::Instant::now();
+        fps.presented(now);
+        assert_eq!(fps.value,None);
+        for i in 1..=25 {fps.presented(now+std::time::Duration::from_millis(i*40));}
+        assert_eq!(fps.value,Some(25));
+        assert_eq!(fps.bitmap().len(),(FPS_W*FPS_H*4) as usize);
+    }
     #[test] fn bottom_right_version_stays_inside_centered_viewport() {
         for (x,y,w,h,ch) in [(240,0,1440,1080,1080),(0,60,640,480,600)] {
             let (l,t,sw,sh)=version_rect(360,14,ch,x,y,w,h);
@@ -1163,7 +1269,7 @@ mod tests {
             "        spent: [std::time::Duration::ZERO; 5],\n        menu_overlay: menu_overlay::MenuOverlay::new(),")
     replace("render/mod.rs",
             "unsafe { g.frame.present(&g.gl, &g.programs.present, self.state.gamma, cw, ch, g.dc) };",
-            "unsafe { g.frame.present(&g.gl, &g.programs.present, &g.programs.lfb, &mut self.menu_overlay, self.state.gamma, cw, ch, g.dc) };")
+            "unsafe { g.frame.present(&g.gl, &g.programs.present, &g.programs.lfb, &mut self.menu_overlay, self.state.gamma, cw, ch, g.dc) };\n                    self.menu_overlay.fps_presented();")
     replace("render/mod.rs",
             "g.frame.show(&g.gl, &g.programs.present, self.state.gamma, cw, ch, g.dc, g.frame.back ^ 1)",
             "g.frame.show(&g.gl, &g.programs.present, &g.programs.lfb, &mut self.menu_overlay, self.state.gamma, cw, ch, g.dc, g.frame.back ^ 1)")
@@ -1217,6 +1323,7 @@ mod tests {
             crop=(self.oh/12) as i32;
             }
             overlay.draw(gl, lfb, cw, ch, x0, y0, vw, vh);
+            overlay.draw_fps(gl, lfb, cw, ch, x0, y0, vw, vh);
             crate::gl::check(gl, "in the frame");""")
 
     # The exact same C input adapter used by Matrox is linked as a private
