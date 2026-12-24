@@ -214,6 +214,7 @@ pub fn verify_game_assets(folder:&Path,log:impl FnMut(&str))->Result<Report,Stri
 fn native_gamepad_supported(edition:&str)->bool{
     edition==scorched_planet_fix::EN_ES_IT_PROFILE.label
         || edition==scorched_planet_fix::FR_DE_PROFILE.label
+        || edition==scorched_planet_fix::US_PROFILE.label
 }
 
 /// Consume the report from an already completed, full game-data audit.
@@ -241,7 +242,7 @@ mod tests {
         assert!(native_gamepad_supported(scorched_planet_fix::EN_ES_IT_PROFILE.label));
         assert!(native_gamepad_supported(scorched_planet_fix::FR_DE_PROFILE.label));
         assert!(!native_gamepad_supported(scorched_planet_fix::FR_DE_ALT_PROFILE.label));
-        assert!(!native_gamepad_supported(scorched_planet_fix::US_PROFILE.label));
+        assert!(native_gamepad_supported(scorched_planet_fix::US_PROFILE.label));
         assert!(!native_gamepad_supported("unknown"));
     }
     #[test] fn detect_edition_manifest_and_supported_languages(){

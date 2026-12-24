@@ -300,6 +300,31 @@ Log the reason for an inactive native route in the launcher, and explicit
 native_not_authorized in the GameFrame log. No binding changes to Matrox
 or the approved layout. Real 3dfx validation remains pending.
 
+### US 1.08 qualification (2026-12-24)
+
+The maintainer's Windows installer log reports a verified SDL3 runtime
+but `native input disabled: edition not qualified (US 1.08)`. The original
+owner-supplied US executable has the exact authenticated SHA-256
+`fc1374b82b423a9836a9dda496da9960967fd75c3d98c5a0ef39d9fa8be0f80a`.
+The actual shared PE32 scanner was run offline on a mapped, non-executed
+image of that file, with memory queries simulated from PE sections:
+
+- All three WinMM imports are unique, aligned and in one IAT page
+  (RVAs 0x17f4c4, 0x17f4c0, 0x17f4c8); PeekMessageA at 0x17f474.
+- The engine-phase, input-mode and submenu scanners resolve to writable
+  RVAs 0x137eb0, 0x12db9c and 0xc3578, respectively.
+- Controls-menu device/page/row resolve to 0xc2f8c, 0xc2fa8, 0xc2fac.
+- The selector status plan matches, but the guide patch plan rejects
+  the US command-menu code. Leave its existing fail-closed behavior
+  unchanged; the modern guide/editor require separate qualification.
+
+These anchors are outside the existing authenticated retail patch sites.
+Authorize the US 1.08 profile for the same opt-in native input path;
+retain the SDL3 verification, runtime import-pointer/protection checks,
+and `NativeGamepadProbe=1` requirement. Alternate FR/DE remains excluded.
+No layout, renderer, or other executable modifications. Actual Windows
+gamepad gameplay, menus and phase transitions still require owner testing.
+
 ### Native controls-menu qualification
 
 Both renderer builds share a read-only probe of the original options submenu.
