@@ -325,6 +325,33 @@ and `NativeGamepadProbe=1` requirement. Alternate FR/DE remains excluded.
 No layout, renderer, or other executable modifications. Actual Windows
 gamepad gameplay, menus and phase transitions still require owner testing.
 
+### Deferred SDL discovery on Windows (2026-12-24)
+
+The US 1.08 runtime log `ScorchedPlanetFix(20261224-155421).log`
+(build 808, 08bae1de) confirms the three native hooks, briefing pump,
+engine phase/control mode and submenu bindings. Nevertheless the
+first enumeration chooses `native_route_no_sdl id=16`. Later during
+the startup movies SDL reports mapped pad id 2 and real button edges.
+The original decision is permanent, so those samples never reach
+the game's actions. WinMM's slot count/discovery cannot distinguish
+a legacy-only device from an Xbox controller that SDL discovers later.
+
+Change the explicitly opted-in mode: once the verified SDL3 runtime
+and early binding are ready, reserve one logical slot at first count
+even if SDL has no mapped device yet, independent of WinMM's reported
+slots. Expose stable caps and neutral gameplay until discovery; log
+`native_route_waiting` followed by `native_hotplug_ready`. Maintain
+neutral rearming, one SDL owner, focus handling and the existing
+layout. No startup sleep or late change to cached capabilities.
+This supersedes the earlier native-only/ambiguous fallback **when
+SDL3 has explicitly been enabled**: use NativeGamepadProbe=0 for
+unmapped legacy WinMM-only devices. Disabled or unavailable SDL3
+and late binding still pass through. Both renderers share this policy.
+Tests include the observed 16-slot/late SDL case, held-button
+suppression, opt-out/unavailable runtime, actual imported count/caps
+and movie confirmation after delayed discovery. Physical confirmation
+is still required; no guide, rendering, FPS or keyboard changes.
+
 ### Native controls-menu qualification
 
 Both renderer builds share a read-only probe of the original options submenu.

@@ -432,23 +432,11 @@ int sc_pad_session_native_snapshot(void *window,unsigned *x,unsigned *y,unsigned
     return 1;
 }
 
-/* Preserve existing or ambiguous native-only hardware when no mapped SDL
- * device is present. If every native slot is explicitly absent, reserve
- * one stable logical SDL slot before the game caches its capabilities.
- * Discovery remains unplugged until a physical mapped pad appears. */
-static int native_slots_empty(const ScNativeWinmm *original,UINT count){
-    if(count>32u)return 0;
-    for(UINT slot=0;slot<count;slot++){
-        JOYINFOEX info;
-        volatile unsigned char *p=(volatile unsigned char*)&info;
-        for(unsigned i=0;i<sizeof(info);i++)p[i]=0;
-        info.dwSize=sizeof(info);info.dwFlags=0;
-        MMRESULT status=original->poll(slot,&info);
-        if(status!=JOYERR_UNPLUGGED&&status!=MMSYSERR_NODRIVER&&status!=MMSYSERR_BADDEVICEID)
-            return 0;
-    }
-    return 1;
-}
+/* The verified opt-in selects SDL3 even if its first enumeration is
+ * empty. On Windows WinMM can expose the same physical controller before
+ * SDL discovers it. Reserve the stable logical slot before the game caches
+ * capabilities; never switch or expose two routes in mid-session.
+ * Disabled/unavailable SDL and late binding retain the original WinMM. */
 UINT sc_pad_native_count(const ScNativeWinmm *original,ScPadReport report){
     if(!original||!original->count||!original->caps||!original->poll)return 0;
     if(!native_requested||!pad.module||pad.thread!=GetCurrentThreadId())
@@ -460,14 +448,13 @@ UINT sc_pad_native_count(const ScNativeWinmm *original,ScPadReport report){
         note(report,"native_route_sdl",0,(ScPadEdges){0});
         return 1;
     }
-    UINT count=original->count();
-    if(native_slots_empty(original,count)&&sc_winmm_reserve(&native_port,0)){
+    if(sc_winmm_reserve(&native_port,0)){
         native_route_active=native_waiting=1;
         note(report,"native_route_waiting",0,(ScPadEdges){0});
         return 1;
     }
-    note(report,"native_route_no_sdl",count,(ScPadEdges){0});
-    return count;
+    note(report,"native_route_reservation_failed",0,(ScPadEdges){0});
+    return original->count();
 }
 MMRESULT sc_pad_native_caps(const ScNativeWinmm *original,UINT_PTR slot,LPJOYCAPSA caps,UINT size){
     if(!native_route_active)return original&&original->caps?original->caps(slot,caps,size):MMSYSERR_NODRIVER;

@@ -123,17 +123,18 @@ static void test_route(void){
     JOYCAPSA caps;
     JOYINFOEX info={0};
     info.dwSize=sizeof(info);
-    /* No SDL device: preserve native hardware, including a nonzero slot.
-     * Probe discovery status before reserving an otherwise empty slot. */
+    /* Default/off preserves native hardware, including a nonzero slot. */
     sample=(ScPadSample){0};
     real_count=2;real_result[0]=JOYERR_UNPLUGGED;real_result[1]=JOYERR_NOERROR;
-    sc_pad_session_begin_early(NULL);
-    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==2);
+    assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
+    sc_pad_session_tick(fixture_window(),NULL);
+    assert(sc_pad_native_count(&original_api,NULL)==2&&!native_route_active);
     assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==MMSYSERR_NODRIVER&&real_caps_calls==1);
     assert(sc_pad_native_poll(&original_api,fixture_window(),1,&info,NULL)==JOYERR_NOERROR);
     sample.id=10;
-    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==3);
+    assert(sc_pad_native_count(&original_api,NULL)==2&&real_calls==1);
     sc_pad_session_stop(NULL);
+    assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",L"1"));
 
     /* A mapped SDL pad and a connected native joystick coexist, as in the
      * physical Wine test. SDL owns one slot, not a second virtual device. */
@@ -143,7 +144,7 @@ static void test_route(void){
     assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==JOYERR_NOERROR);
     assert(caps.wXmin==0&&caps.wXmax==65534&&caps.wNumButtons==4);
     assert(sc_pad_native_caps(&original_api,1,&caps,sizeof(caps))==JOYERR_PARMS);
-    assert(real_calls==3&&real_caps_calls==1);
+    assert(real_calls==1&&real_caps_calls==1);
     info.dwFlags=0;
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_NOERROR);
     info.dwFlags=0x83;
@@ -164,12 +165,15 @@ static void test_route(void){
     sc_pad_session_stop(NULL);
     assert(sc_pad_native_count(&original_api,NULL)==2);
 
-    /* Start with no device, reserve neutral logical slot, and hotplug
-     * without changing count or capability range. */
+    /* Reproduce native Windows: WinMM sees hardware/16 slots before
+     * SDL enumerates it. Reserve one logical slot regardless, then
+     * accept SDL discovery without changing cached count or caps. */
     sample=(ScPadSample){0};
-    real_result[0]=JOYERR_UNPLUGGED;real_result[1]=JOYERR_UNPLUGGED;
+    real_count=16;real_result[0]=JOYERR_NOERROR;
+    for(unsigned i=1;i<32u;i++)real_result[i]=JOYERR_UNPLUGGED;
     sc_pad_session_begin_early(NULL);
     assert(sc_pad_native_count(&original_api,NULL)==1&&native_waiting);
+    assert(real_calls==1&&real_caps_calls==1);
     assert(sc_pad_native_caps(&original_api,0,&caps,sizeof(caps))==JOYERR_NOERROR);
     info.dwFlags=0;
     assert(sc_pad_native_poll(&original_api,fixture_window(),0,&info,NULL)==JOYERR_UNPLUGGED);
@@ -191,13 +195,15 @@ static void test_route(void){
     sc_pad_session_stop(NULL);
     assert(!native_waiting&&!native_port.reserved);
 
-    /* Unknown native status must not replace a potentially working device. */
-    sample=(ScPadSample){0};real_result[0]=JOYERR_PARMS;
+    /* Without a usable SDL runtime, the opt-in still preserves WinMM. */
+    assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",NULL));
+    sample=(ScPadSample){0};real_count=2;real_result[0]=JOYERR_PARMS;
     sc_pad_session_begin_early(NULL);
-    assert(sc_pad_native_count(&original_api,NULL)==2&&!native_waiting&&!native_route_active);
+    assert(!pad.module&&sc_pad_native_count(&original_api,NULL)==2&&!native_route_active);
     sc_pad_session_stop(NULL);
+    assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
 
-    /* Default/off: a ready passive SDL session must never claim a slot. */
+    /* Default/off: even a mapped SDL device never claims a slot. */
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
     sample=(ScPadSample){.id=11};
     sc_pad_session_tick(fixture_window(),NULL);
@@ -207,8 +213,8 @@ static void test_route(void){
 
 
 /* Exercise real imports through a separately compiled game-like caller.
- * Keep SDL absent to assert exact pass-through to the real WinMM API.
- * Report call result and observation independently for CI triage. */
+ * Keep SDL absent to verify stable reservation at startup; also test
+ * late binding against the real WinMM API and restoration. */
 extern UINT fixture_import_count(void);
 extern MMRESULT fixture_import_caps(UINT_PTR,LPJOYCAPSA,UINT);
 extern MMRESULT fixture_import_poll(UINT,LPJOYINFOEX);
@@ -232,11 +238,6 @@ static void test_binding(void){
     JOYINFOEX info={0};
     info.dwSize=sizeof(info);info.dwFlags=0;
     UINT before=fixture_import_count();
-    unsigned empty=before<=32u;
-    for(UINT slot=0;empty&&slot<before;slot++){
-        MMRESULT status=fixture_import_poll(slot,&info);
-        if(status!=JOYERR_UNPLUGGED&&status!=MMSYSERR_NODRIVER&&status!=MMSYSERR_BADDEVICEID)empty=0;
-    }
     MMRESULT caps_before=fixture_import_caps(0,&caps,sizeof(caps));
     MMRESULT poll_before=fixture_import_poll(0,&info);
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",L"1"));
@@ -248,20 +249,20 @@ static void test_binding(void){
     printf("WINMM_BINDING_COUNT before=%u after=%u seen=%u active=%u\n",
            before,count,binding_seen_count,native_route_active);
     fflush(stdout);
-    assert(count==(empty?1u:before));
-    assert(native_waiting==empty);
+    assert(count==1u);
+    assert(native_waiting&&native_route_active);
     assert(binding_seen_count);
     MMRESULT result=fixture_import_caps(0,&caps,sizeof(caps));
     printf("WINMM_BINDING_CAPS before=%u after=%u seen=%u\n",
            (unsigned)caps_before,(unsigned)result,binding_seen_caps);
     fflush(stdout);
-    assert(result==(empty?JOYERR_NOERROR:caps_before));
+    assert(result==JOYERR_NOERROR);
     assert(binding_seen_caps);
     result=fixture_import_poll(0,&info);
     printf("WINMM_BINDING_POLL before=%u after=%u seen=%u\n",
            (unsigned)poll_before,(unsigned)result,binding_seen_poll);
     fflush(stdout);
-    assert(result==(empty?JOYERR_UNPLUGGED:poll_before));
+    assert(result==JOYERR_UNPLUGGED);
     assert(binding_seen_poll);
     sc_pad_session_stop(NULL);
     assert(!binding_installed&&!binding_live);
@@ -270,9 +271,10 @@ static void test_binding(void){
 
     sc_pad_session_begin_game(fixture_window(),NULL);
     assert(binding_installed);
-    (void)fixture_import_caps(0,&caps,sizeof(caps));
+    assert(fixture_import_caps(0,&caps,sizeof(caps))==caps_before);
     assert(binding_late&&!binding_seen_count);
     assert(fixture_import_count()==before);
+    assert(fixture_import_poll(0,&info)==poll_before);
     assert(!native_route_active);
     sc_pad_session_stop(NULL);
     assert(!binding_installed);
@@ -546,9 +548,11 @@ static void test_intro(void){
 static void test_engine_screens(void){
     DWORD phase=4;
     JOYINFOEX info={0};info.dwSize=sizeof(info);info.dwFlags=0x83;
-    sample=(ScPadSample){.id=17};
+    /* SDL enumeration may complete after the original game starts
+     * playing a movie. A held button on arrival must not skip it. */
+    sample=(ScPadSample){0};
     sc_pad_session_begin_game(fixture_window(),NULL);
-    assert(binding_installed&&fixture_import_count()==1);
+    assert(binding_installed&&fixture_import_count()==1&&native_waiting);
     engine_state=&phase;
     DWORD control_mode=2;
     JOYCAPSA caps;
@@ -556,6 +560,11 @@ static void test_engine_screens(void){
     engine_control_mode=&control_mode;
     unsigned enters=drop_down,locks=lock_down,clicks=pointer_down;
     sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(native_waiting);
+    sample=(ScPadSample){.id=17,.buttons=SP_SOUTH};
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(!native_waiting&&drop_down==enters);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
     sample.buttons=SP_WEST;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(lock_down==locks&&drop_down==enters);
