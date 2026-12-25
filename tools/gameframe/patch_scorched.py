@@ -1470,20 +1470,6 @@ pub fn scorched_pad_window() -> HWND {
     (ROOT / "scorched_pad.rs").write_text(
         (Path(__file__).resolve().parent / "scorched_pad.rs").read_text(encoding="utf-8"),
         encoding="utf-8")
-    # The save is already written as RGB565; the menu texture is decoded as
-    # ARGB1555. Repair only exact saved image tiles, leaving empty slots and
-    # every other texture untouched. No game memory or save mutation.
-    replace("lib.rs", "mod scorched_pad;", "mod scorched_pad;\n#[cfg(windows)]\nmod scorched_thumbnail;")
-    (ROOT / "scorched_thumbnail.rs").write_text(
-        (Path(__file__).resolve().parent / "scorched_thumbnail.rs").read_text(encoding="utf-8"),
-        encoding="utf-8")
-    replace("render/textures.rs",
-            "                    Ok(img) => unsafe {\n                        (gl.TexImage2D)",
-            """                    Ok(mut img) => unsafe {
-                        if k == 0 && lw == 128 && lh == 128 && format == Format::Argb1555 {
-                            crate::scorched_thumbnail::repair(&self.memory[a..b], &mut img.pixels, src.start, t.ranges.len());
-                        }
-                        (gl.TexImage2D)""")
     # Passive, sampled profiling of the pinned synchronous Glide exports.
     # Run last so the existing exact patch anchors are not affected.
     replace("lib.rs", "mod scorched_pad;", "mod scorched_pad;\n#[cfg(windows)]\nmod scorched_api_budget;")

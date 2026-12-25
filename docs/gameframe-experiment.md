@@ -585,18 +585,22 @@ or the reason for retaining native output. Test a new save from gameplay,
 then reopen the load panel and restart the game to check persistence.
 Remove the environment variable to disable the trial.
 
-The subsequent user-provided V2 save contained a complete 64x64 RGB565
-mission image (531 distinct colours). Interpreting those same words as
-ARGB1555 reproduces the reported transparent red-background/green-terrain
-preview. The continuous per-frame snapshot trial is removed. With the
-same opt-in variable, repair the largest 128x128 ARGB1555 menu texture
-level only when an entire 64x64 quadrant exactly matches the corresponding
-original V2 save thumbnail. Decode that quadrant as opaque RGB565 to
-RGBA8, preserving the original data, empty slots, other texture pixels and
-other formats. No global shader changes. Log
-`SCORCHED_SAVE_THUMBNAIL_TEXTURE repaired` (slot, address, levels) or
-bounded `no_match` events. Validate an existing nonblank save immediately
-after restart, and a new save without restarting. If no match is logged,
-or the atlas has mipmaps and rotation is not correct, collect the log for
-further narrowing. The file names are relative to the game's working
-directory, as used by the original save loader.
+Two subsequent V2 saves contained complete RGB565 mission thumbnails. A
+software reinterpretation as ARGB1555 reproduces the observed green and
+transparent image. The first render-side exact tile match was not
+successful in game (`SCORCHED_SAVE_THUMBNAIL_TEXTURE no_match`), so it
+has been removed, including its extra file reads at texture refresh.
+The replacement under the same opt-in flag qualifies the two 3dfx
+executable families' native menu preview-load callers, 16-bit loader
+branch and save-preview blit caller. Convert only the relevant 64x64
+tile in the 128x128 16-bit menu atlas from RGB565 to opaque ARGB1555.
+When saving, use the unmodified RGB565 source pixelmap to update only the
+display tile; the original save serializer continues to read the source.
+When loading from disk, the native loader writes the unconverted RGB565
+words into the tile before conversion. Refuse unexpected pointers,
+dimensions, pitch or non-writable memory; leave uniform legacy thumbnails
+unchanged. Log `save_preview_installed`, `save_preview_loaded_1555` or
+`save_preview_created_1555`, with slot and pre/post FNV-1a hashes. No
+per-frame GPU readbacks or file reads are introduced. Test existing and
+new nonblank saves both before and after restart, and check empty slots
+and the rest of the menu. Matrox does not compile these 3dfx-only hooks.

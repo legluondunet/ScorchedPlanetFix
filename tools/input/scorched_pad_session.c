@@ -470,6 +470,166 @@ static DWORD WINAPI sc_thumbnail_resize(DWORD src,DWORD dst){
     sc_thumbnail_note("save_thumbnail_recovered",64,64,16);
     return result;
 }
+/* The native 16-bit V2 loader writes RGB565 words directly into the
+ * menu atlas (TEXU->pixelmap) used with ARGB1555 in Glide. Qualify the
+ * caller, loader, raw 16-bit branch, and blit for both 1.06 variants.
+ * Only convert the display copy, never the serialized 64x64 image. */
+typedef DWORD (WINAPI *ScPreviewLoad)(int,int);
+typedef void (WINAPI *ScPreviewBlit)(DWORD,DWORD,int,int,int,int,int,int,int);
+typedef struct {
+    DWORD load,blit,raw_branch,sites[4];
+    const char *load_sig,*blit_sig,*raw_sig,*site_sig[4];
+} ScPreviewProfile;
+static const ScPreviewProfile sc_preview_profiles[]={
+    {0x4310c0,0x430fd0,0x431303,{0x42a07f,0x42c3d9,0x4325de,0x431c4b},
+     "\x8b\x44\x24\x04\x83\xec\x64\x83\x7c\x24\x68\x00\x53\x56\x57\x55\x7d\x0a\xf7\xd8\x50\x68\xec\x8e",
+     "\x83\xec\x20\x56\x57\x8b\x74\x24\x2c\x85\xf6\x0f\x84\xce\x00\x00\x00\x8b\x7c\x24\x30\x85\xff\x0f",
+     "\xe8\x58\x3a\x00\x00\x89\x44\x24\x24\x8d\x46\x40\x3b\xf0\x7d\x60\x8b\x44\x24\x2c\x8b\x4c\x24\x24",
+     {"\x6a\x01\x56\xe8\x3c\x70\x00\x00\x83\xf8\x01\x0f\x84\x03\x19\x00\x00\x8b",
+      "\x6a\x01\x53\xe8\xe2\x4c\x00\x00\x83\xf8\x01\x75\x09\xc6\x83\x28\x2f\x4c",
+      "\x6a\x01\x53\xe8\xdd\xea\xff\xff\x83\xf8\x01\x75\x09\xc6\x83\x28\x2f\x4c",
+      "\xe8\x0c\x71\x05\x00\x50\xa1\x30\x2f\x4c\x00\x50\xe8\x80\xf3\xff\xff\x83\xbc\x24\x64\x04\x00\x00\x00"}},
+    {0x431280,0x431190,0x431574,{0x42a2df,0x42c634,0x43285e,0x431ecb},
+     "\x8b\x44\x24\x04\x81\xec\x80\x04\x00\x00\x83\xbc\x24\x84\x04\x00\x00\x00\x53\x56\x57\x55\x7d\x0a",
+     "\x83\xec\x20\x56\x57\x8b\x74\x24\x2c\x85\xf6\x0f\x84\xce\x00\x00\x00\x8b\x7c\x24\x30\x85\xff\x0f",
+     "\xe8\x77\x3a\x00\x00\x89\x44\x24\x18\x8d\x46\x40\x3b\xf0\x7d\x66\x8b\x44\x24\x44\x8b\x4c\x24\x18",
+     {"\x6a\x01\x55\xe8\x9c\x6f\x00\x00\x83\xf8\x01\x0f\x84\x02\x19\x00\x00\x8b",
+      "\x6a\x01\x55\xe8\x47\x4c\x00\x00\x83\xf8\x01\x75\x09\xc6\x85\x28\x2f\x4c",
+      "\x6a\x01\x53\xe8\x1d\xea\xff\xff\x83\xf8\x01\x75\x09\xc6\x83\x28\x2f\x4c",
+      "\xe8\x3c\x71\x05\x00\x50\xa1\x30\x2f\x4c\x00\x50\xe8\xc0\xf2\xff\xff\x83\xbc\x24\x64\x04\x00\x00\x00"}}
+};
+static ScPreviewLoad sc_preview_original_load;
+static ScPreviewBlit sc_preview_original_blit;
+
+static uint16_t sc_preview_565_to_1555(uint16_t pixel){
+    return (uint16_t)(0x8000u|((pixel&0xffc0u)>>1)|(pixel&0x001fu));
+}
+static uint32_t sc_preview_hash(const uint16_t *pixels){
+    uint32_t h=0x811c9dc5u;
+    for(unsigned i=0;i<4096u;i++){
+        h=(h^(pixels[i]&255u))*0x01000193u;
+        h=(h^(pixels[i]>>8))*0x01000193u;
+    }
+    return h;
+}
+/* Pixelmap header: data pointer, width, height, bpp, byte pitch. */
+static DWORD sc_preview_atlas_map(unsigned atlas){
+    DWORD texture=0,pixelmap=0;
+    if(atlas>=2u||!sc_phys_read(0x4c2f34u+4u*atlas,&texture,4)||
+       !texture||texture>0xffffffebu||!sc_phys_read(texture+0x14u,&pixelmap,4))return 0;
+    return pixelmap;
+}
+static int sc_preview_atlas_pixels(DWORD pixelmap,DWORD *hdr){
+    if(!pixelmap||!sc_phys_read(pixelmap,hdr,5u*sizeof(DWORD))||
+       !hdr[0]||hdr[0]>0xffff7fffu||hdr[1]!=128u||hdr[2]!=128u||
+       hdr[3]!=16u||hdr[4]!=256u)return 0;
+    MEMORY_BASIC_INFORMATION m;
+    uintptr_t address=(uintptr_t)hdr[0];
+    return VirtualQuery((void*)address,&m,sizeof(m))==sizeof(m)&&
+        m.State==MEM_COMMIT&&(m.Protect==PAGE_READWRITE||m.Protect==PAGE_WRITECOPY)&&
+        address>=(uintptr_t)m.BaseAddress&&address-(uintptr_t)m.BaseAddress<=m.RegionSize&&
+        m.RegionSize-(address-(uintptr_t)m.BaseAddress)>=32768u;
+}
+static void sc_preview_convert_tile(DWORD pixelmap,unsigned slot,const uint16_t *source,const char *event){
+    DWORD hdr[5]={0};
+    if(!sc_preview_atlas_pixels(pixelmap,hdr)){
+        sc_thumbnail_note("save_preview_atlas_unqualified",slot,pixelmap,0);
+        sc_thumbnail_note("save_preview_layout",slot,(hdr[1]<<16)|(hdr[2]&0xffffu),
+                          (hdr[3]<<16)|(hdr[4]&0xffffu));
+        return;
+    }
+    unsigned offset=(slot&1u)*128u+((slot&2u)?64u*256u:0u);
+    uint16_t pixels[4096];
+    if(source)memcpy(pixels,source,sizeof(pixels));
+    else for(unsigned y=0;y<64u;y++){
+        if(!sc_phys_read(hdr[0]+offset+y*256u,pixels+y*64u,128u)){
+            sc_thumbnail_note("save_preview_atlas_read_failed",slot,y,0);
+            return;
+        }
+    }
+    /* Legacy monochrome placeholder saves cannot be reconstructed. */
+    unsigned varied=0;
+    for(unsigned i=1;i<4096u;i++)if(pixels[i]!=pixels[0]){varied=1;break;}
+    if(!varied){
+        sc_thumbnail_note("save_preview_uniform",slot,pixels[0],0);
+        return;
+    }
+    uint32_t original_hash=sc_preview_hash(pixels);
+    for(unsigned i=0;i<4096u;i++)pixels[i]=sc_preview_565_to_1555(pixels[i]);
+    uint32_t converted_hash=sc_preview_hash(pixels);
+    for(unsigned y=0;y<64u;y++)
+        memcpy((void*)(uintptr_t)(hdr[0]+offset+y*256u),pixels+y*64u,128u);
+    sc_thumbnail_note(event,slot,original_hash,converted_hash);
+}
+static DWORD WINAPI sc_preview_load(int slot,int preview){
+    DWORD result=sc_preview_original_load(slot,preview);
+    if(result==1u&&preview==1&&slot>=0&&slot<8&&
+       sc_preview_atlas_map(0)&&sc_preview_atlas_map(1))
+        sc_preview_convert_tile(sc_preview_atlas_map((unsigned)slot/4u),(unsigned)slot,NULL,
+                                "save_preview_loaded_1555");
+    return result;
+}
+static void WINAPI sc_preview_blit(DWORD source,DWORD dest,int sx,int sy,int dx,int dy,
+                                  int w,int h,int flags){
+    sc_preview_original_blit(source,dest,sx,sy,dx,dy,w,h,flags);
+    DWORD expected=0,hdr[5];
+    if(!source||source==dest||sx!=0||sy!=0||w!=64||h!=64||flags!=0||
+       (dx!=0&&dx!=64)||(dy!=0&&dy!=64)||
+       !sc_phys_read(0x4c2f30u,&expected,4)||expected!=source||
+       !sc_phys_read(source,hdr,sizeof(hdr))||hdr[1]!=64u||hdr[2]!=64u||
+       hdr[3]!=16u||hdr[4]!=128u)return;
+    for(unsigned atlas=0;atlas<2u;atlas++){
+        if(!dest||dest!=sc_preview_atlas_map(atlas))continue;
+        uint16_t raw[4096];
+        if(!sc_phys_read(hdr[0],raw,sizeof(raw))){
+            sc_thumbnail_note("save_preview_source_read_failed",atlas,0,0);
+            return;
+        }
+        unsigned slot=atlas*4u+(dx==64?1u:0u)+(dy==64?2u:0u);
+        sc_preview_convert_tile(dest,slot,raw,"save_preview_created_1555");
+        return;
+    }
+}
+static int sc_preview_anchor(DWORD address,const char *sig,unsigned n){
+    unsigned char bytes[32];
+    return n<=sizeof(bytes)&&sc_phys_read(address,bytes,n)&&!memcmp(bytes,sig,n);
+}
+static void sc_preview_install(unsigned variant){
+    if(variant>=sizeof(sc_preview_profiles)/sizeof(sc_preview_profiles[0]))return;
+    const ScPreviewProfile *p=&sc_preview_profiles[variant];
+    if(!sc_preview_anchor(p->load,p->load_sig,24)||
+       !sc_preview_anchor(p->blit,p->blit_sig,24)||
+       !sc_preview_anchor(p->raw_branch,p->raw_sig,24)){
+        sc_thumbnail_note("save_preview_unsupported",variant,1,0);return;
+    }
+    ScCarouselPlan plan={0};
+    plan.count=4;
+    DWORD low=p->sites[0],high=p->sites[0];
+    for(unsigned j=0;j<4;j++){
+        DWORD site=p->sites[j];
+        unsigned pre=j==3u?12u:3u;
+        if(!sc_preview_anchor(site-pre,p->site_sig[j],j==3u?25u:18u)){
+            sc_thumbnail_note("save_preview_unsupported",variant,2,j);return;
+        }
+        if(site<low)low=site;
+        if(site>high)high=site;
+    }
+    sc_preview_original_load=(ScPreviewLoad)(uintptr_t)p->load;
+    sc_preview_original_blit=(ScPreviewBlit)(uintptr_t)p->blit;
+    for(unsigned j=0;j<4;j++){
+        DWORD site=p->sites[j];
+        ScCarouselPatch *q=&plan.patch[j];
+        q->offset=site-low;
+        q->length=4;
+        q->before=(DWORD)((j==3u?p->blit:p->load)-site-5u);
+        q->after=(DWORD)((j==3u?(uintptr_t)sc_preview_blit:(uintptr_t)sc_preview_load)-site-5u);
+    }
+    unsigned result=sc_apply_carousel_plan((unsigned char*)(uintptr_t)0x400000u,
+        (unsigned char*)(uintptr_t)(low+1u),high-low+4u,&plan);
+    sc_thumbnail_note(result==1u||result==3u?"save_preview_installed":"save_preview_unsupported",
+                      variant,result,0);
+}
+
 void sc_save_thumbnail_install(ScThumbnailCapture capture,ScPadReport report){
     wchar_t trial[4]={0};
     if(GetEnvironmentVariableW(L"SCORCHED_SAVE_THUMBNAIL",trial,4)!=1u||trial[0]!=L'1')return;
@@ -500,6 +660,7 @@ void sc_save_thumbnail_install(ScThumbnailCapture capture,ScPadReport report){
         unsigned r=sc_apply_carousel_plan((unsigned char*)(uintptr_t)0x400000u,
             (unsigned char*)(uintptr_t)(p->menu+1u),p->direct-p->menu+4u,&plan);
         sc_thumbnail_note(r==1u||r==3u?"save_thumbnail_installed":"save_thumbnail_unsupported",r,i,0);
+        if(r==1u||r==3u)sc_preview_install(i);
         return;
     }
     if(report)report("save_thumbnail_unsupported",0,0,0,0);
