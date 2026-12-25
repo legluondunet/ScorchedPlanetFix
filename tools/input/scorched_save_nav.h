@@ -43,10 +43,10 @@ static inline int sc_save_arrow_hit(float x,float y,unsigned w,unsigned h){
     unsigned scale=w/320u;
     float tx=64.0f+x*(float)w/(2.0f*scale),ty=64.0f+y*(float)h/(2.0f*scale);
     /* Native 3D arrowheads, the same size as the controls arrows,
-     * centered near x=6/122 and y=88 in the 128-square panel. */
+     * centered near x=11/117 and y=88 in the 128-square panel. */
     if(ty<78.0f||ty>=98.0f)return 0;
-    if(tx>=1.0f&&tx<10.5f)return -1;
-    if(tx>=117.5f&&tx<127.0f)return 1;
+    if(tx>=1.0f&&tx<13.0f)return -1;
+    if(tx>=115.0f&&tx<127.0f)return 1;
     return 0;
 }
 #endif

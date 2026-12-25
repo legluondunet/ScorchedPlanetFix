@@ -494,8 +494,13 @@ no longer turns the carousels; gameplay mapping is unchanged.
 The verified save-name font call in all three executable layouts centers
 the name between the same native 3D red arrowheads used by the controls
 panel. They are loaded from the installed title geometry archive at save
-panel construction (not bundled with the fix), positioned beside the
-name row, and released when the panel closes. The qualified menu mouse
+panel construction (not bundled with the fix), following the native
+controls loader through all five clumps rather than skipping the three
+preceding device clumps by byte length. The temporary device clumps are
+released after the arrows are attached. The arrows retain the native
+horizontal spacing and scale, are positioned beside the name row, and
+are released when the panel closes. The load event records clump count,
+attached arrow count and visibility state (not proof of rasterization). The qualified menu mouse
 dispatch handles arrow hit regions and invokes the original native key
 handler, never changes the selected slot directly. The original left-aligned
 text and blinking cursor are retained during name entry, when the arrow

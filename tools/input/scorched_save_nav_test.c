@@ -36,6 +36,8 @@ int main(void){
     assert(sc_save_arrow_hit(.375f,0,640,480)==0);
     assert(sc_save_arrow_hit(-.34f,.14f,640,480)==-1);
     assert(sc_save_arrow_hit(.34f,.27f,640,480)==1);
+    assert(sc_save_arrow_hit(-.33f,.2f,640,480)==-1);
+    assert(sc_save_arrow_hit(.33f,.2f,640,480)==1);
     assert(sc_save_arrow_hit(.30f,.2f,640,480)==0);
     assert(sc_save_arrow_hit(.40f,.2f,640,480)==0);
     assert(sc_save_arrow_hit(.36f,.30f,640,480)==0);
