@@ -37,26 +37,16 @@ static inline int sc_save_name_x(const char *text){
     while(n<15u&&text[n])++n;
     return n<=14u?(int)((128u-8u*n)/2u):8;
 }
-static inline void sc_save_arrow_pixels(uint16_t *pixels){
-    /* Both RGB565 and ARGB1555 encode these values as opaque reds.
-     * Mirror the original direction of the arrowheads. */
-    for(unsigned y=0;y<8u;y++){
-        unsigned start=(y<4u?3u-y:y-4u)*2u;
-        for(unsigned x=start;x<7u;x++){
-            uint16_t color=(x==start)?0xf980u:(x==6u?0xb800u:0xf800u);
-            pixels[(84u+y)*128u+x]=color;
-            pixels[(84u+y)*128u+127u-x]=color;
-        }
-    }
-}
 static inline int sc_save_arrow_hit(float x,float y,unsigned w,unsigned h){
     if((w!=320u&&w!=640u)||(h!=200u&&h!=400u&&h!=480u)||
        !(x>=-1.0f&&x<=1.0f&&y>=-1.0f&&y<=1.0f))return 0;
     unsigned scale=w/320u;
     float tx=64.0f+x*(float)w/(2.0f*scale),ty=64.0f+y*(float)h/(2.0f*scale);
-    if(ty<82.0f||ty>=94.0f)return 0;
-    if(tx>=0.0f&&tx<8.0f)return -1;
-    if(tx>=120.0f&&tx<128.0f)return 1;
+    /* Native 3D arrowheads, the same size as the controls arrows,
+     * centered near x=6/122 and y=88 in the 128-square panel. */
+    if(ty<78.0f||ty>=98.0f)return 0;
+    if(tx>=1.0f&&tx<10.5f)return -1;
+    if(tx>=117.5f&&tx<127.0f)return 1;
     return 0;
 }
 #endif

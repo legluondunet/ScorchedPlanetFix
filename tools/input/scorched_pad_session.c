@@ -159,34 +159,105 @@ static unsigned save_menu_checked,save_menu_active,save_menu_last_slot=8u,save_m
 static ScSaveNav save_nav,controls_nav;
 static const volatile DWORD *save_submenu;
 static ScStatusFont save_name_font;
-static unsigned save_arrow_visible,save_arrow_reported;
+static unsigned save_arrow_visible;
 static ScPadReport save_arrow_report;
 static unsigned sc_save_menu_ready(void);
-static unsigned sc_save_memory(DWORD address,unsigned bytes,unsigned write){
-    MEMORY_BASIC_INFORMATION m;
-    uintptr_t a=(uintptr_t)address;
-    if(!address||VirtualQuery((void*)a,&m,sizeof(m))!=sizeof(m)||m.State!=MEM_COMMIT||
-       a<(uintptr_t)m.BaseAddress||a-(uintptr_t)m.BaseAddress>m.RegionSize||
-       m.RegionSize-(a-(uintptr_t)m.BaseAddress)<bytes)return 0;
-    if(m.Protect==PAGE_READWRITE||m.Protect==PAGE_WRITECOPY)return 1;
-    return !write&&m.Protect==PAGE_READONLY;
+
+/* The controls screen loads its two original arrow clumps from the
+ * installed title geometry archive. Reuse those same assets, not a font
+ * glyph or a new texture. Keep lifetime local to the save panel. */
+typedef struct {
+    DWORD (WINAPI *open)(DWORD,DWORD,const char*);
+    DWORD (WINAPI *close)(DWORD,DWORD);
+    DWORD (WINAPI *find)(DWORD,DWORD);
+    DWORD (WINAPI *read32)(DWORD);
+    DWORD (WINAPI *skip)(DWORD,DWORD);
+    DWORD (WINAPI *load)(DWORD,DWORD,DWORD*,DWORD);
+    DWORD (WINAPI *attach)(DWORD,DWORD);
+    DWORD (WINAPI *release)(DWORD);
+    DWORD (WINAPI *translate)(void*,float,float,float,DWORD);
+    DWORD (WINAPI *scale)(void*,float,float,float,DWORD);
+    DWORD (WINAPI *transform)(DWORD,void*,DWORD);
+    const char *archive;
+    const volatile DWORD *parent,*loaded;
+} ScSaveModels;
+static ScSaveModels save_models;
+static DWORD save_arrow_models[2];
+
+static void sc_save_release_models(void){
+    save_arrow_visible=0;
+    for(unsigned i=0;i<2u;i++){
+        DWORD clump=save_arrow_models[i];
+        save_arrow_models[i]=0;
+        if(clump)save_models.release(clump);
+    }
+}
+static unsigned sc_save_position_models(unsigned visible){
+    if(!save_arrow_models[0]||!save_arrow_models[1])return 0;
+    /* Native matrices contain sixteen floats plus four flag bytes. Use
+     * the same replace-translation and pre-scale modes as controls; a
+     * private matrix avoids changing the game's current matrix stack. */
+    for(unsigned i=0;i<2u;i++){
+        DWORD matrix[17]={0};
+        if(!save_models.translate(matrix,i?0.355f:-0.355f,visible?0.15f:4.0f,-0.1f,1)||
+           !save_models.scale(matrix,0.5f,0.5f,0.5f,2)||
+           !save_models.transform(save_arrow_models[i],matrix,1))return 0;
+    }
+    save_arrow_visible=visible;
+    return 1;
+}
+static void sc_save_load_models(void){
+    if(!save_models.parent||!*save_models.parent||save_arrow_models[0]||save_arrow_models[1])return;
+    const DWORD clum=0x434c554du;
+    DWORD stream=save_models.open(2,1,save_models.archive);
+    unsigned ok=0;
+    if(stream){
+        /* Native controls order: keyboard, joystick, mouse, right, left.
+         * Skip the three device chunks without constructing any of them. */
+        if(save_models.find(stream,0x5a5a5ac0u)){
+            (void)save_models.read32(stream);
+            ok=1;
+            for(unsigned i=0;i<3u&&ok;i++){
+                if(!save_models.find(stream,clum)){ok=0;break;}
+                DWORD bytes=save_models.read32(stream);
+                if(!bytes||bytes>16u*1024u*1024u||!save_models.skip(stream,bytes))ok=0;
+            }
+            for(unsigned i=0;i<2u&&ok;i++){
+                DWORD result[4]={0};
+                ok=save_models.find(stream,clum)&&save_models.load(stream,clum,result,0)&&result[0];
+                if(result[0])save_arrow_models[1u-i]=result[0];
+            }
+        }
+        save_models.close(stream,0);
+    }
+    if(ok){
+        for(unsigned i=0;i<2u&&ok;i++)
+            ok=save_models.attach(*save_models.parent,save_arrow_models[i])!=0;
+        if(ok)ok=sc_save_position_models(1);
+    }
+    if(!ok)sc_save_release_models();
+    if(save_arrow_report)save_arrow_report(ok?"save_native_arrows_loaded":"save_native_arrows_unavailable",0,0,0,0);
+}
+/* Called at the native common end of panel construction, after the
+ * save panel parent exists. Do not retain or replace the game's stream. */
+static DWORD WINAPI sc_save_panel_stream_close(DWORD stream,DWORD arg){
+    DWORD result=save_models.close(stream,arg);
+    if(save_submenu&&*save_submenu==1u&&save_models.loaded&&*save_models.loaded==1u)
+        sc_save_load_models();
+    return result;
+}
+static DWORD WINAPI sc_save_panel_release(DWORD clump){
+    sc_save_release_models();
+    return save_models.release(clump);
 }
 /* This callsite exclusively redraws the save name after clearing its
  * native row. Do not shift the native blinking cursor in name-edit mode. */
 static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,unsigned style){
-    save_arrow_visible=0;
-    if(save_submenu&&*save_submenu==1u&&save_edit&&!*save_edit&&x==8&&y==84&&style==1u){
-        const DWORD *h=(const DWORD*)(uintptr_t)texture;
-        x=sc_save_name_x(text);
-        if(sc_save_memory(texture,20u,0)&&h[1]==128u&&h[2]==128u&&h[3]==16u&&h[4]==256u&&
-           !(h[0]&1u)&&sc_save_memory(h[0],32768u,1)){
-            sc_save_arrow_pixels((uint16_t*)(uintptr_t)h[0]);
-            save_arrow_visible=1;
-        }
-        if(save_arrow_report&&!save_arrow_reported){
-            save_arrow_reported=1;
-            save_arrow_report(save_arrow_visible?"save_arrows_drawn":"save_arrows_texture_unavailable",
-                              texture,0,0,0);
+    if(save_submenu&&*save_submenu==1u&&save_edit&&x==8&&y==84&&style==1u){
+        unsigned visible=!*save_edit;
+        if(visible)x=sc_save_name_x(text);
+        if(visible!=save_arrow_visible&&save_arrow_models[0]&&save_arrow_models[1]){
+            if(!sc_save_position_models(visible))sc_save_release_models();
         }
     }
     save_name_font(text,texture,x,y,style);
@@ -204,32 +275,73 @@ static unsigned sc_save_arrow_mouse(float x,float y){
     }
     return 1;
 }
+typedef struct {
+    ScSaveAnchor name,finish,release,controls;
+    DWORD parent,loaded,archive,open,close,find,read32,skip,load,attach,free,translate,scale,transform;
+} ScSaveModelSite;
 static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
-    static const ScSaveAnchor sites[]={
-        {0x42f64e,19u,"\x8b\x0d\x20\x35\x4c\x00\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\xcf\x17\x00\x00"},
-        {0x42f7a7,19u,"\x8b\x0d\x50\x35\x4c\x00\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\x36\x18\x00\x00"},
-        {0x44cd97,20u,"\x8b\x0d\x60\xd7\x4c\x00\x90\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\xe5\x14\x00\x00"}
+    static const ScSaveModelSite sites[]={
+        {
+            {0x42f64e,19u,"\x8b\x0d\x20\x35\x4c\x00\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\xcf\x17\x00\x00"},
+            {0x42e471,5u,"\xe8\x6a\x1b\x06\x00"},
+            {0x42f2c3,11u,"\xa1\x84\x2e\x4c\x00\x50\xe8\xc2\xd4\x04\x00"},
+            {0x42c476,14u,"\x68\x4c\x8e\x4b\x00\x6a\x01\x6a\x02\xe8\x1c\x3a\x06\x00"},
+            0x4c2e5c,0x4c2e58,0x4b8e4c,0x48fea0,0x48ffe0,0x484bf0,0x488420,0x4901b0,0x484ce0,0x47ca50,0x47c790,0x48bb40,0x48bb80,0x47dc20
+        },{
+            {0x42f7a7,19u,"\x8b\x0d\x50\x35\x4c\x00\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\x36\x18\x00\x00"},
+            {0x42e6cc,5u,"\xe8\xbf\x1b\x06\x00"},
+            {0x42f41a,11u,"\xa1\x7c\x2e\x4c\x00\x50\xe8\x1b\xd6\x04\x00"},
+            {0x42c6d1,14u,"\x68\x44\x8e\x4b\x00\x6a\x01\x6a\x02\xe8\x71\x3a\x06\x00"},
+            0x4c2e54,0x4c2e50,0x4b8e44,0x490150,0x490290,0x484ea0,0x4886d0,0x490460,0x484f90,0x47cd00,0x47ca40,0x48bdf0,0x48be30,0x47ded0
+        },{
+            {0x44cd97,20u,"\x8b\x0d\x60\xd7\x4c\x00\x90\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\xe5\x14\x00\x00"},
+            {0x44bb48,5u,"\xe8\xa3\xdf\x04\x00"},
+            {0x44c9fc,11u,"\xa1\xe0\xd0\x4c\x00\x50\xe8\x79\x11\x03\x00"},
+            {0x449baf,14u,"\x68\x4c\xa5\x4b\x00\x6a\x01\x6a\x02\xe8\xf3\xfd\x04\x00"},
+            0x4cd0b8,0x4cd0b4,0x4ba54c,0x4999b0,0x499af0,0x486030,0x489860,0x499cc0,0x486120,0x47de40,0x47db80,0x48b210,0x48b250,0x47f010
+        }
     };
-    if(!sc_status.editor_enabled||!sc_status.key||!sc_status.menu_width||!sc_status.menu_height)return;
-    const ScSaveAnchor *s=sites+i;
-    unsigned char *b=sc_game_range(base,size,s->address-0x400000u,s->size);
-    if(!b)return;
-    for(unsigned j=0;j<s->size;j++)if(b[j]!=(unsigned char)s->bytes[j])return;
-    unsigned char *call=b+s->size-5u;
-    uint32_t target=(uint32_t)(uintptr_t)(call+5)+sc_carousel_read(call+1,4);
-    if(target!=(uint32_t)(uintptr_t)sc_status.font)return;
-    DWORD protection,ignored;
-    if(!VirtualProtect(call,5,PAGE_EXECUTE_READWRITE,&protection))return;
-    save_name_font=sc_status.font;save_arrow_report=report;
-    sc_carousel_write(call+1,4,(uint32_t)(uintptr_t)&sc_save_name_draw-(uint32_t)(uintptr_t)(call+5));
-    if(!FlushInstructionCache(GetCurrentProcess(),call,5)){
-        sc_carousel_write(call+1,4,sc_carousel_read((const unsigned char*)s->bytes+s->size-4u,4));
-        (void)FlushInstructionCache(GetCurrentProcess(),call,5);
-    }else{
-        sc_status.save_arrow_mouse=sc_save_arrow_mouse;
-        if(report)report("save_arrows_installed",i,0,0,0);
+    if(i>=sizeof(sites)/sizeof(sites[0])||!sc_status.editor_enabled||!sc_status.key||
+       !sc_status.menu_width||!sc_status.menu_height)return;
+    const ScSaveModelSite *s=sites+i;
+    const ScSaveAnchor *anchors[]={&s->name,&s->finish,&s->release,&s->controls};
+    const DWORD targets[]={(DWORD)(uintptr_t)sc_status.font,s->close,s->free,s->open};
+    const uintptr_t replacements[]={(uintptr_t)&sc_save_name_draw,
+        (uintptr_t)&sc_save_panel_stream_close,(uintptr_t)&sc_save_panel_release};
+    ScCarouselPlan plan={0};
+    for(unsigned k=0;k<4u;k++){
+        const ScSaveAnchor *a=anchors[k];
+        unsigned char *b=sc_game_range(base,size,a->address-0x400000u,a->size);
+        if(!b)return;
+        for(unsigned j=0;j<a->size;j++)if(b[j]!=(unsigned char)a->bytes[j])return;
+        unsigned char *call=b+a->size-5u;
+        uint32_t before=sc_carousel_read(call+1,4);
+        if((DWORD)(uintptr_t)(call+5)+before!=targets[k])return;
+        if(k<3u)plan.patch[plan.count++]=(ScCarouselPatch){
+            (unsigned)(call+1-base),4u,before,(DWORD)replacements[k]-(DWORD)(uintptr_t)(call+5)};
     }
-    (void)VirtualProtect(call,5,protection,&ignored);
+    const DWORD functions[]={s->open,s->close,s->find,s->read32,s->skip,s->load,s->attach,
+        s->free,s->translate,s->scale,s->transform};
+    for(unsigned k=0;k<sizeof(functions)/sizeof(functions[0]);k++)
+        if(!sc_game_range(base,size,functions[k]-0x400000u,1))return;
+    const char *archive=sc_game_range(base,size,s->archive-0x400000u,13);
+    const volatile DWORD *parent=sc_game_range(base,size,s->parent-0x400000u,4);
+    const volatile DWORD *loaded=sc_game_range(base,size,s->loaded-0x400000u,4);
+    if(!archive||!parent||!loaded)return;
+    const char *expected=i==2u?"TITLEGEM.RWB":"TITLEGEO.RWB";
+    for(unsigned k=0;k<13u;k++)if(archive[k]!=expected[k])return;
+    save_models=(ScSaveModels){
+        (void*)(uintptr_t)s->open,(void*)(uintptr_t)s->close,(void*)(uintptr_t)s->find,
+        (void*)(uintptr_t)s->read32,(void*)(uintptr_t)s->skip,(void*)(uintptr_t)s->load,
+        (void*)(uintptr_t)s->attach,(void*)(uintptr_t)s->free,(void*)(uintptr_t)s->translate,
+        (void*)(uintptr_t)s->scale,(void*)(uintptr_t)s->transform,archive,parent,loaded
+    };
+    save_name_font=sc_status.font;save_arrow_report=report;
+    unsigned installed=sc_apply_carousel_plan(base,base,size,&plan);
+    if(installed==1u||installed==3u){
+        sc_status.save_arrow_mouse=sc_save_arrow_mouse;
+        if(report)report("save_native_arrows_installed",i,installed,0,0);
+    }
 }
 static void sc_save_menu_bind(const volatile DWORD *submenu,ScPadReport report){
     if(save_menu_checked||!submenu)return;
@@ -1396,7 +1508,7 @@ void sc_pad_session_stop(ScPadReport report){
     engine_state=engine_submenu=NULL;engine_phase=5u;phase_reports=0;
     save_edit=save_slot=save_rotation=save_open=save_close=NULL;
     save_menu_checked=save_menu_active=save_menu_reports=0;save_menu_last_slot=8u;save_nav=controls_nav=(ScSaveNav){0};
-    save_submenu=NULL;save_arrow_visible=save_arrow_reported=0;
+    save_submenu=NULL;save_arrow_visible=0;
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;

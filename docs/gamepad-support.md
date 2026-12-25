@@ -492,13 +492,15 @@ clicks, and Circle/B keeps the existing back action. The physical D-pad
 no longer turns the carousels; gameplay mapping is unchanged.
 
 The verified save-name font call in all three executable layouts centers
-the name between red clickable arrowheads, on the original 128x128
-16-bit menu texture. The shared qualified menu mouse dispatch handles
-arrow hit regions and invokes the original native key handler, never
-changes the selected slot directly. The original left-aligned text and
-blinking cursor are retained during name entry, when carousel input is
-disabled. When texture or call-site qualification fails, no custom
-arrow pixels or mouse dispatch are used. No save file, thumbnail,
+the name between the same native 3D red arrowheads used by the controls
+panel. They are loaded from the installed title geometry archive at save
+panel construction (not bundled with the fix), positioned beside the
+name row, and released when the panel closes. The qualified menu mouse
+dispatch handles arrow hit regions and invokes the original native key
+handler, never changes the selected slot directly. The original left-aligned
+text and blinking cursor are retained during name entry, when the arrow
+models are moved out of view and carousel input is disabled. If native
+arrow loading fails, there are no custom arrows or active arrow hit regions. No save file, thumbnail,
 aspect ratio or gameplay data change. `SCORCHED_SAVE_CAROUSEL=0`
 remains a diagnostic opt-out for save carousel enhancements.
 

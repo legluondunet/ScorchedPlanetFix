@@ -828,27 +828,77 @@ static void WINAPI fixture_save_font(const char *text,DWORD texture,int x,int y,
 static DWORD WINAPI fixture_save_key(DWORD key,DWORD modifiers,DWORD arg){
     assert(!modifiers&&!arg);arrow_key=key;++arrow_calls;return 0;
 }
+static unsigned model_opened,model_closed,model_found,model_skips,model_loaded,model_attached,model_freed,model_moved,model_fail;
+static float model_x,model_y;
+static DWORD WINAPI fixture_model_open(DWORD type,DWORD access,const char *path){
+    assert(type==2&&access==1&&path[0]=='T');++model_opened;model_found=0;return 20;
+}
+static DWORD WINAPI fixture_model_close(DWORD stream,DWORD arg){
+    assert((stream==20||stream==21)&&!arg);++model_closed;return 1;
+}
+static DWORD WINAPI fixture_model_find(DWORD stream,DWORD tag){
+    assert(stream==20&&tag==(model_found?0x434c554du:0x5a5a5ac0u));
+    ++model_found;return 1;
+}
+static DWORD WINAPI fixture_model_read(DWORD stream){
+    assert(stream==20);return 512;
+}
+static DWORD WINAPI fixture_model_skip(DWORD stream,DWORD size){
+    assert(stream==20&&size==512);++model_skips;return 1;
+}
+static DWORD WINAPI fixture_model_load(DWORD stream,DWORD tag,DWORD *out,DWORD arg){
+    assert(stream==20&&tag==0x434c554du&&!arg&&model_found>=5u);
+    ++model_loaded;
+    if(model_fail&&model_found==6u)return 0;
+    *out=model_found==5u?31u:32u;return 1;
+}
+static DWORD WINAPI fixture_model_attach(DWORD parent,DWORD clump){
+    assert(parent==8&&(clump==31||clump==32));++model_attached;return 1;
+}
+static DWORD WINAPI fixture_model_release(DWORD clump){
+    assert(clump==31||clump==32||clump==9);++model_freed;return 1;
+}
+static DWORD WINAPI fixture_model_translate(void *m,float x,float y,float z,DWORD mode){
+    assert(m&&mode==1&&z==-.1f&&(x==-.355f||x==.355f)&&(y==.15f||y==4.0f));
+    model_x=x;model_y=y;return 1;
+}
+static DWORD WINAPI fixture_model_scale(void *m,float x,float y,float z,DWORD mode){
+    assert(m&&x==.5f&&y==.5f&&z==.5f&&mode==2);return 1;
+}
+static DWORD WINAPI fixture_model_transform(DWORD clump,void *m,DWORD mode){
+    assert(m&&mode==1&&clump==(model_x<0?32u:31u));++model_moved;return 1;
+}
 static void test_save_arrows(void){
-    static uint16_t pixels[128u*128u];
-    DWORD h[5]={(DWORD)(uintptr_t)pixels,128,128,16,256};
     DWORD submenu=1,edit=0,slot=3,rotation=0,opening=0,closing=0,width=640,height=480;
+    DWORD parent=8,loaded=1;
     save_submenu=&submenu;save_edit=&edit;save_slot=&slot;save_rotation=&rotation;
     save_open=&opening;save_close=&closing;save_name_font=fixture_save_font;save_arrow_report=NULL;
+    save_models=(ScSaveModels){fixture_model_open,fixture_model_close,fixture_model_find,
+        fixture_model_read,fixture_model_skip,fixture_model_load,fixture_model_attach,
+        fixture_model_release,fixture_model_translate,fixture_model_scale,fixture_model_transform,
+        "TITLEGEO.RWB",&parent,&loaded};
     sc_status=(ScStatusRuntime){.mouse=fixture_guide_mouse,.key=fixture_save_key,
         .save_arrow_mouse=sc_save_arrow_mouse,.menu_width=&width,.menu_height=&height};
-    sc_save_name_draw("7:TESTX",(DWORD)(uintptr_t)h,8,84,1);
-    assert(save_arrow_visible&&arrow_x==36&&arrow_y==84&&pixels[87u*128u]!=0);
-    assert(sc_guide_mouse(-.375f,.2f,0,0)==0&&arrow_calls==1&&arrow_key==VK_LEFT);
-    assert(sc_guide_mouse(.375f,.2f,0,0)==0&&arrow_calls==2&&arrow_key==VK_RIGHT);
+    assert(sc_save_panel_stream_close(21,0)==1);
+    assert(save_arrow_visible&&model_opened==1&&model_closed==2&&model_skips==3&&
+        model_loaded==2&&model_attached==2&&model_moved==2);
+    sc_save_name_draw("7:TESTX",0,8,84,1);
+    assert(save_arrow_visible&&arrow_x==36&&arrow_y==84&&model_y==.15f);
+    assert(sc_guide_mouse(-.36f,.2f,0,0)==0&&arrow_calls==1&&arrow_key==VK_LEFT);
+    assert(sc_guide_mouse(.36f,.2f,0,0)==0&&arrow_calls==2&&arrow_key==VK_RIGHT);
     rotation=8;
-    assert(sc_guide_mouse(.375f,.2f,0,0)==0&&arrow_calls==2);
+    assert(sc_guide_mouse(.36f,.2f,0,0)==0&&arrow_calls==2);
     assert(sc_guide_mouse(0,.2f,0,0)==99&&arrow_calls==2);
-    edit=1;sc_save_name_draw("7:TESTX",(DWORD)(uintptr_t)h,8,84,1);
-    assert(!save_arrow_visible&&arrow_x==8&&sc_guide_mouse(.375f,.2f,0,0)==99);
-    edit=0;h[3]=8;
-    sc_save_name_draw("7:TESTX",(DWORD)(uintptr_t)h,8,84,1);
-    assert(!save_arrow_visible&&sc_guide_mouse(.375f,.2f,0,0)==99);
-    sc_status=(ScStatusRuntime){0};save_submenu=NULL;
+    edit=1;sc_save_name_draw("7:TESTX",0,8,84,1);
+    assert(!save_arrow_visible&&arrow_x==8&&model_y==4.0f&&model_moved==4&&sc_guide_mouse(.36f,.2f,0,0)==99);
+    edit=0;sc_save_name_draw("7:TESTX",0,8,84,1);
+    assert(save_arrow_visible&&arrow_x==36&&model_y==.15f&&model_moved==6);
+    assert(sc_save_panel_release(9)==1&&model_freed==3&&!save_arrow_visible);
+    model_fail=1;
+    assert(sc_save_panel_stream_close(21,0)==1&&model_freed==4&&!save_arrow_visible);
+    assert(!save_arrow_models[0]&&!save_arrow_models[1]&&sc_guide_mouse(.36f,.2f,0,0)==99);
+    submenu=2;assert(sc_save_panel_stream_close(21,0)==1&&model_opened==2);
+    sc_status=(ScStatusRuntime){0};save_models=(ScSaveModels){0};save_submenu=NULL;
     save_edit=save_slot=save_rotation=save_open=save_close=NULL;
 }
 static void test_keyboard_editor(void){
