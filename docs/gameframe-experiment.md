@@ -566,41 +566,44 @@ diagnostic isolation of simulation cadence, not a final fix: object
 motion may still update at about 30Hz with 60Hz display, and short
 input transitions and HUD behavior must be checked.
 
-### Save-thumbnail readback trial (3dfx only)
+### Save-thumbnail correction (3dfx only)
 
 Four user-provided V2 saves contained 4096 identical RGB565 pixels (0x0821)
 in their 64x64 thumbnail at offset 21. The result was also observed at
-30 FPS, with the simulation trial disabled. Enable the separate experiment
-with `SCORCHED_SAVE_THUMBNAIL=1`. Both known 1.06 executable families are
-qualified by the exact two native thumbnail resize callsites and the
+30 FPS, with the simulation trial disabled. Both known 1.06 executable
+families are qualified by exact native thumbnail resize callsites and the
 original scaler prologue. The original resize runs first; only the
 observed uniform 0x0821 result in the native 64x64 RGB565 thumbnail buffer
 is eligible for recovery. On the game thread, read the preceding mission
-front buffer with GameFrame's existing synchronous RGB565 readback and
+front buffer using GameFrame's existing synchronous RGB565 readback and
 sample it at 64x64. Reject empty, uniform, non-mission or unexpected
 readbacks. No per-frame readbacks, save format changes, or Matrox
-rendering changes. No repair of existing save files.
+rendering changes. No rewriting of existing save files.
 The logs report `save_thumbnail_installed`, `save_thumbnail_recovered`,
-or the reason for retaining native output. Test a new save from gameplay,
-then reopen the load panel and restart the game to check persistence.
-Remove the environment variable to disable the trial.
+or the reason for retaining native output.
 
 Two subsequent V2 saves contained complete RGB565 mission thumbnails. A
-software reinterpretation as ARGB1555 reproduces the observed green and
-transparent image. The first render-side exact tile match was not
-successful in game (`SCORCHED_SAVE_THUMBNAIL_TEXTURE no_match`), so it
-has been removed, including its extra file reads at texture refresh.
-The replacement under the same opt-in flag qualifies the two 3dfx
-executable families' native menu preview-load callers, 16-bit loader
-branch and save-preview blit caller. Convert only the relevant 64x64
-tile in the 128x128 16-bit menu atlas from RGB565 to opaque ARGB1555.
-When saving, use the unmodified RGB565 source pixelmap to update only the
-display tile; the original save serializer continues to read the source.
-When loading from disk, the native loader writes the unconverted RGB565
-words into the tile before conversion. Refuse unexpected pointers,
-dimensions, pitch or non-writable memory; leave uniform legacy thumbnails
-unchanged. Log `save_preview_installed`, `save_preview_loaded_1555` or
-`save_preview_created_1555`, with slot and pre/post FNV-1a hashes. No
-per-frame GPU readbacks or file reads are introduced. Test existing and
-new nonblank saves both before and after restart, and check empty slots
-and the rest of the menu. Matrox does not compile these 3dfx-only hooks.
+software reinterpretation as ARGB1555 reproduced the observed green and
+transparent image. The unsuccessful render-side texture matching trial was
+removed. The replacement qualifies both 3dfx 1.06 executable families'
+native menu preview-load callers, 16-bit loader branch and save-preview
+blit caller. Convert only the relevant 64x64 tile in the 128x128 16-bit
+menu atlas from RGB565 to opaque ARGB1555. When saving, use the unmodified
+RGB565 source pixelmap to update only the display tile; the original save
+serializer continues to read the source. When loading from disk, the native
+loader writes the unconverted RGB565 words into the tile before conversion.
+Refuse unexpected pointers, dimensions, pitch or non-writable memory; leave
+uniform legacy thumbnails unchanged. Log `save_preview_installed`,
+`save_preview_loaded_1555` or `save_preview_created_1555`, with slot and
+pre/post FNV-1a hashes. No per-frame GPU readbacks or file reads are introduced.
+Matrox does not compile these 3dfx-only hooks.
+
+Validated on Windows with build 1e48b17b (2026-12-25): the two previous
+test saves displayed complete thumbnails, a new save produced its own
+complete thumbnail and the log confirmed matching creation/reload hashes.
+The original uniform thumbnails remain unrecoverable without resaving
+from gameplay. Enable the correction by default; no environment variable
+is required. For diagnostics only, set `SCORCHED_SAVE_THUMBNAIL=0` to
+disable both hooks, or remove that override to restore the default.
+The alternate FR/DE binary was statically qualified; in-game testing of
+that variant and Wine remains outstanding.

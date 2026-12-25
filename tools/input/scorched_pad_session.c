@@ -631,8 +631,10 @@ static void sc_preview_install(unsigned variant){
 }
 
 void sc_save_thumbnail_install(ScThumbnailCapture capture,ScPadReport report){
-    wchar_t trial[4]={0};
-    if(GetEnvironmentVariableW(L"SCORCHED_SAVE_THUMBNAIL",trial,4)!=1u||trial[0]!=L'1')return;
+    /* Enabled by default for qualified 3dfx executables. Keep an explicit
+     * diagnostic opt-out without introducing another user setting. */
+    wchar_t override[4]={0};
+    if(GetEnvironmentVariableW(L"SCORCHED_SAVE_THUMBNAIL",override,4)==1u&&override[0]==L'0')return;
     if((uintptr_t)GetModuleHandleW(NULL)!=0x400000u||!capture)return;
     for(unsigned i=0;i<sizeof(sc_thumbnail_profiles)/sizeof(sc_thumbnail_profiles[0]);i++){
         const ScThumbnailProfile *p=&sc_thumbnail_profiles[i];
