@@ -11,6 +11,7 @@ unsafe extern "C" {
     fn sc_pad_session_outer_tick(window:*mut c_void,report:Report);
     fn sc_pad_session_menu_evidence(evidence:u32,report:Report);
     fn sc_pad_session_stop(report:Report);
+    fn sc_save_thumbnail_install(capture:extern "C" fn(*mut u16)->i32, report:Report);
 }
 #[link(name="kernel32")]
 unsafe extern "system" {
@@ -20,6 +21,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetWindowThreadProcessId(window:*mut c_void,pid:*mut u32)->u32;
 }
+static SAVE_THUMBNAIL:std::sync::Once=std::sync::Once::new();
 static OWNER:AtomicU32=AtomicU32::new(0);
 static VISUAL_PHASE:AtomicU32=AtomicU32::new(5);
 pub fn visual_phase()->u32{VISUAL_PHASE.load(Ordering::Acquire)}
@@ -55,6 +57,7 @@ pub fn tick(window:crate::win32::HWND){
     }
     if OWNER.load(Ordering::Acquire)!=thread{return;}
     VISUAL_PHASE.store(unsafe{sc_pad_session_visual_phase()},Ordering::Release);
+    SAVE_THUMBNAIL.call_once(|| unsafe{sc_save_thumbnail_install(capture_thumbnail,report)});
     // A missing/destroyed adopted window neutralizes state; never use the
     // renderer's temporary fallback HWND as a game input destination.
     unsafe{
@@ -69,4 +72,49 @@ pub fn stop(){
     VISUAL_PHASE.store(5,Ordering::Release);
     MENU_EVIDENCE.store(0,Ordering::Release);
     OWNER.store(0,Ordering::Release);
+}
+
+// GameFrame's front readback is top-down RGB565 at 1024 words per row.
+// The qualified 3dfx mission uses a 640x480 logical surface.
+fn sample_thumbnail(frame:&[u16],out:&mut [u16;4096])->bool{
+    if frame.len()!=1024*480{return false;}
+    for y in 0..64{
+        for x in 0..64{
+            out[y*64+x]=frame[((y*480+240)/64)*1024+(x*640+320)/64];
+        }
+    }
+    out.iter().any(|&p|p!=out[0])
+}
+extern "C" fn capture_thumbnail(out:*mut u16)->i32{
+    let phase=visual_phase();
+    if out.is_null()||phase!=2{
+        report(b"save_thumbnail_non_mission\0".as_ptr().cast(),phase,0,0,0);
+        return 0;
+    }
+    let frame=crate::cmd::read(crate::consts::BUFFER_FRONT);
+    let mut thumbnail=[0u16;4096];
+    if !sample_thumbnail(&frame,&mut thumbnail){
+        report(b"save_thumbnail_front_invalid\0".as_ptr().cast(),frame.len() as u32,0,0,0);
+        return 0;
+    }
+    unsafe{std::ptr::copy_nonoverlapping(thumbnail.as_ptr(),out,thumbnail.len());}
+    1
+}
+#[cfg(test)]
+mod thumbnail_tests{
+    use super::*;
+    #[test]
+    fn sample_top_down_rgb565(){
+        let mut frame=vec![0u16;1024*480];
+        for y in 0..480{
+            frame[y*1024..y*1024+640].fill(if y<240{0xf800}else{0x001f});
+        }
+        let mut result=[0u16;4096];
+        assert!(sample_thumbnail(&frame,&mut result));
+        assert_eq!(result[0],0xf800);
+        assert_eq!(result[4095],0x001f);
+        assert!(!sample_thumbnail(&[0;32],&mut result));
+        frame.fill(0x0821);
+        assert!(!sample_thumbnail(&frame,&mut result));
+    }
 }

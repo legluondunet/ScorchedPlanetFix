@@ -406,6 +406,105 @@ static void sc_cadence_outer(ScPadReport report){
     }
 }
 
+
+/* Only the two native save-thumbnail resize callers, never the generic
+ * scaler or save serializer. Qualify both complete callsites first. */
+typedef DWORD (WINAPI *ScThumbnailResize)(DWORD,DWORD);
+typedef int (__cdecl *ScThumbnailCapture)(uint16_t*);
+typedef struct {
+    DWORD menu,direct,resize,screen;
+    const char *menu_sig,*direct_sig,*resize_sig;
+} ScThumbnailProfile;
+static const ScThumbnailProfile sc_thumbnail_profiles[]={
+    {0x426f60,0x4325d6,0x430ae0,0x52c158,
+     "\x85\xc0\x74\x0d\x8b\x0d\x30\x2f\x4c\x00\x51\x50\xe8\x7b\x9b\x00\x00\xe8\xc6\x36\x04\x00\xc6\x05\x90",
+     "\x2f\x4c\x00\x33\xdb\x50\x55\xbd\xa8\x2e\x4c\x00\xe8\x05\xe5\xff\xff\x6a\x01\x53\xe8\xdd\xea\xff\xff",
+     "\x83\xec\x30\x83\x7c\x24\x34\x00\x53\x56\x57\x55\x0f\x84\x24\x03\x00\x00\x83\x7c\x24\x48\x00\x0f\x84\x19\x03\x00\x00\x8b\x44\x24"},
+    {0x4270b0,0x432856,0x430cb0,0x52c188,
+     "\x85\xc0\x74\x0d\x8b\x0d\x30\x2f\x4c\x00\x51\x50\xe8\xfb\x9b\x00\x00\xe8\x26\x38\x04\x00\xc6\x05\x90",
+     "\x2f\x4c\x00\x33\xdb\x50\x55\xbd\xa0\x2e\x4c\x00\xe8\x55\xe4\xff\xff\x6a\x01\x53\xe8\x1d\xea\xff\xff",
+     "\x83\xec\x30\x83\x7c\x24\x34\x00\x53\x56\x57\x55\x0f\x84\x1a\x03\x00\x00\x83\x7c\x24\x48\x00\x0f\x84\x0f\x03\x00\x00\x8b\x44\x24"}
+};
+static ScThumbnailResize sc_thumbnail_original;
+static ScThumbnailCapture sc_thumbnail_capture;
+static ScPadReport sc_thumbnail_report;
+static DWORD sc_thumbnail_screen;
+static void sc_thumbnail_note(const char *event,DWORD a,DWORD b,DWORD c){
+    if(sc_thumbnail_report)sc_thumbnail_report(event,a,b,c,0);
+}
+static DWORD WINAPI sc_thumbnail_resize(DWORD src,DWORD dst){
+    DWORD result=sc_thumbnail_original(src,dst);
+    DWORD source=0,expected=0,hdr[5];
+    if(result!=1u||!sc_phys_read(sc_thumbnail_screen,&source,4)||source!=src||
+       !sc_phys_read(0x4c2f30u,&expected,4)||expected!=dst||
+       !sc_phys_read(dst,hdr,sizeof(hdr))||hdr[1]!=64u||hdr[2]!=64u||
+       hdr[3]!=16u||hdr[4]!=128u){
+        sc_thumbnail_note("save_thumbnail_unqualified",result,src==source,dst==expected);
+        return result;
+    }
+    uint16_t pixels[4096];
+    if(!sc_phys_read(hdr[0],pixels,sizeof(pixels))){
+        sc_thumbnail_note("save_thumbnail_read_failed",0,0,0);
+        return result;
+    }
+    for(unsigned i=0;i<4096;i++)if(pixels[i]!=0x0821u){
+        sc_thumbnail_note("save_thumbnail_native_preserved",pixels[0],pixels[i],i);
+        return result;
+    }
+    if(!sc_thumbnail_capture(pixels)){
+        sc_thumbnail_note("save_thumbnail_unavailable",0,0,0);
+        return result;
+    }
+    /* No change to native allocation, pitch, or save format. A readback
+     * is attempted only for the specific uniform thumbnail observed. */
+    MEMORY_BASIC_INFORMATION m;
+    uintptr_t address=(uintptr_t)hdr[0];
+    if(VirtualQuery((void*)address,&m,sizeof(m))!=sizeof(m)||m.State!=MEM_COMMIT||
+       (m.Protect!=PAGE_READWRITE&&m.Protect!=PAGE_WRITECOPY)||
+       address-(uintptr_t)m.BaseAddress>m.RegionSize||
+       m.RegionSize-(address-(uintptr_t)m.BaseAddress)<sizeof(pixels)){
+        sc_thumbnail_note("save_thumbnail_write_unqualified",0,0,0);
+        return result;
+    }
+    memcpy((void*)address,pixels,sizeof(pixels));
+    sc_thumbnail_note("save_thumbnail_recovered",64,64,16);
+    return result;
+}
+void sc_save_thumbnail_install(ScThumbnailCapture capture,ScPadReport report){
+    wchar_t trial[4]={0};
+    if(GetEnvironmentVariableW(L"SCORCHED_SAVE_THUMBNAIL",trial,4)!=1u||trial[0]!=L'1')return;
+    if((uintptr_t)GetModuleHandleW(NULL)!=0x400000u||!capture)return;
+    for(unsigned i=0;i<sizeof(sc_thumbnail_profiles)/sizeof(sc_thumbnail_profiles[0]);i++){
+        const ScThumbnailProfile *p=&sc_thumbnail_profiles[i];
+        unsigned char menu[25],direct[25],resize[32];
+        if(!sc_phys_read(p->menu-12u,menu,sizeof(menu))||
+           !sc_phys_read(p->direct-12u,direct,sizeof(direct))||
+           !sc_phys_read(p->resize,resize,sizeof(resize))||
+           memcmp(menu,p->menu_sig,sizeof(menu))||
+           memcmp(direct,p->direct_sig,sizeof(direct))||
+           memcmp(resize,p->resize_sig,sizeof(resize)))continue;
+        ScCarouselPlan plan={0};
+        plan.count=2;
+        const DWORD sites[]={p->menu,p->direct};
+        for(unsigned j=0;j<2;j++){
+            ScCarouselPatch *q=&plan.patch[j];
+            q->offset=sites[j]-sites[0];
+            q->length=4;
+            q->before=(DWORD)(p->resize-sites[j]-5u);
+            q->after=(DWORD)((uintptr_t)sc_thumbnail_resize-sites[j]-5u);
+        }
+        sc_thumbnail_original=(ScThumbnailResize)(uintptr_t)p->resize;
+        sc_thumbnail_screen=p->screen;
+        sc_thumbnail_capture=capture;
+        sc_thumbnail_report=report;
+        unsigned r=sc_apply_carousel_plan((unsigned char*)(uintptr_t)0x400000u,
+            (unsigned char*)(uintptr_t)(p->menu+1u),p->direct-p->menu+4u,&plan);
+        sc_thumbnail_note(r==1u||r==3u?"save_thumbnail_installed":"save_thumbnail_unsupported",r,i,0);
+        return;
+    }
+    if(report)report("save_thumbnail_unsupported",0,0,0,0);
+}
+
 #endif /* SCORCHED_NO_PHYSICS_PROBE */
 
 void sc_pad_session_begin(ScPadReport report){

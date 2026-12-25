@@ -565,3 +565,22 @@ before launching to revert to ordinary simulation. This is a
 diagnostic isolation of simulation cadence, not a final fix: object
 motion may still update at about 30Hz with 60Hz display, and short
 input transitions and HUD behavior must be checked.
+
+### Save-thumbnail readback trial (3dfx only)
+
+Four user-provided V2 saves contained 4096 identical RGB565 pixels (0x0821)
+in their 64x64 thumbnail at offset 21. The result was also observed at
+30 FPS, with the simulation trial disabled. Enable the separate experiment
+with `SCORCHED_SAVE_THUMBNAIL=1`. Both known 1.06 executable families are
+qualified by the exact two native thumbnail resize callsites and the
+original scaler prologue. The original resize runs first; only the
+observed uniform 0x0821 result in the native 64x64 RGB565 thumbnail buffer
+is eligible for recovery. On the game thread, read the preceding mission
+front buffer with GameFrame's existing synchronous RGB565 readback and
+sample it at 64x64. Reject empty, uniform, non-mission or unexpected
+readbacks. No per-frame readbacks, save format changes, or Matrox
+rendering changes. No repair of existing save files.
+The logs report `save_thumbnail_installed`, `save_thumbnail_recovered`,
+or the reason for retaining native output. Test a new save from gameplay,
+then reopen the load panel and restart the game to check persistence.
+Remove the environment variable to disable the trial.
