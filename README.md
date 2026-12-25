@@ -42,7 +42,7 @@ ScorchedPlanetFix is a Windows x64 console installer, patcher, verifier and laun
 | Europe InstallKey 1.06 | French, German | ✅ | ✅ |
 | Europe alternate FR/DE ISO InstallKey 1.06 | French, German | ✅ | ✅ |
 
-All executable changes are specific to verified original SHA-256 fingerprints. See [edition support](docs/cd-editions.md). The development build also eliminates the redundant blocking CD drive scan in all four hash-verified retail 3dfx executables. Existing installations with the former recognized patch must run `ScorchedPlanetFix.exe --install-only` once with an intact original `game/spvoodoo.exe.bak`; saves and personal settings are preserved. Gameplay validation is pending for the three newly covered variants.
+All executable changes are specific to verified original SHA-256 fingerprints. See [edition support](docs/cd-editions.md). The development build also eliminates the redundant blocking CD drive scan in all four hash-verified retail 3dfx executables. Normal launch automatically upgrades recognized former patches after the complete game-data audit, using an intact original `game/spvoodoo.exe.bak`. An exactly recognized unpatched original can also be patched and backed up automatically. Saves and personal settings are preserved. Gameplay validation is pending for the three newly covered variants.
 
 ## Installation and launch
 
@@ -52,7 +52,7 @@ Download the [latest published release](https://github.com/legluondunet/Scorched
 .\ScorchedPlanetFix.exe
 ```
 
-The first launch extracts and patches the image in a private staging directory, installs GameFrame from the EXE, verifies the installation and starts the game. Later starts detect `splanet/`, verify the edition and its immutable data, then play without a disc image. Unknown or corrupted game installations are refused and never overwritten.
+The first launch extracts and patches the image in a private staging directory, installs GameFrame from the EXE, verifies the installation and starts the game. Later starts detect `splanet/`, verify the edition and its immutable data, apply any recognized executable update if needed, then play without a disc image. Unknown or corrupted game installations are refused and never overwritten.
 
 Additional commands:
 
@@ -77,7 +77,7 @@ Additional commands:
 - `--help` and `-h`: same help.
 - `--verify`: **read-only** audit of the game, original backup, patch, INI and exact GameFrame DLL. Does not launch.
 - `--launch-no-verify` (**v2.0.2**): launch the expected installed `splanet/spvoodoo.exe` directly, bypassing all game file existence, integrity, and Glide DLL checks. Never installs, repairs, patches, or replaces files; if the executable is missing, the OS reports a launch failure. Use only with trusted local game files and DLLs.
-- `--install-only`: install without launching, or explicitly migrate a recognized previous game executable.
+- `--install-only`: install or repair a recognized installation without launching; ordinary launch automatically upgrades recognized previous game executables.
 - No nGlide flags, registry changes or external wrapper setup.
 
 ### Moving from v1.1.0 / external Glide

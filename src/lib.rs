@@ -111,7 +111,8 @@ pub const FR_DE_ALT_PROFILE: FadeProfile = FadeProfile {
 pub const SUPPORTED_PROFILES: [FadeProfile; 4] = [US_PROFILE, EN_ES_IT_PROFILE, FR_DE_PROFILE, FR_DE_ALT_PROFILE];
 
 /// Recognized historical patches are eligible for migration/restore only,
-/// never for the normal verified launch. A verified original backup is required.
+/// never for direct execution. Verified launch upgrades them first, using a
+/// verified original backup.
 fn legacy_patch_description(profile: FadeProfile, hash: &str) -> Option<&'static str> {
     let (fade_only, old_media) = if profile.original_hash == US_PROFILE.original_hash {
         (Some(FADELOW_SHA256), US_PREVIOUS_PATCHED_SHA256)
@@ -125,9 +126,9 @@ fn legacy_patch_description(profile: FadeProfile, hash: &str) -> Option<&'static
         return None;
     };
     if hash == old_media {
-        Some("OLD NO-CD PATCH (slow CD scan; run --install-only)")
+        Some("OLD NO-CD PATCH (slow CD scan; launch to upgrade)")
     } else if fade_only == Some(hash) {
-        Some("LEGACY FADELOW (CD check unpatched; run --install-only)")
+        Some("LEGACY FADELOW (CD check unpatched; launch to upgrade)")
     } else {
         None
     }
@@ -437,13 +438,35 @@ fn replace_atomically(path: &Path, data: &[u8], permissions: &Permissions, hash:
 pub enum Action { Status, Copy, Apply, Restore }
 
 pub fn execute(action: Action, exe: &Path, output: Option<&Path>, confirmed: bool) -> Result<String> {
+    execute_internal(action, exe, output, confirmed, None)
+}
+
+/// Upgrade only the exact executable authenticated by the full launch audit.
+/// An already patched original backup must still be present and authentic.
+pub fn apply_verified_upgrade(exe: &Path, audited_hash: &str) -> Result<String> {
+    execute_internal(Action::Apply, exe, None, true, Some(audited_hash))
+}
+
+fn execute_internal(action: Action, exe: &Path, output: Option<&Path>, confirmed: bool,
+                    audited_hash: Option<&str>) -> Result<String> {
     let source = read_regular(exe)?;
     let hash = sha256_hex(&source);
+    if let Some(expected) = audited_hash {
+        if hash != expected {
+            return Err("EXE changed since launch audit; refusing upgrade".into());
+        }
+        if profile_from_hash(&hash).is_none() {
+            return Err("Unrecognized audited executable; refusing upgrade".into());
+        }
+    }
     let profile = profile_from_hash(&hash);
     let backup = backup_path(exe)?;
     // Even unknown EXEs must not be allowed to use an unrelated existing backup.
     let expected = profile.map(|p| p.original_hash);
     let mut backed = read_backup(&backup, expected)?;
+    if audited_hash.is_some() && backed.is_none() && expected != Some(hash.as_str()) {
+        return Err("Verified original .bak disappeared; refusing upgrade".into());
+    }
     let perms = fs::symlink_metadata(exe).map_err(|e| e.to_string())?.permissions();
     // Older builds stored a longer filename. On apply/restore, migrate
     // verified original bytes to the requested .bak filename without
@@ -566,6 +589,22 @@ mod tests {
         expected[TARGET_FILE_OFFSET..TARGET_FILE_OFFSET + 4].copy_from_slice(&FADELOW_BYTES);
         patch_with_hashes_for(data, &sha256_hex(data), &sha256_hex(&expected),
             FadeProfile{media_gate:None,media_probe_bypass:None,..US_PROFILE}).unwrap()
+    }
+
+    #[test] fn audited_upgrade_refuses_changed_or_unknown_executable_without_writes() {
+        let dir = fixture_dir();
+        let exe = dir.join("spvoodoo.exe");
+        let backup = backup_path(&exe).unwrap();
+        let data = b"unrecognized executable";
+        fs::write(&exe, data).unwrap();
+        assert!(apply_verified_upgrade(&exe, US_PROFILE.original_hash).unwrap_err()
+            .contains("changed since launch audit"));
+        assert!(apply_verified_upgrade(&exe, &sha256_hex(data)).unwrap_err()
+            .contains("Unrecognized audited executable"));
+        assert_eq!(fs::read(&exe).unwrap().as_slice(), data);
+        assert!(!backup.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test] fn all_editions_use_exact_verified_drive_scan_and_media_sites() {

@@ -210,7 +210,7 @@ The installer applies this only after original-file hash checks, PE section
 and opcode checks, with a verified original `.bak`. It recognizes the
 previous six-byte build hash
 `426882f108348f3e1112597fcbb37af16ef425de5346ecc85425c22c24dc781c`
-for safe migration using **`ScorchedPlanetFix.exe --install-only`**.
+for safe migration (now automatic on normal launch after the full immutable-file audit).
 An absent/altered original backup is a hard failure. No commercial
 EXE is bundled, hosted or committed; only the replacement *instructions*
 and verified hashes reside in GPL source code.
@@ -251,12 +251,12 @@ in memory against all four originals.
 
 All four results preserve file size and change exactly eleven byte values
 across the three verified sites. The previous known six-byte hashes and
-already accepted FadeLow-only hashes stay eligible for explicit upgrade
-or restoration ONLY with a matching original backup. The normal verified
-launch remains read-only for invalid/old game EXEs; from the installation
-root, replace the launcher and run `ScorchedPlanetFix.exe --install-only`
-once. No reinstall, original media insertion or save migration is needed
-for an intact existing installation. Unknown or altered binaries stay
+already accepted FadeLow-only hashes stay eligible for automatic upgrade
+or explicit restoration ONLY with a matching original backup. Normal
+launch audits the entire installation before the recognized EXE upgrade;
+`--verify` remains read-only. An exact stock original is also a valid
+upgrade source and can supply its own backup. No reinstall, original
+media insertion or save migration is needed for an intact existing installation. Unknown or altered binaries stay
 rejected. Matrox, renderer pacing, gamepad configuration and the FPS
 overlay are unchanged.
 

@@ -306,18 +306,16 @@ fn matrox_play(root: &Path, logger: &Logger,
     finish_first_launch(root,logger,first,result)
 }
 
-/// Performs exactly ONE full read-only integrity audit, and starts the game
-/// only after success. A nonzero process exit is logged without claiming that
+/// Performs exactly ONE full read-only integrity audit, upgrades a known
+/// outdated EXE if necessary, and starts the game only after success. A nonzero process exit is logged without claiming that
 /// it necessarily represents a crash.
 fn verify_and_play(root: &Path, logger: &Logger,
                    mut sink: impl FnMut(&str)) -> Result<(), String> {
     emit(logger, &mut sink, "Verifying all immutable game files before launch...");
     let game=root.join(layout::GAME);
-    // Verify the complete game first, with no changes to any original data.
-    // Provisioning the required embedded GameFrame DLL is permitted only
-    // once this edition's executable, original backup, INI and game-data
-    // fingerprints are all confirmed.
-    let report=verify::verify_game_assets(&game,|message|logger.write(message))?;
+    // Authenticate all game data before updating a recognized EXE or
+    // provisioning the bundled GameFrame DLL. No reinstall or user action.
+    let report=verify::prepare_game_assets_for_launch(&game,|message|logger.write(message))?;
     // The game INI is mutable, unlike immutable game assets. Fill only
     // missing FPS defaults; never overwrite a user's configured frame cap.
     settings::ensure_defaults(&root.join(layout::CONFIG),true)?;
@@ -426,7 +424,7 @@ fn wait_for_game(child: &mut Child, logger: &Logger,
 
 /// Auto-start decision uses only the folder containing the launcher.
 /// An existing but invalid game folder blocks media fallback, replacement,
-/// and launch; repair requires an explicit --install-only invocation.
+/// and launch; authenticated older EXEs upgrade after a full audit.
 /// Inspect an unsupported ISO or CUE without applying edition requirements,
 /// installing a game, or writing to the normal runtime/installer log.
 fn inspect_media(root:&Path,media:&Media,verbose:bool)->Result<(),String>{
@@ -522,7 +520,7 @@ fn session(root: &Path, cmd: &CommandLine, logger: &Logger,
             return run(&[], root, logger, sink);
         }
         emit(logger, &mut sink,
-            "Existing game/ (retail 3dfx) detected. Game data will not be modified; checking all hashes before play.");
+            "Existing game/ (retail 3dfx) detected. Checking all hashes and automatically updating a recognized older executable if needed.");
     } else {
         // Prefer a safe CUE descriptor for its referenced raw IMG. The IMG
         // itself must not be counted a second time as another Matrox disc.
@@ -602,6 +600,7 @@ No arguments:
   Only one installed edition is supported. Reuse the existing one even
   if a CD image is present. A single game/ directory holds one edition.
   Legacy installations are never moved automatically; use a fresh directory.
+  Recognized older retail EXEs are automatically upgraded after verification.
   Damaged or unknown existing installs are never overwritten or launched.
 --inspect image.iso / image.cue [track.bin|track.img]:
   Inspect unsupported discs and write ScorchedPlanetFix_inspect.log.
