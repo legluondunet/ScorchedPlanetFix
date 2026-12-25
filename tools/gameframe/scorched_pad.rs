@@ -74,16 +74,26 @@ pub fn stop(){
     OWNER.store(0,Ordering::Release);
 }
 
-// GameFrame's front readback is top-down RGB565 at 1024 words per row.
-// The qualified 3dfx mission uses a 640x480 logical surface.
-fn sample_thumbnail(frame:&[u16],out:&mut [u16;4096])->bool{
-    if frame.len()!=1024*480{return false;}
+// Tag the snapshot at submission time, on the game thread, rather than
+// sampling the phase later on the asynchronous renderer.
+pub fn save_thumbnail_snapshot_requested()->bool{
+    static ENABLED:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+    *ENABLED.get_or_init(||std::env::var("SCORCHED_SAVE_THUMBNAIL").ok().as_deref()==Some("1"))
+        && visual_phase()==2
+}
+
+// OpenGL readback is bottom-up RGBA8; the native save stores top-down RGB565.
+pub fn thumbnail_rgb565(frame:&[u8])->Vec<u16>{
+    if frame.len()!=64*64*4{return Vec::new();}
+    let mut out=vec![0u16;4096];
     for y in 0..64{
         for x in 0..64{
-            out[y*64+x]=frame[((y*480+240)/64)*1024+(x*640+320)/64];
+            let i=((63-y)*64+x)*4;
+            out[y*64+x]=((frame[i] as u16>>3)<<11)|
+                ((frame[i+1] as u16>>2)<<5)|(frame[i+2] as u16>>3);
         }
     }
-    out.iter().any(|&p|p!=out[0])
+    out
 }
 extern "C" fn capture_thumbnail(out:*mut u16)->i32{
     let phase=visual_phase();
@@ -91,30 +101,36 @@ extern "C" fn capture_thumbnail(out:*mut u16)->i32{
         report(b"save_thumbnail_non_mission\0".as_ptr().cast(),phase,0,0,0);
         return 0;
     }
-    let frame=crate::cmd::read(crate::consts::BUFFER_FRONT);
-    let mut thumbnail=[0u16;4096];
-    if !sample_thumbnail(&frame,&mut thumbnail){
-        report(b"save_thumbnail_front_invalid\0".as_ptr().cast(),frame.len() as u32,0,0,0);
+    let pixels=crate::cmd::read_save_thumbnail();
+    if pixels.len()!=4096 || pixels.iter().all(|&p|p==pixels[0]){
+        report(b"save_thumbnail_snapshot_invalid\0".as_ptr().cast(),pixels.len() as u32,0,0,0);
         return 0;
     }
-    unsafe{std::ptr::copy_nonoverlapping(thumbnail.as_ptr(),out,thumbnail.len());}
+    let zero=pixels.iter().filter(|&&p|p==0).count();
+    let marker=pixels.iter().filter(|&&p|p==0x0821).count();
+    let mut sorted=pixels.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    report(b"save_thumbnail_snapshot_pixels\0".as_ptr().cast(),sorted.len() as u32,zero as u32,marker as u32,0);
+    unsafe{std::ptr::copy_nonoverlapping(pixels.as_ptr(),out,pixels.len());}
     1
 }
 #[cfg(test)]
 mod thumbnail_tests{
     use super::*;
     #[test]
-    fn sample_top_down_rgb565(){
-        let mut frame=vec![0u16;1024*480];
-        for y in 0..480{
-            frame[y*1024..y*1024+640].fill(if y<240{0xf800}else{0x001f});
+    fn readback_rgb565_top_down(){
+        let mut rgba=vec![0u8;64*64*4];
+        for y in 0..64{
+            for x in 0..64{
+                let i=(y*64+x)*4;
+                if y>=32{rgba[i]=255;}else{rgba[i+2]=255;}
+            }
         }
-        let mut result=[0u16;4096];
-        assert!(sample_thumbnail(&frame,&mut result));
+        let result=thumbnail_rgb565(&rgba);
+        assert_eq!(result.len(),4096);
         assert_eq!(result[0],0xf800);
         assert_eq!(result[4095],0x001f);
-        assert!(!sample_thumbnail(&[0;32],&mut result));
-        frame.fill(0x0821);
-        assert!(!sample_thumbnail(&frame,&mut result));
+        assert!(thumbnail_rgb565(&[0;32]).is_empty());
     }
 }

@@ -584,3 +584,14 @@ The logs report `save_thumbnail_installed`, `save_thumbnail_recovered`,
 or the reason for retaining native output. Test a new save from gameplay,
 then reopen the load panel and restart the game to check persistence.
 Remove the environment variable to disable the trial.
+
+Follow-up: the initial live front-buffer read produced incomplete visible
+previews despite successful callback reports. Instead, queue a mission-only
+snapshot immediately after each presented Swap and blit the complete logical
+picture to a private GPU 64x64 texture. No per-frame CPU readback, no new
+native callsite hooks, and no flush of unsubmitted menu drawing on the
+one-off snapshot read. Log the count of distinct RGB565 colors plus zero
+and 0x0821 pixels for the submitted thumbnail. The native format and
+eligibility guard are unchanged. Compare FPS with the trial disabled if
+needed; the single additional GPU blit may have a small cost, especially
+on software OpenGL. Existing saves must be recreated to test.

@@ -532,6 +532,106 @@ struct Renderer {""")
         unsafe { self.scorched_trial_before_command(&c) };""")
 
 
+
+def apply_save_thumbnail_snapshot() -> None:
+    # Preserve the last completed mission image before any queued menu
+    # drawing can repurpose the native front buffer. The only per-frame
+    # work is a GPU blit to a private 64x64 target, opt-in and mission-only.
+    replace("cmd.rs", "    Read(Read),", """    Read(Read),
+    SaveThumbnailSnapshot,
+    ReadSaveThumbnail(SyncSender<Vec<u16>>),""")
+    with (ROOT / "cmd.rs").open("a", encoding="utf-8") as out:
+        out.write(r"""
+// A one-off query ordered after submitted mission frames, not after pending
+// menu drawing. Leave the game's pending batch unchanged.
+pub fn read_save_thumbnail() -> Vec<u16> {
+    let (reply, answer) = sync_channel(1);
+    let q = queue();
+    if q.send.send(vec![Cmd::ReadSaveThumbnail(reply)]).is_err() {
+        return Vec::new();
+    }
+    answer.recv().unwrap_or_default()
+}
+""")
+    replace("gl.rs", "    GenFramebuffers: fn(n: i32, f: *mut u32);",
+            """    GenFramebuffers: fn(n: i32, f: *mut u32);
+    DeleteFramebuffers: fn(n: i32, f: *const u32);""")
+    replace("render/frame.rs", "    small_depth: u32,",
+            """    small_depth: u32,
+    thumbnail_fbo: u32,
+    thumbnail_color: u32,
+    thumbnail_valid: bool,
+    thumbnail_failed: bool,""")
+    replace("render/frame.rs",
+            "small_fbo, small_color, small_depth };",
+            """small_fbo, small_color, small_depth,
+                thumbnail_fbo: 0, thumbnail_color: 0, thumbnail_valid: false, thumbnail_failed: false };""")
+    replace("render/frame.rs", "        let _ = (self.depth, self.small_depth);",
+            """        unsafe {
+            if self.thumbnail_fbo != 0 { (gl.DeleteFramebuffers)(1, &self.thumbnail_fbo); }
+            if self.thumbnail_color != 0 { (gl.DeleteTextures)(1, &self.thumbnail_color); }
+        }
+        let _ = (self.depth, self.small_depth);""")
+    replace("render/frame.rs", "    /// Copy one buffer down to the game's resolution and read it:",
+            r"""    /// Keep a private GPU copy of the just-presented logical mission image.
+    pub unsafe fn save_thumbnail_snapshot(&mut self, gl: &Gl) {
+        if self.thumbnail_failed || (self.w, self.h) != (640, 480) { return; }
+        unsafe {
+            if self.thumbnail_fbo == 0 {
+                self.thumbnail_color = color_texture(gl, 64, 64);
+                (gl.GenFramebuffers)(1, &mut self.thumbnail_fbo);
+                (gl.BindFramebuffer)(FRAMEBUFFER, self.thumbnail_fbo);
+                (gl.FramebufferTexture2D)(FRAMEBUFFER, COLOR_ATTACHMENT0,
+                    TEXTURE_2D, self.thumbnail_color, 0);
+                if (gl.CheckFramebufferStatus)(FRAMEBUFFER) != FRAMEBUFFER_COMPLETE {
+                    self.thumbnail_failed = true;
+                    self.bind_back(gl);
+                    crate::log::log!("SCORCHED_SAVE_THUMBNAIL snapshot_target_incomplete");
+                    return;
+                }
+                crate::log::log!("SCORCHED_SAVE_THUMBNAIL snapshot_target=64x64");
+            }
+            // Swap has already exchanged the front and back indices.
+            (gl.BindFramebuffer)(READ_FRAMEBUFFER, self.fbo[self.back ^ 1]);
+            (gl.BindFramebuffer)(DRAW_FRAMEBUFFER, self.thumbnail_fbo);
+            (gl.Disable)(SCISSOR_TEST);
+            (gl.BlitFramebuffer)(0, 0, self.ow as i32, self.oh as i32,
+                0, 0, 64, 64, COLOR_BUFFER_BIT, LINEAR as u32);
+            self.thumbnail_valid = true;
+            self.bind_back(gl);
+        }
+    }
+
+    /// The only CPU readback is at the native save-thumbnail callback.
+    pub unsafe fn read_save_thumbnail(&self, gl: &Gl) -> Vec<u16> {
+        if !self.thumbnail_valid || self.thumbnail_failed { return Vec::new(); }
+        let mut pixels = vec![0u8; 64*64*4];
+        unsafe {
+            (gl.BindFramebuffer)(FRAMEBUFFER, self.thumbnail_fbo);
+            (gl.PixelStorei)(PACK_ALIGNMENT, 1);
+            (gl.ReadPixels)(0, 0, 64, 64, RGBA, UNSIGNED_BYTE, pixels.as_mut_ptr().cast());
+            self.bind_back(gl);
+        }
+        crate::scorched_pad::thumbnail_rgb565(&pixels)
+    }
+
+    /// Copy one buffer down to the game's resolution and read it:""")
+    replace("render/mod.rs", "            Read(r) => {",
+            """            SaveThumbnailSnapshot => {
+                if let Some(g) = &mut self.gpu {
+                    unsafe { g.frame.save_thumbnail_snapshot(&g.gl); }
+                }
+            }
+            ReadSaveThumbnail(reply) => {
+                let pixels = match &self.gpu {
+                    Some(g) => unsafe { g.frame.read_save_thumbnail(&g.gl) },
+                    None => Vec::new(),
+                };
+                let _ = reply.send(pixels);
+            }
+            Read(r) => {""")
+
+
 def main() -> None:
     apply_fog_trial_patch()
     apply_horizon_trial_patch()
@@ -1441,6 +1541,9 @@ pub fn scorched_pad_window() -> HWND {
     crate::scorched_pad::tick(crate::window::scorched_pad_window());
     let queue_start=frame_started.as_ref().map(|_|Instant::now());
     push(Cmd::Swap);
+    if crate::scorched_pad::save_thumbnail_snapshot_requested() {
+        push(Cmd::SaveThumbnailSnapshot);
+    }
     flush();
     let limiter_start=frame_started.as_ref().map(|_|Instant::now());
     limit_scorched_fps();
@@ -1539,6 +1642,7 @@ fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
             """image_scanned(l, w, h,
                 crate::scorched_lfb_scan::scan16(buf, STRIDE, w as usize, h as usize, mark16),
                 |x, y| Some(buf[y * STRIDE + x] as u32).filter(|v| *v != mark16 as u32))""")
+    apply_save_thumbnail_snapshot()
     print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
         text=(ROOT/file).read_text()
