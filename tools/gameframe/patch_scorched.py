@@ -1498,6 +1498,47 @@ pub fn scorched_pad_window() -> HWND {
     replace("api/lfb.rs",
             "    let (w, h) = screen();\n    let img = with(|l| {",
             "    let (w, h) = screen();\n    let _scorched_lfb_capture=crate::scorched_api_budget::lfb_capture(w,h);\n    let img = with(|l| {")
+    # Accelerate only the exact unswizzled marker bounds search. The scalar
+    # fallback, conversion, alpha, origin, queue and full reset are unchanged.
+    replace("lib.rs", "mod scorched_api_budget;",
+            "mod scorched_api_budget;\n#[cfg(windows)]\nmod scorched_lfb_scan;")
+    (ROOT / "scorched_lfb_scan.rs").write_text(
+        (Path(__file__).resolve().parent / "scorched_lfb_scan.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("api/lfb.rs", """    if x0 == usize::MAX {
+        return None;
+    }
+    let alpha = if l.bypass { 0xff } else { l.constant_alpha };""",
+            """    if x0 == usize::MAX {
+        return None;
+    }
+    image_from_bounds(l, (x0, y0, x1, y1), px)
+}
+
+fn image_scanned(l: &Lfb, w: u32, h: u32, scan: crate::scorched_lfb_scan::Scan,
+                 px: impl Fn(usize, usize) -> Option<u32>) -> Option<LfbImage> {
+    use crate::scorched_lfb_scan::Scan;
+    match scan {
+        Scan::Reference => image(l, w, h, px),
+        Scan::Fast(None) => None,
+        Scan::Fast(Some(bounds)) => image_from_bounds(l, bounds, px),
+    }
+}
+
+fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
+                     px: impl Fn(usize, usize) -> Option<u32>) -> Option<LfbImage> {
+    let (x0, y0, x1, y1) = bounds;
+    let alpha = if l.bypass { 0xff } else { l.constant_alpha };""")
+    replace("api/lfb.rs",
+            "image(l, w, h, |x, y| Some(buf[y * STRIDE + x]).filter(|v| v & 0xff_ffff != mark32 & 0xff_ffff))",
+            """image_scanned(l, w, h,
+                crate::scorched_lfb_scan::scan32(buf, STRIDE, w as usize, h as usize, mark32),
+                |x, y| Some(buf[y * STRIDE + x]).filter(|v| v & 0xff_ffff != mark32 & 0xff_ffff))""")
+    replace("api/lfb.rs",
+            "image(l, w, h, |x, y| Some(buf[y * STRIDE + x] as u32).filter(|v| *v != mark16 as u32))",
+            """image_scanned(l, w, h,
+                crate::scorched_lfb_scan::scan16(buf, STRIDE, w as usize, h as usize, mark16),
+                |x, y| Some(buf[y * STRIDE + x] as u32).filter(|v| *v != mark16 as u32))""")
     print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
         text=(ROOT/file).read_text()

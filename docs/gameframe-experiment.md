@@ -448,3 +448,34 @@ the exported calls when logging is disabled. No debugger, thread
 suspension, executable modification, new user setting, rendering or
 input behavior change. Repeat a 2–3 minute 3dfx mission with Log=1
 and the existing FPS settings.
+
+## Exact SIMD early-LFB marker scan (2026-12-25)
+
+Session `1798190207597976800-4152` (signature `2.0.2-aa0ac95e`):
+133 complete mission intervals, 1848 sampled frames and 5543 unsampled.
+Average sampled outside-swap time 36.52 ms, unsampled 36.26 ms.
+Synchronous APIs 35.35 ms/frame; LFB captures alone 34.92 ms/frame
+(95.6% of sampled outside-swap time), 74.35 captures and 22.84 million
+logical pixels per frame. Draw, texture and state API time is negligible
+in comparison. Mission average 27.42 FPS; this is not a controlled
+comparison with the prior mission.
+
+Use AVX2 or SSE2 (runtime CPU/OS detection) for locating the exact
+unswizzled LFB marker bounds, with the original scalar path on unsupported
+CPUs, swizzled writes or invalid dimensions. 16-bit compares the whole
+word; 32-bit ignores the upper 8 bits exactly as before. Stride padding,
+unaligned data and partial vector tails are handled explicitly. The
+existing RGBA conversion, unwritten-pixel alpha, lower-left origin,
+buffer reset, queue, frame limit and game EXE are unchanged. Matrox
+does not use this wrapper. Unit tests compare exact exclusive bounds
+against the scalar calculation on sparse, dense, empty, edge, padded,
+unaligned, alpha-only and deterministic randomized inputs.
+
+Diagnostic `SCORCHED_LFB_SCAN backend=Avx2|Sse2|Reference` identifies the
+chosen backend. To compare the original scan path within the same build:
+set PowerShell's `$env:SCORCHED_GLIDE_LFB_SCAN = "reference"` before
+launch; remove it with `Remove-Item Env:SCORCHED_GLIDE_LFB_SCAN` for the
+default automatic path. No new INI option. Compare the same mission with
+Log=1, ShowFPS=1, FPSLimit=60, and unchanged other settings. Check the
+HUD/radar, effects, and menus; compare sampled capture time and actual FPS.
+This change does not yet optimize RGBA conversion or buffer clearing.
