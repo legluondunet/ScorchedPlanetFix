@@ -13,6 +13,7 @@ static BOOL fixture_iconic(HWND h){assert(h==fixture_window());return (BOOL)mini
 static unsigned escape_down,escape_up,extra_down,extra_up,pointer_moves,pointer_down,pointer_up;
 static unsigned hatch_down,turn_down,target_down,lock_down,map_down,drop_down;
 static unsigned weapon_down,last_weapon,item_next,item_prev;
+static unsigned save_left,save_right,save_key_up;
 static DWORD fixture_now=100;
 static DWORD fixture_tick(void){return fixture_now;}
 static POINT fixture_cursor={100,100};
@@ -26,7 +27,16 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
     assert(h==fixture_window()&&foreground&&!minimized);
     if(msg==WM_LBUTTONDOWN){assert(key==MK_LBUTTON);++pointer_down;return TRUE;}
     if(msg==WM_LBUTTONUP){assert(!key);++pointer_up;return TRUE;}
-    if(key==VK_ESCAPE){
+    if(key==VK_LEFT||key==VK_RIGHT){
+        DWORD expected=(key==VK_LEFT?0x014B0000u:0x014D0000u);
+        if(msg==WM_KEYDOWN){
+            assert((DWORD)flags==(expected|1u));
+            if(key==VK_LEFT)++save_left;else ++save_right;
+        }else{
+            assert(msg==WM_KEYUP&&(DWORD)flags==(expected|0xC0000001u));
+            ++save_key_up;
+        }
+    }else if(key==VK_ESCAPE){
         if(msg==WM_KEYDOWN){assert((DWORD)flags==0x00010001u);++escape_down;}
         else{assert(msg==WM_KEYUP&&(DWORD)flags==0xC0010001u);++escape_up;}
     }else{
@@ -647,6 +657,56 @@ static void test_engine_screens(void){
     sc_pad_session_stop(NULL);
 }
 
+/* Qualified native state is substituted explicitly; this fixture has
+ * no retail game binary. Exercise the real session's routing, not a
+ * duplicate mapper, with a simulated rotation/name-edit state. */
+static void test_save_carousel(void){
+    DWORD phase=0,submenu=1,edit=0,slot=2,rotation=0,opening=0,closing=0;
+    foreground=1;minimized=0;
+    sample=(ScPadSample){.id=19};
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed&&fixture_import_count()==1);
+    engine_state=&phase;engine_submenu=&submenu;
+    save_menu_checked=1;
+    save_edit=&edit;save_slot=&slot;save_rotation=&rotation;
+    save_open=&opening;save_close=&closing;
+    sc_pad_session_menu_evidence(2,NULL);sc_pad_session_menu_evidence(2,NULL);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_menu_active&&save_nav.armed);
+    unsigned moves=pointer_moves,left=save_left,right=save_right,ups=save_key_up,clicks=pointer_down;
+    sample.lx=-32768;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==++left&&save_key_up==++ups&&pointer_moves==moves);
+    rotation=8;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==left);
+    rotation=0;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==++left&&save_key_up==++ups);
+    sample.lx=32767;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_right==++right&&save_key_up==++ups&&pointer_moves==moves);
+    sample.lx=0;sample.rx=32767;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_moves==++moves);
+    sample.rx=0;sample.buttons=SP_SOUTH;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_down==++clicks);
+    sample.buttons=0;edit=1;sample.lx=-32768;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==left&&!save_nav.armed);
+    edit=0;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==left); /* release required after editing */
+    sample.lx=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.lx=-32768;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==++left&&save_key_up==++ups);
+    submenu=0xffffffffu;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(!save_menu_active&&save_left==left&&pointer_moves==++moves);
+    sc_pad_session_stop(NULL);
+}
+
 /* No rendering while the actual game's phase-1 input loop waits. The
  * fixture calls the real imported PeekMessageA in a separate TU. */
 static void test_static_briefing(void){
@@ -838,6 +898,7 @@ int main(void){
     test_binding();
     test_intro();
     test_engine_screens();
+    test_save_carousel();
     test_static_briefing();
     test_keyboard_editor();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");

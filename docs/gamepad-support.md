@@ -470,3 +470,33 @@ profile; fall back to the previous read-only guide if qualification fails.
 Offline checks pass for all six supplied binaries. Real game clicks,
 keyboard capture, persistence across restart, and French keyboard
 punctuation require physical testing.
+
+
+## Save/load carousel controller navigation (2026-12-25)
+
+The three inspected 1.06 executable layouts (3dfx EN/ES/IT, 3dfx FR/DE
+and Matrox OEM) all dispatch the native left/right keyboard commands
+through submenu 1 to an eight-slot carousel with native rotation
+animation and wraparound. Bind the read-only edit/slot/animation/transition
+state only when the independently discovered submenu address and three
+exact instruction anchors agree. Do not patch the executable, write the
+slot index, or implement another carousel animation.
+
+In that panel only, left-stick X emits one native left/right key pulse
+at a deliberate deflection; held input repeats at most every 250ms
+and only when the native animation is idle. Switching into the panel,
+entering name edit, losing focus or changing controller requires
+neutral before further rotation. Preserve a connected controller's
+right-stick pointer while in the panel, so Cross/A still clicks native
+GO/save/name controls and Circle/B keeps the existing native back action.
+The real mouse and keyboard remain available. On exit, the ordinary
+left-stick menu pointer returns. No change to gameplay controls, save
+data or thumbnail rendering. Set `SCORCHED_SAVE_CAROUSEL=0` for diagnostic
+opt-out; no new visible INI option. Name entry using the physical
+keyboard is unchanged; controller-only naming is a separate next step.
+
+Portable tests exercise neutral gating, held repeat, busy animation,
+direction reversal and tick wrap. The native session fixture exercises
+the real input path with qualified-state substitutes, including pointer
+routing and name-edit exclusion. Real-game tests on both renderers
+remain necessary.
