@@ -585,13 +585,18 @@ or the reason for retaining native output. Test a new save from gameplay,
 then reopen the load panel and restart the game to check persistence.
 Remove the environment variable to disable the trial.
 
-Follow-up: the initial live front-buffer read produced incomplete visible
-previews despite successful callback reports. Instead, queue a mission-only
-snapshot immediately after each presented Swap and blit the complete logical
-picture to a private GPU 64x64 texture. No per-frame CPU readback, no new
-native callsite hooks, and no flush of unsubmitted menu drawing on the
-one-off snapshot read. Log the count of distinct RGB565 colors plus zero
-and 0x0821 pixels for the submitted thumbnail. The native format and
-eligibility guard are unchanged. Compare FPS with the trial disabled if
-needed; the single additional GPU blit may have a small cost, especially
-on software OpenGL. Existing saves must be recreated to test.
+The subsequent user-provided V2 save contained a complete 64x64 RGB565
+mission image (531 distinct colours). Interpreting those same words as
+ARGB1555 reproduces the reported transparent red-background/green-terrain
+preview. The continuous per-frame snapshot trial is removed. With the
+same opt-in variable, repair the largest 128x128 ARGB1555 menu texture
+level only when an entire 64x64 quadrant exactly matches the corresponding
+original V2 save thumbnail. Decode that quadrant as opaque RGB565 to
+RGBA8, preserving the original data, empty slots, other texture pixels and
+other formats. No global shader changes. Log
+`SCORCHED_SAVE_THUMBNAIL_TEXTURE repaired` (slot, address, levels) or
+bounded `no_match` events. Validate an existing nonblank save immediately
+after restart, and a new save without restarting. If no match is logged,
+or the atlas has mipmaps and rotation is not correct, collect the log for
+further narrowing. The file names are relative to the game's working
+directory, as used by the original save loader.
