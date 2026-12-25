@@ -479,3 +479,45 @@ default automatic path. No new INI option. Compare the same mission with
 Log=1, ShowFPS=1, FPSLimit=60, and unchanged other settings. Check the
 HUD/radar, effects, and menus; compare sampled capture time and actual FPS.
 This change does not yet optimize RGBA conversion or buffer clearing.
+
+## Read-only 1.06 ground-motion trace (2026-12-25)
+
+The optimized LFB path restores CPU headroom, but the same build reports
+ground steering/motion and HUD regressions at higher actual frame rates.
+The 50 FPS trial averaged about 49 FPS. Do not equate render throughput
+with simulation correctness or alter the global clock yet.
+
+The two examined 3dfx 1.06 layouts use a shared normalized elapsed-time
+float (approximately 12 times elapsed seconds), a 0x160-byte entity table
+and a distinct player index. The native joystick command handler gates
+axis updates on player state and two other fields. An opt-in read-only
+trace checks the original timer, entity loop, current-player access,
+command gate and command store anchors, and refuses unknown/relocated
+layouts. The original executable and all simulation/rendering paths
+remain unchanged. Matrox is not supported by these anchors.
+
+With [Debug] Log=1 and PowerShell
+`$env:SCORCHED_PHYSICS_PROBE = "1"`, the existing outer game-thread
+boundary records at most one sample per 100 ms of mission gameplay.
+The line includes elapsed wall time, native joystick poll counter and
+last delivered axes/buttons, input mode, player index, normalized time
+step, callback RVA, raw player state/command/gate fields and position/
+orientation components. Floats are reported as lossless IEEE-754 hex;
+raw field offsets are intentionally not given speculative semantics.
+The report's id is the sample sequence; held is the pad ID, pressed
+is the SDL held mask and released is the most recently observed focus
+flag. A matrix=0 marks an unavailable position/orientation read.
+
+Use the same 3dfx 1.06 installation, controller, terrain/slope and
+settings (EnhancedAtmosphere=0, automatic LFB scan) at FPSLimit=30 and
+60. Keep acceleration and one steering direction held for several
+seconds on approach to the slope and during any block, then attempt
+the opposite direction and take off. Include the logs of both sessions,
+noting HUD anomalies. If possible compare keyboard separately after the
+controller trial. End the diagnostic by removing the environment
+variable; no persistent INI setting is introduced.
+
+Local harness checks confirmed both examined language layouts and the
+alternate EN/ES/IT executable, rejection of Matrox and mutated command
+anchors, sample rate limiting and opt-in behavior. Actual Windows/Wine
+runtime behavior is still to be verified.

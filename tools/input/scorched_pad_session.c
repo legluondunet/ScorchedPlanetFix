@@ -6,6 +6,8 @@
 #include "scorched_carousel_runtime.h"
 #include "scorched_layout.h"
 #include "scorched_pointer.h"
+#include <stdio.h>
+#include <string.h>
 
 static ScSdl3 pad;
 static unsigned attempted,reported,last_id,last_armed,last_focus;
@@ -135,6 +137,134 @@ static unsigned binding_attempted,binding_installed,binding_live,binding_seen_co
 static void note(ScPadReport report,const char *kind,unsigned id,ScPadEdges e){
     if(report)report(kind,id,e.held,e.pressed,e.released);
 }
+/* Opt-in 3dfx 1.06 physics trace. Read only; no native timer, engine,
+ * rendering or input patches. The three independent code anchors identify
+ * the delta, player table and current player before any game data is read.
+ * A fourth anchor confirms the input gate and per-player command fields.
+ * Unknown/relocated layouts fail closed. */
+typedef struct {
+    DWORD delta,count,index,table,mode,gate;
+    DWORD timer_site,loop_site,player_site,input_site,write_site;
+} ScPhysicsProfile;
+static const ScPhysicsProfile sc_phys_profiles[]={
+    {0x1562e8,0x17bc18,0x17bc6c,0x12dc40,0x12db6c,0x13bc70,
+     0x329aa,0x10b63,0xfa57,0xdc90,0xdd0a},
+    {0x156314,0x17bc48,0x17bc9c,0x12dc70,0x12db9c,0x13bca0,
+     0x32c2a,0x10cb6,0xfb87,0xddb0,0xde2a}
+};
+static const ScPhysicsProfile *sc_phys_profile;
+static unsigned sc_phys_checked,sc_phys_enabled,sc_phys_active,sc_phys_sequence;
+static DWORD sc_phys_last,sc_phys_start;
+static int sc_phys_read(DWORD address,void *out,SIZE_T length){
+    SIZE_T got=0;
+    return address&&ReadProcessMemory(GetCurrentProcess(),(const void*)(uintptr_t)address,
+                                      out,length,&got)&&got==length;
+}
+static const ScPhysicsProfile *sc_phys_bind(void){
+    if((uintptr_t)GetModuleHandleW(NULL)!=0x400000u)return NULL;
+    const DWORD image=0x400000u;
+    /* Read anchor bytes through the checked self-process API, including on
+     * an unknown executable. Never dereference a guessed game address. */
+    for(unsigned i=0;i<sizeof(sc_phys_profiles)/sizeof(sc_phys_profiles[0]);i++){
+        const ScPhysicsProfile *p=&sc_phys_profiles[i];
+        unsigned char timer[30],loop[40],player[48],input[57],write[20];
+        if(!sc_phys_read(image+p->timer_site,timer,sizeof(timer))||
+           !sc_phys_read(image+p->loop_site,loop,sizeof(loop))||
+           !sc_phys_read(image+p->player_site,player,sizeof(player))||
+           !sc_phys_read(image+p->input_site,input,sizeof(input))||
+           !sc_phys_read(image+p->write_site,write,sizeof(write)))continue;
+        if(memcmp(timer,"\xd8\x35",2)||memcmp(timer+6,"\xd9\x1d",2)||
+           memcmp(timer+12,"\xb8\x00\x00\x00\x41\x39\x05",7)||
+           memcmp(timer+23,"\x7e\x05\xa3",3)||
+           sc_game_u32(timer+8)!=image+p->delta||
+           sc_game_u32(timer+19)!=image+p->delta||
+           sc_game_u32(timer+26)!=image+p->delta)continue;
+        if(memcmp(loop,"\x33\xf6\x39\x35",4)||memcmp(loop+8,"\x7e\x1e\xbf",3)||
+           memcmp(loop+15,"\x8d\x47\x9c\x81\xc7\x60\x01\x00\x00\x50\x46\xff\x97\xa0\xfe\xff\xff\x3b\x35",19)||
+           memcmp(loop+38,"\x7c\xe7",2)||
+           sc_game_u32(loop+4)!=image+p->count||
+           sc_game_u32(loop+11)!=image+p->table+0x64||
+           sc_game_u32(loop+34)!=image+p->count)continue;
+        if(player[0]!=0xa1||memcmp(player+5,"\x89\x1d",2)||
+           memcmp(player+11,"\x8d\x14\x80\x8d\x04\x50\xc1\xe0\x05\x05",10)||
+           memcmp(player+37,"\xbe\x62\x00\x00\x00\x8b\x68\x18\xd9\x45\x38",11)||
+           sc_game_u32(player+1)!=image+p->index||
+           sc_game_u32(player+21)!=image+p->table)continue;
+        if(memcmp(input,"\x56\x57\x8b\x74\x24\x14\x8d\x3c\xb6\x8d\x3c\x7e\xc1\xe7\x05\x8b\x87",17)||
+           sc_game_u32(input+17)!=image+p->table+0x7c||
+           memcmp(input+38,"\x83\xbf",2)||sc_game_u32(input+40)!=image+p->table+0x104||
+           memcmp(input+47,"\x80\x3d",2)||sc_game_u32(input+49)!=image+p->gate||
+           memcmp(write,"\x8b\x44\x24\x0c\x8b\x4c\x24\x10\x89\x87",10)||
+           sc_game_u32(write+10)!=image+p->table+0x94||
+           memcmp(write+14,"\x89\x8f",2)||sc_game_u32(write+16)!=image+p->table+0x8c)continue;
+        return p;
+    }
+    return NULL;
+}
+static void sc_physics_probe(ScPadReport report){
+    if(!report)return;
+    if(!sc_phys_checked){
+        wchar_t trial[4]={0},log[4]={0};
+        sc_phys_checked=1;
+        sc_phys_enabled=GetEnvironmentVariableW(L"SCORCHED_PHYSICS_PROBE",trial,4)==1u&&trial[0]==L'1'&&
+                        GetEnvironmentVariableW(L"SCORCHED_FIX_LOG",log,4)==1u&&log[0]==L'1';
+        if(sc_phys_enabled){
+            sc_phys_profile=sc_phys_bind();
+            report(sc_phys_profile?"physics_probe_bound":"physics_probe_unsupported",0,
+                   sc_phys_profile?sc_phys_profile->delta:0,0,0);
+        }
+    }
+    if(!sc_phys_enabled||!sc_phys_profile)return;
+    if(sc_pad_session_visual_phase()!=2u){
+        if(sc_phys_active)report("physics_probe_mission_end",sc_phys_sequence,0,0,0);
+        sc_phys_active=0;return;
+    }
+    DWORD now=GetTickCount();
+    if(sc_phys_active&&(DWORD)(now-sc_phys_last)<100u)return;
+    if(!sc_phys_active){
+        sc_phys_active=1;sc_phys_start=now;
+        report("physics_probe_mission_begin",sc_phys_sequence,0,0,0);
+    }
+    sc_phys_last=now;
+    const ScPhysicsProfile *p=sc_phys_profile;
+    const DWORD image=0x400000u;
+    DWORD count=0,index=0,delta=0,mode=0;
+    unsigned char gate=0;
+    if(!sc_phys_read(image+p->count,&count,4)||!sc_phys_read(image+p->index,&index,4)||
+       !sc_phys_read(image+p->delta,&delta,4)||!sc_phys_read(image+p->mode,&mode,4)||
+       !sc_phys_read(image+p->gate,&gate,1)||count==0||count>32u||index>=count){
+        report("physics_probe_no_player",++sc_phys_sequence,count,index,0);return;
+    }
+    DWORD record[0x108/4]={0},matrix[0x3c/4]={0};
+    if(!sc_phys_read(image+p->table+index*0x160u,record,sizeof(record))){
+        report("physics_probe_record_unreadable",++sc_phys_sequence,index,0,0);return;
+    }
+    unsigned matrix_ok=sc_phys_read(record[0x18/4],matrix,sizeof(matrix));
+    DWORD callback=record[0x64/4];
+    /* Floats are losslessly reported as IEEE-754 hex, not rounded.
+     * Raw native fields remain offset-labelled until their semantics are
+     * established experimentally. One log line per 100ms at most. */
+    char kind[768];
+    int written=snprintf(kind,sizeof(kind),
+        "physics_sample ms=%u poll=%u joy=%u,%u,%08x mode=%u index=%u "
+        "dt=%08x callback=%08x state7c=%u state80=%u gate104=%u global_gate=%u "
+        "r70=%08x r84=%08x r88=%08x r8c=%08x r90=%08x r94=%08x r98=%08x "
+        "matrix=%u pos=%08x,%08x,%08x basis=%08x,%08x,%08x,%08x,%08x,%08x",
+        (unsigned)(now-sc_phys_start),native_polls,last_native_value.x,last_native_value.y,last_native_value.buttons,
+        (unsigned)mode,(unsigned)index,(unsigned)delta,
+        (unsigned)(callback>=image?callback-image:callback),
+        (unsigned)record[0x7c/4],(unsigned)record[0x80/4],
+        (unsigned)record[0x104/4],(unsigned)gate,
+        (unsigned)record[0x70/4],(unsigned)record[0x84/4],(unsigned)record[0x88/4],
+        (unsigned)record[0x8c/4],(unsigned)record[0x90/4],(unsigned)record[0x94/4],
+        (unsigned)record[0x98/4],matrix_ok,
+        (unsigned)matrix[0x30/4],(unsigned)matrix[0x34/4],(unsigned)matrix[0x38/4],
+        (unsigned)matrix[0],(unsigned)matrix[1],(unsigned)matrix[2],
+        (unsigned)matrix[8],(unsigned)matrix[9],(unsigned)matrix[10]);
+    if(written>0&&(unsigned)written<sizeof(kind))
+        report(kind,++sc_phys_sequence,pad.id,pad.state.held,last_focus);
+}
+
 void sc_pad_session_begin(ScPadReport report){
     if(attempted)return;
     ScPadEdges edges={0};
@@ -357,6 +487,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
     controls_menu_probe(report);
     sc_pad_session_tick(window,report);
+    sc_physics_probe(report);
     /* Let the native caller see the neutral release before restoring the
      * previous input mode on controller disconnection. */
     if(engine_mode_owned&&!pad.id&&native_polls&&last_native_value.x==SC_JOY_CENTER&&
