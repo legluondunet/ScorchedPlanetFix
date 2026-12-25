@@ -830,6 +830,11 @@ static DWORD WINAPI fixture_save_key(DWORD key,DWORD modifiers,DWORD arg){
 }
 static unsigned model_opened,model_closed,model_found,model_skips,model_loaded,model_attached,model_freed,model_moved,model_fail;
 static float model_x,model_y;
+/* i686 x87 may retain literals in extended precision while the native
+ * call's float parameters (and the recorded values) are rounded to binary32. */
+static unsigned fixture_model_near(float actual,float expected){
+    return actual>=expected-0.000001f&&actual<=expected+0.000001f;
+}
 static DWORD WINAPI fixture_model_open(DWORD type,DWORD access,const char *path){
     assert(type==2&&access==1&&path[0]=='T');++model_opened;model_found=0;return 20;
 }
@@ -859,7 +864,9 @@ static DWORD WINAPI fixture_model_release(DWORD clump){
     assert(clump==31||clump==32||clump==9);++model_freed;return 1;
 }
 static DWORD WINAPI fixture_model_translate(void *m,float x,float y,float z,DWORD mode){
-    assert(m&&mode==1&&z==-.1f&&(x==-.355f||x==.355f)&&(y==.15f||y==4.0f));
+    assert(m&&mode==1&&fixture_model_near(z,-.1f)&&
+        (fixture_model_near(x,-.355f)||fixture_model_near(x,.355f))&&
+        (fixture_model_near(y,.15f)||fixture_model_near(y,4.0f)));
     model_x=x;model_y=y;return 1;
 }
 static DWORD WINAPI fixture_model_scale(void *m,float x,float y,float z,DWORD mode){
@@ -883,7 +890,7 @@ static void test_save_arrows(void){
     assert(save_arrow_visible&&model_opened==1&&model_closed==2&&model_skips==3&&
         model_loaded==2&&model_attached==2&&model_moved==2);
     sc_save_name_draw("7:TESTX",0,8,84,1);
-    assert(save_arrow_visible&&arrow_x==36&&arrow_y==84&&model_y==.15f);
+    assert(save_arrow_visible&&arrow_x==36&&arrow_y==84&&fixture_model_near(model_y,.15f));
     assert(sc_guide_mouse(-.36f,.2f,0,0)==0&&arrow_calls==1&&arrow_key==VK_LEFT);
     assert(sc_guide_mouse(.36f,.2f,0,0)==0&&arrow_calls==2&&arrow_key==VK_RIGHT);
     rotation=8;
@@ -892,7 +899,7 @@ static void test_save_arrows(void){
     edit=1;sc_save_name_draw("7:TESTX",0,8,84,1);
     assert(!save_arrow_visible&&arrow_x==8&&model_y==4.0f&&model_moved==4&&sc_guide_mouse(.36f,.2f,0,0)==99);
     edit=0;sc_save_name_draw("7:TESTX",0,8,84,1);
-    assert(save_arrow_visible&&arrow_x==36&&model_y==.15f&&model_moved==6);
+    assert(save_arrow_visible&&arrow_x==36&&fixture_model_near(model_y,.15f)&&model_moved==6);
     assert(sc_save_panel_release(9)==1&&model_freed==3&&!save_arrow_visible);
     model_fail=1;
     assert(sc_save_panel_stream_close(21,0)==1&&model_freed==4&&!save_arrow_visible);
