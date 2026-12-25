@@ -6,8 +6,10 @@
 #include "scorched_carousel_runtime.h"
 #include "scorched_layout.h"
 #include "scorched_pointer.h"
+#ifndef SCORCHED_NO_PHYSICS_PROBE
 #include <stdio.h>
 #include <string.h>
+#endif
 
 static ScSdl3 pad;
 static unsigned attempted,reported,last_id,last_armed,last_focus;
@@ -137,6 +139,7 @@ static unsigned binding_attempted,binding_installed,binding_live,binding_seen_co
 static void note(ScPadReport report,const char *kind,unsigned id,ScPadEdges e){
     if(report)report(kind,id,e.held,e.pressed,e.released);
 }
+#ifndef SCORCHED_NO_PHYSICS_PROBE
 /* Opt-in 3dfx 1.06 physics trace. Read only; no native timer, engine,
  * rendering or input patches. The three independent code anchors identify
  * the delta, player table and current player before any game data is read.
@@ -264,6 +267,8 @@ static void sc_physics_probe(ScPadReport report){
     if(written>0&&(unsigned)written<sizeof(kind))
         report(kind,++sc_phys_sequence,pad.id,pad.state.held,last_focus);
 }
+
+#endif /* SCORCHED_NO_PHYSICS_PROBE */
 
 void sc_pad_session_begin(ScPadReport report){
     if(attempted)return;
@@ -487,7 +492,9 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
     controls_menu_probe(report);
     sc_pad_session_tick(window,report);
+    #ifndef SCORCHED_NO_PHYSICS_PROBE
     sc_physics_probe(report);
+    #endif
     /* Let the native caller see the neutral release before restoring the
      * previous input mode on controller disconnection. */
     if(engine_mode_owned&&!pad.id&&native_polls&&last_native_value.x==SC_JOY_CENTER&&

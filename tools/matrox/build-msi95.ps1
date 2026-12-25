@@ -67,7 +67,7 @@ $inputRoot = Join-Path $projectRoot "tools/input"
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "edfd1830e832b42c20b94e4c621c476e1a593f3fc9a990a685fe711f9f3faa90") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "51fb7b29eb348a0e9c4cd81122da1537f4d5cd0edf647dc98ec499fb6bc04f53") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5686f60cbc8b8ab3fd27d3017eb0e4724dd97a4df3ed22f05cd78a7ed08bf9e5") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
-if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "ad7fa368fb85d3752b9fb4b45db45dc7eae01a6055444ef9f7b88a8046644e26") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "7f3abbcd3d472e6eace1fec32a57b368f356531c13e2a93c648c0a425a402e9e") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c01aa64442b87ec7481746e11d29d94a584837d781b20b34a6cad513c0e26944") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1fd851cca8236a794eb6acbe634cb6cf2219e3b6a4d34e8cb5fd8330165b9397") { throw "SDL3 WinMM source checksum mismatch" }
 if ((Get-FileHash (Join-Path $inputRoot "scorched_legacy_joy.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9f7433ae567c6649804024444983ca1b16978bfef3c486d5e72c6793f96a0413") { throw "SDL3 legacy joystick source checksum mismatch" }
@@ -87,7 +87,7 @@ $padObj = Join-Path $build "scorched_sdl3.obj"
 $padSessionObj = Join-Path $build "scorched_pad_session.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj
 if ($LASTEXITCODE -ne 0) { throw "SDL3 x86 adapter compilation failed" }
-& clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_pad_session.c") -o $padSessionObj
+& clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -DSCORCHED_NO_PHYSICS_PROBE -c (Join-Path $inputRoot "scorched_pad_session.c") -o $padSessionObj
 if ($LASTEXITCODE -ne 0) { throw "SDL3 x86 session compilation failed" }
 
 $def = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.def")).Path
