@@ -407,3 +407,44 @@ with FPSLimit=60 / ShowFPS=1 / Log=1 and send the new renderer log.
 A separate Log=0 repeat with the on-screen FPS can later quantify logging
 overhead if needed. Low render-thread occupancy alone must not be used
 to infer the specific game function causing the regression.
+
+## Gameplay CPU localization: synchronous Glide API sampling (2026-12-25)
+
+The owner's follow-up 3dfx session `1798189415561691800-35204`
+(signature `2.0.2-5e47b11e`) contains 76 complete mission budget
+intervals, 5297 frames in 153.161 seconds (34.6 FPS; range 25.0–44.2).
+Approximately 99.5% of wall time is outside the swap body and the
+calling thread accounts for approximately 99.6% of elapsed CPU time
+(one logical core, subject to Windows thread-counter granularity).
+Average per frame: 28.78ms outside swap, 0.13ms inside swap, 0.083ms
+input tick, 0.006ms measured queue flush and zero measured pacing.
+This establishes a CPU-bound game thread, not a blocking swap or FPS
+cap. It does NOT distinguish native game computation from synchronous
+Glide API work on that same thread.
+
+One specific candidate: the render-thread probe records roughly 60
+LFB images per mission frame. The pinned GameFrame early LFB write
+pointer capture searches the entire logical framebuffer for modified
+marker pixels and clears the staging buffer for each outstanding
+write. If many of these images use this path rather than direct
+rectangle writes, the repeated full-buffer scans may dominate.
+Measure before optimizing; don't change the marker/texture/alpha/
+depth semantics or the original executable.
+
+Under existing `[Debug] Log=1`, the new `SCORCHED_API_BUDGET` line
+samples one complete inter-swap interval in four, on the same thread.
+The other three are retained as an overhead/reference check. A
+guard around each exact pinned exported Glide API (except
+grBufferSwap) measures its outermost inclusive wall time. Nested
+exported calls are not double-counted. The categories are draw, LFB,
+readback, texture, state, query, other. On the sampled intervals only,
+`lfb_capture_us` and `lfb_capture_calls` record actual outstanding
+LFB buffer captures, including marker scan/conversion/clear and queuing;
+`lfb_scan_pixels` counts the logical pixels examined in these captures.
+The capture total is an overlapping subset of `api_us`, not another
+additive API category. Compare sampled and unsampled average outside
+time; compare API time against sampled outside time. No timers run in
+the exported calls when logging is disabled. No debugger, thread
+suspension, executable modification, new user setting, rendering or
+input behavior change. Repeat a 2–3 minute 3dfx mission with Log=1
+and the existing FPS settings.

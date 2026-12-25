@@ -808,6 +808,7 @@ fn scorched_frame_enter() -> Option<ScorchedFrameSample> {
         } else { None }
     } else { None };
     drop(state);
+    crate::scorched_api_budget::end_interval(frame,outside);
     if let Some(gap_ms)=report {
         log!("SCORCHED_GAME_FRAME_GAP frame={frame} outside_wrapper_ms={gap_ms} game_thread_cpu_ms={cpu_gap_ms:?}");
     }
@@ -850,6 +851,7 @@ fn scorched_frame_leave(sample: Option<ScorchedFrameSample>, marks:[Option<Insta
                 b.complete_cpu_ms(b.inside_cpu_100ns),b.cpu_samples,b.pad_us/1000,
                 b.queue_us/1000,b.limiter_us/1000,b.other_us()/1000);
         }
+        crate::scorched_api_budget::begin_interval();
     }
 }
 
@@ -1468,6 +1470,34 @@ pub fn scorched_pad_window() -> HWND {
     (ROOT / "scorched_pad.rs").write_text(
         (Path(__file__).resolve().parent / "scorched_pad.rs").read_text(encoding="utf-8"),
         encoding="utf-8")
+    # Passive, sampled profiling of the pinned synchronous Glide exports.
+    # Run last so the existing exact patch anchors are not affected.
+    replace("lib.rs", "mod scorched_pad;", "mod scorched_pad;\n#[cfg(windows)]\nmod scorched_api_budget;")
+    (ROOT / "scorched_api_budget.rs").write_text(
+        (Path(__file__).resolve().parent / "scorched_api_budget.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    export_groups = {
+        "draw.rs": ("Draw",15), "lfb.rs": ("Lfb",14), "lfbread.rs": ("Read",3),
+        "gutex.rs": ("Texture",12), "tex.rs": ("Texture",21), "rle.rs": ("Texture",2),
+        "state.rs": ("State",27), "query.rs": ("Query",25), "sst.rs": ("Other",16),
+        "movie.rs": ("Other",3), "mp.rs": ("Other",4), "pci.rs": ("Other",14),
+    }
+    exported = re.compile(
+        r'#\[unsafe\(no_mangle\)\]\s*pub\s+(?:unsafe\s+)?extern\s+"system"\s+fn\s+(\w+)\s*\([^{}]*?\)\s*(?:->\s*[^{}]+?)?\s*\{')
+    for name,(group,expected) in export_groups.items():
+        path=ROOT / "api" / name
+        source=path.read_text(encoding="utf-8")
+        matches=list(exported.finditer(source))
+        if len(matches)!=expected or source.count("#[unsafe(no_mangle)]")!=expected:
+            raise RuntimeError(f"Pin mismatch for sampled API timing: {name}")
+        def add_guard(match):
+            if match.group(1)=="grBufferSwap":
+                return match.group(0) # already measured by the frame budget
+            return match.group(0)+f"\n    let _scorched_api_guard=crate::scorched_api_budget::enter(crate::scorched_api_budget::Group::{group});"
+        path.write_text(exported.sub(add_guard,source),encoding="utf-8")
+    replace("api/lfb.rs",
+            "    let (w, h) = screen();\n    let img = with(|l| {",
+            "    let (w, h) = screen();\n    let _scorched_lfb_capture=crate::scorched_api_budget::lfb_capture(w,h);\n    let img = with(|l| {")
     print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
         text=(ROOT/file).read_text()
