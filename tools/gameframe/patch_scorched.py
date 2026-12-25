@@ -720,11 +720,56 @@ pub struct RECT {""")
     # before calling Glide again, or our wrapper/render queue blocked.
     # Do not change FadeLow, simulated time, frame limiter or game input.
     replace("api/sst.rs", "fn limit_scorched_fps() {",
-            """struct ScorchedFrameClock {
+            """// Accumulate matched wall-clock intervals rather than reporting only
+// exceptional >=80ms stalls. CPU accounting is for the calling game
+// thread, not the asynchronous OpenGL renderer.
+#[derive(Default)]
+struct ScorchedFrameBudget {
+    frames: u32,
+    outside_us: u128,
+    inside_us: u128,
+    pad_us: u128,
+    queue_us: u128,
+    limiter_us: u128,
+    cpu_samples: u32,
+    outside_cpu_100ns: u128,
+    inside_cpu_100ns: u128,
+}
+impl ScorchedFrameBudget {
+    fn record(&mut self, outside: Duration, inside: Duration, pad: Duration,
+              queue: Duration, limiter: Duration, cpu: Option<(u64,u64)>) {
+        self.frames+=1;
+        self.outside_us+=outside.as_micros();
+        self.inside_us+=inside.as_micros();
+        self.pad_us+=pad.as_micros();
+        self.queue_us+=queue.as_micros();
+        self.limiter_us+=limiter.as_micros();
+        if let Some((outside_cpu,inside_cpu))=cpu {
+            self.cpu_samples+=1;
+            self.outside_cpu_100ns+=outside_cpu as u128;
+            self.inside_cpu_100ns+=inside_cpu as u128;
+        }
+    }
+    fn total_us(&self)->u128 { self.outside_us+self.inside_us }
+    fn other_us(&self)->u128 {
+        self.inside_us.saturating_sub(self.pad_us+self.queue_us+self.limiter_us)
+    }
+    fn complete_cpu_ms(&self,ticks:u128)->Option<u128> {
+        (self.cpu_samples==self.frames && self.frames!=0).then_some(ticks/10_000)
+    }
+}
+struct ScorchedFrameSample {
+    start: Instant,
+    start_cpu: Option<u64>,
+    outside: Option<Duration>,
+    outside_cpu: Option<u64>,
+}
+struct ScorchedFrameClock {
     last_end: Option<Instant>,
     last_end_cpu: Option<u64>,
     frame: u32,
     reports: u32,
+    budget: ScorchedFrameBudget,
 }
 static SCORCHED_FRAME_CLOCK: OnceLock<Mutex<ScorchedFrameClock>> = OnceLock::new();
 
@@ -734,12 +779,13 @@ fn scorched_clock() -> &'static Mutex<ScorchedFrameClock> {
         last_end_cpu: None,
         frame: 0,
         reports: 0,
+        budget: ScorchedFrameBudget::default(),
     }))
 }
 
 /// Called only from game grBufferSwap. This gap excludes *all* time inside
 /// the previous Glide presentation, including the FPS cap and movie frame.
-fn scorched_frame_enter() -> Option<Instant> {
+fn scorched_frame_enter() -> Option<ScorchedFrameSample> {
     static LOG_TIMING: OnceLock<bool> = OnceLock::new();
     if !*LOG_TIMING.get_or_init(|| std::env::var("SCORCHED_FIX_LOG")
         .ok().as_deref() == Some("1")) {
@@ -750,9 +796,11 @@ fn scorched_frame_enter() -> Option<Instant> {
     let mut state=scorched_clock().lock().unwrap_or_else(|e|e.into_inner());
     state.frame=state.frame.saturating_add(1);
     let frame=state.frame;
-    let gap=state.last_end.map(|end| now.duration_since(end).as_millis());
-    let cpu_gap_ms=state.last_end_cpu.zip(cpu_now)
-        .map(|(before,after)|after.saturating_sub(before)/10_000);
+    let outside=state.last_end.map(|end| now.saturating_duration_since(end));
+    let gap=outside.map(|duration|duration.as_millis());
+    let outside_cpu=state.last_end_cpu.zip(cpu_now)
+        .and_then(|(before,after)|after.checked_sub(before));
+    let cpu_gap_ms=outside_cpu.map(|ticks|ticks/10_000);
     let report=if let Some(gap_ms)=gap {
         if gap_ms >= 80 && state.reports < 32 {
             state.reports+=1;
@@ -763,23 +811,70 @@ fn scorched_frame_enter() -> Option<Instant> {
     if let Some(gap_ms)=report {
         log!("SCORCHED_GAME_FRAME_GAP frame={frame} outside_wrapper_ms={gap_ms} game_thread_cpu_ms={cpu_gap_ms:?}");
     }
-    Some(now)
+    Some(ScorchedFrameSample{start:now,start_cpu:cpu_now,outside,outside_cpu})
 }
 
-fn scorched_frame_leave(start: Option<Instant>) {
-    if let Some(start)=start {
+fn scorched_frame_leave(sample: Option<ScorchedFrameSample>, marks:[Option<Instant>;4]) {
+    if let Some(sample)=sample {
         let now=Instant::now();
-        let inside_ms=now.duration_since(start).as_millis();
+        let end_cpu=scorched_thread_cpu_100ns();
+        let inside=now.saturating_duration_since(sample.start);
+        let inside_ms=inside.as_millis();
         let mut state=scorched_clock().lock().unwrap_or_else(|e|e.into_inner());
         state.last_end=Some(now);
-        state.last_end_cpu=scorched_thread_cpu_100ns();
+        state.last_end_cpu=end_cpu;
         let frame=state.frame;
         let report=inside_ms >= 80 && state.reports < 32;
         if report { state.reports+=1; }
+        // No preceding swap for the first frame; exclude it from the
+        // periodic budget. Never manufacture missing thread CPU samples.
+        if let Some(outside)=sample.outside {
+            let duration=|a:usize,b:usize|marks[a].zip(marks[b])
+                .map(|(start,end)|end.saturating_duration_since(start)).unwrap_or_default();
+            let inside_cpu=sample.start_cpu.zip(end_cpu)
+                .and_then(|(before,after)|after.checked_sub(before));
+            state.budget.record(outside,inside,duration(0,1),duration(1,2),duration(2,3),
+                sample.outside_cpu.zip(inside_cpu));
+        }
+        let budget=if state.budget.total_us()>=2_000_000 || state.budget.frames>=240 {
+            Some(std::mem::take(&mut state.budget))
+        }else{None};
         drop(state);
         if report {
             log!("SCORCHED_GLIDE_FRAME_DELAY frame={frame} inside_wrapper_ms={inside_ms}");
         }
+        if let Some(b)=budget {
+            log!("SCORCHED_FRAME_BUDGET frame_end={} frames={} elapsed_ms={} fps={:.1} outside_swap_ms={} inside_swap_ms={} game_thread_outside_cpu_ms={:?} game_thread_inside_cpu_ms={:?} cpu_samples={} pad_ms={} queue_flush_ms={} limiter_ms={} other_inside_ms={}",
+                frame,b.frames,b.total_us()/1000,b.frames as f64*1_000_000.0/b.total_us().max(1) as f64,
+                b.outside_us/1000,b.inside_us/1000,b.complete_cpu_ms(b.outside_cpu_100ns),
+                b.complete_cpu_ms(b.inside_cpu_100ns),b.cpu_samples,b.pad_us/1000,
+                b.queue_us/1000,b.limiter_us/1000,b.other_us()/1000);
+        }
+    }
+}
+
+#[cfg(test)]
+mod scorched_frame_budget_tests {
+    use super::*;
+    #[test]
+    fn wall_clock_partition_and_cpu_validity() {
+        let mut b=ScorchedFrameBudget::default();
+        let ms=Duration::from_millis;
+        b.record(ms(25),ms(5),ms(1),ms(2),ms(1),Some((210_000,20_000)));
+        b.record(ms(45),ms(5),ms(1),ms(1),ms(0),Some((400_000,30_000)));
+        assert_eq!(b.frames,2);
+        assert_eq!(b.total_us(),80_000);
+        assert_eq!(b.outside_us,70_000);
+        assert_eq!(b.inside_us,10_000);
+        assert_eq!(b.pad_us,2_000);
+        assert_eq!(b.queue_us,3_000);
+        assert_eq!(b.limiter_us,1_000);
+        assert_eq!(b.other_us(),4_000);
+        assert_eq!(b.complete_cpu_ms(b.outside_cpu_100ns),Some(61));
+        assert_eq!(b.complete_cpu_ms(b.inside_cpu_100ns),Some(5));
+        b.record(ms(10),ms(5),ms(0),ms(0),ms(0),None);
+        assert_eq!(b.cpu_samples,2);
+        assert_eq!(b.complete_cpu_ms(b.outside_cpu_100ns),None);
     }
 }
 
@@ -805,7 +900,7 @@ fn scorched_clock() ->""")
             '    shim::call!("grBufferSwap", _interval);\n    let frame_started=scorched_frame_enter();\n    super::lfb::finish_write();')
     replace("api/sst.rs",
             '    limit_scorched_fps();\n    super::movie::frame();',
-            '    limit_scorched_fps();\n    super::movie::frame();\n    scorched_frame_leave(frame_started);')
+            '    limit_scorched_fps();\n    super::movie::frame();\n    scorched_frame_leave(frame_started,[pad_start,queue_start,limiter_start,limiter_end]);')
 
 
     # The existing source has a unitary render thread, limiting game-frame
@@ -1340,7 +1435,14 @@ pub fn scorched_pad_window() -> HWND {
 }""")
     replace("api/sst.rs",
             "    push(Cmd::Swap);\n    flush();\n    limit_scorched_fps();",
-            "    crate::scorched_pad::tick(crate::window::scorched_pad_window());\n    push(Cmd::Swap);\n    flush();\n    limit_scorched_fps();")
+            """    let pad_start=frame_started.as_ref().map(|_|Instant::now());
+    crate::scorched_pad::tick(crate::window::scorched_pad_window());
+    let queue_start=frame_started.as_ref().map(|_|Instant::now());
+    push(Cmd::Swap);
+    flush();
+    let limiter_start=frame_started.as_ref().map(|_|Instant::now());
+    limit_scorched_fps();
+    let limiter_end=frame_started.as_ref().map(|_|Instant::now());""")
     replace("api/sst.rs", '    shim::call!("grGlideInit");',
             '    shim::call!("grGlideInit");\n    crate::scorched_pad::begin_early();')
     replace("api/sst.rs", '    shim::call!("grGlideShutdown");\n    flush();',

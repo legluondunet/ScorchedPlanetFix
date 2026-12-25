@@ -368,3 +368,42 @@ the comparison before treating a forced clear as a fix. Keep atmosphere
 disabled for normal play; clearing without the environment variable
 remains exactly as the game requested. Do not infer a movement/physics
 fix from this visual test. No Matrox or control changes.
+
+## Gameplay performance budget (2026-12-25)
+
+The owner's 3dfx session `1798188664352107300-26728` (launcher
+signature `2.0.2-617ea85f`) confirms New Game no longer has the
+multi-second wait. The original AMD OpenGL presentation is 640x480 to
+1280x960. EnhancedAtmosphere is off. Main menu returns to 58.8 FPS,
+while mission samples (frames 600 through 4400, 100-frame intervals)
+range from 19.7 to 42.6 FPS; the time-weighted rate is about 28.0 FPS.
+The first 19 intervals average 35.4 FPS and the last 20 average 23.4 FPS.
+The asynchronous render thread reports only 6–16% busy time during
+these mission intervals; this is not GPU utilization and does not
+exclude synchronous Glide calls or waiting on the renderer. The two
+outside-swap stalls at frames 2508/2509 also show game-thread CPU time
+near the elapsed wall time. These observations motivate measurement,
+not another speculative timing or physics patch.
+
+With `[Debug] Log=1`, the existing swap timers now additionally
+report `SCORCHED_FRAME_BUDGET` every ~2 seconds (or 240 frames).
+Each interval includes matched completed game-thread swap cycles,
+excluding the first swap without a prior timestamp:
+- `outside_swap_ms`: time between returning from a swap and entering
+  the next; includes game code, other Glide API calls and waits.
+- `inside_swap_ms`: measured swap body, partitioned into `pad_ms`
+  (input tick), `queue_flush_ms` (push/flush), `limiter_ms` (frame cap)
+  and `other_inside_ms` (remaining work, including LFB and movie pump).
+- `game_thread_outside_cpu_ms` / `game_thread_inside_cpu_ms`: CPU
+  time of the calling game thread, measured with the existing Windows
+  thread counters. Report None if any CPU sample is unavailable;
+  CPU counter granularity means small per-frame values are approximate.
+- `frames`, `elapsed_ms`, `fps`: matched interval totals.
+
+No new INI key: this is diagnostic-only under the existing Log setting.
+There are no changes to frame pacing, joystick handling, rendering,
+game executable, or Matrox. Reproduce the same mission for ~2–3 minutes
+with FPSLimit=60 / ShowFPS=1 / Log=1 and send the new renderer log.
+A separate Log=0 repeat with the on-screen FPS can later quantify logging
+overhead if needed. Low render-thread occupancy alone must not be used
+to infer the specific game function causing the regression.
