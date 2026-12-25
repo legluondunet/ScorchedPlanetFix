@@ -497,7 +497,7 @@ panel. They are loaded from the installed title geometry archive at save
 panel construction (not bundled with the fix), following the native
 controls loader through all five clumps rather than skipping the three
 preceding device clumps by byte length. The temporary device clumps are
-released after the arrows are attached. The arrows retain the native
+released after the arrows are attached. The save-only first button draw call explicitly submits both arrow clumps on each frame (the game does not traverse attached children automatically). The original button draw and its return value are preserved. The arrows retain the native
 horizontal spacing and scale, are positioned beside the name row, and
 are released when the panel closes. The load event records clump count,
 attached arrow count and visibility state (not proof of rasterization). The qualified menu mouse

@@ -177,14 +177,17 @@ typedef struct {
     DWORD (WINAPI *translate)(void*,float,float,float,DWORD);
     DWORD (WINAPI *scale)(void*,float,float,float,DWORD);
     DWORD (WINAPI *transform)(DWORD,void*,DWORD);
+    DWORD (WINAPI *draw)(DWORD);
     const char *archive;
     const volatile DWORD *parent,*loaded;
 } ScSaveModels;
 static ScSaveModels save_models;
 static DWORD save_arrow_models[2];
+static unsigned save_arrow_draw_reported;
 
 static void sc_save_release_models(void){
     save_arrow_visible=0;
+    save_arrow_draw_reported=0;
     for(unsigned i=0;i<2u;i++){
         DWORD clump=save_arrow_models[i];
         save_arrow_models[i]=0;
@@ -255,6 +258,23 @@ static DWORD WINAPI sc_save_panel_release(DWORD clump){
     sc_save_release_models();
     return save_models.release(clump);
 }
+/* The native menu explicitly renders each save card and button; attaching
+ * a clump only establishes its transform hierarchy, not a draw traversal.
+ * Extend the save-only first button call, preserving its original result.
+ * Use the same native renderer as the controls arrows, in the same pass. */
+static DWORD WINAPI sc_save_draw_models(DWORD button){
+    DWORD result=save_models.draw(button);
+    if(save_submenu&&*save_submenu==1u&&save_edit&&!*save_edit&&
+       save_arrow_visible&&save_arrow_models[0]&&save_arrow_models[1]){
+        save_models.draw(save_arrow_models[0]);
+        save_models.draw(save_arrow_models[1]);
+        if(!save_arrow_draw_reported){
+            save_arrow_draw_reported=1;
+            if(save_arrow_report)save_arrow_report("save_native_arrows_submitted",2,0,0,0);
+        }
+    }
+    return result;
+}
 /* This callsite exclusively redraws the save name after clearing its
  * native row. Do not shift the native blinking cursor in name-edit mode. */
 static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,unsigned style){
@@ -281,8 +301,8 @@ static unsigned sc_save_arrow_mouse(float x,float y){
     return 1;
 }
 typedef struct {
-    ScSaveAnchor name,finish,release,controls;
-    DWORD parent,loaded,archive,open,close,find,read32,load,attach,free,translate,scale,transform;
+    ScSaveAnchor name,finish,release,draw,controls;
+    DWORD parent,loaded,archive,open,close,find,read32,load,attach,free,translate,scale,transform,render;
 } ScSaveModelSite;
 static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
     static const ScSaveModelSite sites[]={
@@ -290,31 +310,34 @@ static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScP
             {0x42f64e,19u,"\x8b\x0d\x20\x35\x4c\x00\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\xcf\x17\x00\x00"},
             {0x42e471,5u,"\xe8\x6a\x1b\x06\x00"},
             {0x42f2c3,11u,"\xa1\x84\x2e\x4c\x00\x50\xe8\xc2\xd4\x04\x00"},
+            {0x42eacc,13u,"\x8b\x0c\xc5\x44\x2e\x4c\x00\x51\xe8\x27\x18\x05\x00"},
             {0x42c476,14u,"\x68\x4c\x8e\x4b\x00\x6a\x01\x6a\x02\xe8\x1c\x3a\x06\x00"},
-            0x4c2e5c,0x4c2e58,0x4b8e4c,0x48fea0,0x48ffe0,0x484bf0,0x488420,0x484ce0,0x47ca50,0x47c790,0x48bb40,0x48bb80,0x47dc20
+            0x4c2e5c,0x4c2e58,0x4b8e4c,0x48fea0,0x48ffe0,0x484bf0,0x488420,0x484ce0,0x47ca50,0x47c790,0x48bb40,0x48bb80,0x47dc20,0x480300
         },{
             {0x42f7a7,19u,"\x8b\x0d\x50\x35\x4c\x00\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\x36\x18\x00\x00"},
             {0x42e6cc,5u,"\xe8\xbf\x1b\x06\x00"},
             {0x42f41a,11u,"\xa1\x7c\x2e\x4c\x00\x50\xe8\x1b\xd6\x04\x00"},
+            {0x42ec9c,12u,"\x8b\x88\x3c\x2e\x4c\x00\x51\xe8\x08\x19\x05\x00"},
             {0x42c6d1,14u,"\x68\x44\x8e\x4b\x00\x6a\x01\x6a\x02\xe8\x71\x3a\x06\x00"},
-            0x4c2e54,0x4c2e50,0x4b8e44,0x490150,0x490290,0x484ea0,0x4886d0,0x484f90,0x47cd00,0x47ca40,0x48bdf0,0x48be30,0x47ded0
+            0x4c2e54,0x4c2e50,0x4b8e44,0x490150,0x490290,0x484ea0,0x4886d0,0x484f90,0x47cd00,0x47ca40,0x48bdf0,0x48be30,0x47ded0,0x4805b0
         },{
             {0x44cd97,20u,"\x8b\x0d\x60\xd7\x4c\x00\x90\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\xe5\x14\x00\x00"},
             {0x44bb48,5u,"\xe8\xa3\xdf\x04\x00"},
             {0x44c9fc,11u,"\xa1\xe0\xd0\x4c\x00\x50\xe8\x79\x11\x03\x00"},
+            {0x44c1d1,13u,"\x8b\x8c\x0b\xa4\xd0\x4c\x00\x51\xe8\x12\x55\x03\x00"},
             {0x449baf,14u,"\x68\x4c\xa5\x4b\x00\x6a\x01\x6a\x02\xe8\xf3\xfd\x04\x00"},
-            0x4cd0b8,0x4cd0b4,0x4ba54c,0x4999b0,0x499af0,0x486030,0x489860,0x486120,0x47de40,0x47db80,0x48b210,0x48b250,0x47f010
+            0x4cd0b8,0x4cd0b4,0x4ba54c,0x4999b0,0x499af0,0x486030,0x489860,0x486120,0x47de40,0x47db80,0x48b210,0x48b250,0x47f010,0x4816f0
         }
     };
     if(i>=sizeof(sites)/sizeof(sites[0])||!sc_status.editor_enabled||!sc_status.key||
        !sc_status.menu_width||!sc_status.menu_height)return;
     const ScSaveModelSite *s=sites+i;
-    const ScSaveAnchor *anchors[]={&s->name,&s->finish,&s->release,&s->controls};
-    const DWORD targets[]={(DWORD)(uintptr_t)sc_status.font,s->close,s->free,s->open};
+    const ScSaveAnchor *anchors[]={&s->name,&s->finish,&s->release,&s->draw,&s->controls};
+    const DWORD targets[]={(DWORD)(uintptr_t)sc_status.font,s->close,s->free,s->render,s->open};
     const uintptr_t replacements[]={(uintptr_t)&sc_save_name_draw,
-        (uintptr_t)&sc_save_panel_stream_close,(uintptr_t)&sc_save_panel_release};
+        (uintptr_t)&sc_save_panel_stream_close,(uintptr_t)&sc_save_panel_release,(uintptr_t)&sc_save_draw_models};
     ScCarouselPlan plan={0};
-    for(unsigned k=0;k<4u;k++){
+    for(unsigned k=0;k<5u;k++){
         const ScSaveAnchor *a=anchors[k];
         unsigned char *b=sc_game_range(base,size,a->address-0x400000u,a->size);
         if(!b)return;
@@ -322,11 +345,11 @@ static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScP
         unsigned char *call=b+a->size-5u;
         uint32_t before=sc_carousel_read(call+1,4);
         if((DWORD)(uintptr_t)(call+5)+before!=targets[k])return;
-        if(k<3u)plan.patch[plan.count++]=(ScCarouselPatch){
+        if(k<4u)plan.patch[plan.count++]=(ScCarouselPatch){
             (unsigned)(call+1-base),4u,before,(DWORD)replacements[k]-(DWORD)(uintptr_t)(call+5)};
     }
     const DWORD functions[]={s->open,s->close,s->find,s->read32,s->load,s->attach,
-        s->free,s->translate,s->scale,s->transform};
+        s->free,s->translate,s->scale,s->transform,s->render};
     for(unsigned k=0;k<sizeof(functions)/sizeof(functions[0]);k++)
         if(!sc_game_range(base,size,functions[k]-0x400000u,1))return;
     const char *archive=sc_game_range(base,size,s->archive-0x400000u,13);
@@ -339,7 +362,7 @@ static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScP
         (void*)(uintptr_t)s->open,(void*)(uintptr_t)s->close,(void*)(uintptr_t)s->find,
         (void*)(uintptr_t)s->read32,(void*)(uintptr_t)s->load,
         (void*)(uintptr_t)s->attach,(void*)(uintptr_t)s->free,(void*)(uintptr_t)s->translate,
-        (void*)(uintptr_t)s->scale,(void*)(uintptr_t)s->transform,archive,parent,loaded
+        (void*)(uintptr_t)s->scale,(void*)(uintptr_t)s->transform,(void*)(uintptr_t)s->render,archive,parent,loaded
     };
     save_name_font=sc_status.font;save_arrow_report=report;
     unsigned installed=sc_apply_carousel_plan(base,base,size,&plan);

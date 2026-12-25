@@ -872,6 +872,13 @@ static DWORD WINAPI fixture_model_scale(void *m,float x,float y,float z,DWORD mo
 static DWORD WINAPI fixture_model_transform(DWORD clump,void *m,DWORD mode){
     assert(m&&mode==1&&clump==(model_x<0?32u:31u));++model_moved;return 1;
 }
+static unsigned model_draws,model_draw_sequence[16];
+static DWORD WINAPI fixture_model_draw(DWORD clump){
+    assert(clump==10u||clump==31u||clump==32u);
+    assert(model_draws<sizeof(model_draw_sequence)/sizeof(model_draw_sequence[0]));
+    model_draw_sequence[model_draws++]=clump;
+    return clump+100u;
+}
 static void test_save_arrows(void){
     DWORD submenu=1,edit=0,slot=3,rotation=0,opening=0,closing=0,width=640,height=480;
     DWORD parent=8,loaded=1;
@@ -879,13 +886,17 @@ static void test_save_arrows(void){
     save_open=&opening;save_close=&closing;save_name_font=fixture_save_font;save_arrow_report=NULL;
     save_models=(ScSaveModels){fixture_model_open,fixture_model_close,fixture_model_find,
         fixture_model_read,fixture_model_load,fixture_model_attach,
-        fixture_model_release,fixture_model_translate,fixture_model_scale,fixture_model_transform,
+        fixture_model_release,fixture_model_translate,fixture_model_scale,fixture_model_transform,fixture_model_draw,
         "TITLEGEO.RWB",&parent,&loaded};
     sc_status=(ScStatusRuntime){.mouse=fixture_guide_mouse,.key=fixture_save_key,
         .save_arrow_mouse=sc_save_arrow_mouse,.menu_width=&width,.menu_height=&height};
     assert(sc_save_panel_stream_close(21,0)==1);
     assert(save_arrow_visible&&model_opened==1&&model_closed==2&&model_freed==3&&
         model_loaded==5&&model_attached==2&&model_moved==2);
+    assert(sc_save_draw_models(10)==110&&model_draws==3);
+    assert(model_draw_sequence[0]==10&&model_draw_sequence[1]==32&&model_draw_sequence[2]==31);
+    assert(save_arrow_draw_reported);
+    assert(sc_save_draw_models(10)==110&&model_draws==6);
     sc_save_name_draw("7:TESTX",0,8,84,1);
     assert(save_arrow_visible&&arrow_x==36&&arrow_y==84&&fixture_model_near(model_y,.15f));
     assert(sc_guide_mouse(-.36f,.2f,0,0)==0&&arrow_calls==1&&arrow_key==VK_LEFT);
@@ -893,14 +904,21 @@ static void test_save_arrows(void){
     rotation=8;
     assert(sc_guide_mouse(.36f,.2f,0,0)==0&&arrow_calls==2);
     assert(sc_guide_mouse(0,.2f,0,0)==99&&arrow_calls==2);
-    edit=1;sc_save_name_draw("7:TESTX",0,8,84,1);
+    edit=1;assert(sc_save_draw_models(10)==110&&model_draws==7);
+    sc_save_name_draw("7:TESTX",0,8,84,1);
     assert(!save_arrow_visible&&arrow_x==8&&model_y==4.0f&&model_moved==4&&sc_guide_mouse(.36f,.2f,0,0)==99);
+    assert(sc_save_draw_models(10)==110&&model_draws==8);
     edit=0;sc_save_name_draw("7:TESTX",0,8,84,1);
     assert(save_arrow_visible&&arrow_x==36&&fixture_model_near(model_y,.15f)&&model_moved==6);
-    assert(sc_save_panel_release(9)==1&&model_freed==6&&!save_arrow_visible);
+    assert(sc_save_draw_models(10)==110&&model_draws==11);
+    submenu=2;assert(sc_save_draw_models(10)==110&&model_draws==12);
+    submenu=1;
+    assert(sc_save_panel_release(9)==1&&model_freed==6&&!save_arrow_visible&&!save_arrow_draw_reported);
+    assert(sc_save_draw_models(10)==110&&model_draws==13);
     model_fail=6;
     assert(sc_save_panel_stream_close(21,0)==1&&model_freed==10&&!save_arrow_visible);
     assert(!save_arrow_models[0]&&!save_arrow_models[1]&&sc_guide_mouse(.36f,.2f,0,0)==99);
+    assert(sc_save_draw_models(10)==110&&model_draws==14);
     model_fail=3;assert(sc_save_panel_stream_close(21,0)==1&&model_freed==11&&!save_arrow_visible);
     submenu=2;assert(sc_save_panel_stream_close(21,0)==1&&model_opened==3);
     sc_status=(ScStatusRuntime){0};save_models=(ScSaveModels){0};save_submenu=NULL;
