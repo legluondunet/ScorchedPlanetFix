@@ -13,15 +13,22 @@ pub const ORIGINAL_SHA256: &str =
 /// migration when an intact original .bak is present.
 pub const FADELOW_SHA256: &str =
     "0df67600d095e18d8b45b2714236991695011158f3bf7d424fb5185e5eccae45";
-/// Six-byte US FadeLow + CD-media patch, validated by the owner in Wine.
-pub const US_FADELOW_NOCD_SHA256: &str =
+/// Former six-byte US FadeLow + media patch, still enumerates drives.
+pub const US_PREVIOUS_PATCHED_SHA256: &str =
     "4dc4de1f9034e17b266da7b64a83ba897b4dca9e8cf9a8654f5988d02d1e0613";
+/// FadeLow + media patch including the drive-scan short circuit.
+pub const US_FADELOW_NOCD_SHA256: &str =
+    "6c4613bd1c725eceb1e2200e9aea6d88320cd631f14e7693a3c52db76a5dc88b";
 /// Legacy EN/ES/IT four-byte FadeLow hash, for migration only.
 pub const EN_ES_IT_FADELOW_SHA256: &str =
     "dec3977ff83758f3a65bc5fe96a6bafaa064bbf34ef93ee9f35593fb65e173bc";
-/// EN/ES/IT FadeLow + media check patch: six bytes, owner-validated in Wine.
-pub const EN_ES_IT_FADELOW_NOCD_SHA256: &str =
+/// Former six-byte EN/ES/IT patch, still enumerates drives.
+pub const EN_ES_IT_PREVIOUS_PATCHED_SHA256: &str =
     "66c705a77d290d4bed6abdb4b8b065337aaeb50f9e4480090bbe2dfd5006d35c";
+pub const EN_ES_IT_FADELOW_NOCD_SHA256: &str =
+    "9154b85fc483a4cf2e9db92c2841c8b2ac080b293bf23e224434026d4fe51cf1";
+pub const FR_DE_ALT_PREVIOUS_PATCHED_SHA256: &str =
+    "8bf4a328f403502495d40f9b1e8c32767b7386efddbf90d7562167f5c8267454";
 /// Former authenticated FR/DE six-byte patch: checks the CD only after
 /// expensive drive enumeration. Allow verified migration, never as final.
 pub const FR_DE_PREVIOUS_PATCHED_SHA256: &str =
@@ -34,9 +41,9 @@ pub const ORIGINAL_BYTES: [u8; 4] = [0x17, 0xB7, 0xD1, 0x38];
 pub const FADELOW_BYTES: [u8; 4] = [0xAC, 0xC5, 0x27, 0x37];
 
 /// Only exact owner-supplied and verified game binaries may be patched.
-/// The US and FR/DE combinations were confirmed by owner CUE/BIN gameplay tests.
-/// EN/ES/IT's six-byte patch is verified against the original CD bytes
-/// and was validated by the owner in a CUE/BIN no-CD gameplay test.
+/// The former six-byte media patches were owner-tested; all four drive-scan
+/// entry points have now been independently verified in the original PE32
+/// files. The new US, EN/ES/IT and alternate FR/DE patches await gameplay tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FadeProfile {
     pub label: &'static str,
@@ -46,7 +53,7 @@ pub struct FadeProfile {
     pub target_offset: usize,
     /// Each edition uses its own verified media-gate instruction location.
     pub media_gate: Option<MediaGate>,
-    /// Authenticated CD drive-scan entry point; FR/DE only.
+    /// Authenticated CD drive-scan entry point, specific to this edition.
     pub media_probe_bypass: Option<MediaProbeBypass>,
 }
 
@@ -72,7 +79,7 @@ pub const US_PROFILE: FadeProfile = FadeProfile {
     patched_hash: US_FADELOW_NOCD_SHA256,
     target_va: TARGET_VA, target_offset: TARGET_FILE_OFFSET,
     media_gate: Some(MediaGate {va: 0x0043_581B, file_offset: 0x34C1B}),
-    media_probe_bypass: None,
+    media_probe_bypass: Some(MediaProbeBypass {va: 0x0043_5760, file_offset: 0x34B60}),
 };
 pub const EN_ES_IT_PROFILE: FadeProfile = FadeProfile {
     label: "EN/ES/IT 1.06",
@@ -80,7 +87,7 @@ pub const EN_ES_IT_PROFILE: FadeProfile = FadeProfile {
     patched_hash: EN_ES_IT_FADELOW_NOCD_SHA256,
     target_va: 0x0044_93AD, target_offset: 0x487AD,
     media_gate: Some(MediaGate {va: 0x0043_562B, file_offset: 0x34A2B}),
-    media_probe_bypass: None,
+    media_probe_bypass: Some(MediaProbeBypass {va: 0x0043_5570, file_offset: 0x34970}),
 };
 pub const FR_DE_PROFILE: FadeProfile = FadeProfile {
     label: "FR/DE 1.06 (FadeLow + CD check fix)",
@@ -91,33 +98,45 @@ pub const FR_DE_PROFILE: FadeProfile = FadeProfile {
     media_probe_bypass: Some(MediaProbeBypass {va: 0x0043_5800, file_offset: 0x34C00}),
 };
 /// Alternate FR/DE CD image submitted by the owner (2026-10-31).
-/// The six-byte change is verified against the exact original PE layout and
-/// digest. Runtime gameplay validation is pending; never patch unknown EXEs.
+/// The original ISO and its distinct PE32 hash were independently rechecked.
+/// Runtime gameplay validation of the new drive-scan fix is pending.
 pub const FR_DE_ALT_PROFILE: FadeProfile = FadeProfile {
     label: "FR/DE 1.06 (alternate CD executable)",
     original_hash: "f709021bf45c3b1d13cc89df1c987bef0260edeab1e804e74507da296ac81362",
-    patched_hash: "8bf4a328f403502495d40f9b1e8c32767b7386efddbf90d7562167f5c8267454",
+    patched_hash: "aae6172cf68d8ab1ce4a28855ff0b4c0bb37a904bba0f3b851f25cd739e557da",
     target_va: 0x0044_93AD, target_offset: 0x487AD,
     media_gate: Some(MediaGate {va: 0x0043_562B, file_offset: 0x34A2B}),
-    media_probe_bypass: None,
+    media_probe_bypass: Some(MediaProbeBypass {va: 0x0043_5570, file_offset: 0x34970}),
 };
 pub const SUPPORTED_PROFILES: [FadeProfile; 4] = [US_PROFILE, EN_ES_IT_PROFILE, FR_DE_PROFILE, FR_DE_ALT_PROFILE];
 
-fn legacy_fadelow_hash(profile: FadeProfile) -> Option<&'static str> {
-    if profile.original_hash == ORIGINAL_SHA256 {
-        Some(FADELOW_SHA256)
+/// Recognized historical patches are eligible for migration/restore only,
+/// never for the normal verified launch. A verified original backup is required.
+fn legacy_patch_description(profile: FadeProfile, hash: &str) -> Option<&'static str> {
+    let (fade_only, old_media) = if profile.original_hash == US_PROFILE.original_hash {
+        (Some(FADELOW_SHA256), US_PREVIOUS_PATCHED_SHA256)
     } else if profile.original_hash == EN_ES_IT_PROFILE.original_hash {
-        Some(EN_ES_IT_FADELOW_SHA256)
+        (Some(EN_ES_IT_FADELOW_SHA256), EN_ES_IT_PREVIOUS_PATCHED_SHA256)
     } else if profile.original_hash == FR_DE_PROFILE.original_hash {
-        Some(FR_DE_PREVIOUS_PATCHED_SHA256)
+        (None, FR_DE_PREVIOUS_PATCHED_SHA256)
+    } else if profile.original_hash == FR_DE_ALT_PROFILE.original_hash {
+        (None, FR_DE_ALT_PREVIOUS_PATCHED_SHA256)
+    } else {
+        return None;
+    };
+    if hash == old_media {
+        Some("OLD NO-CD PATCH (slow CD scan; run --install-only)")
+    } else if fade_only == Some(hash) {
+        Some("LEGACY FADELOW (CD check unpatched; run --install-only)")
     } else {
         None
     }
 }
+
 pub fn profile_from_hash(hash: &str) -> Option<FadeProfile> {
     SUPPORTED_PROFILES.iter().copied().find(|profile|
         profile.original_hash == hash || profile.patched_hash == hash
-        || legacy_fadelow_hash(*profile) == Some(hash))
+        || legacy_patch_description(*profile,hash).is_some())
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -442,12 +461,10 @@ pub fn execute(action: Action, exe: &Path, output: Option<&Path>, confirmed: boo
             let state = match profile {
                 Some(p) if hash == p.original_hash => format!("ORIGINAL {}", p.label),
                 Some(p) if hash == p.patched_hash => format!("PATCHED {}", p.label),
-                Some(p) if legacy_fadelow_hash(p)==Some(hash.as_str()) =>
-                    if p==FR_DE_PROFILE {
-                        format!("{} OLD NO-CD PATCH (slow CD scan; run --install-only)",p.label)
-                    } else {
-                        format!("{} LEGACY FADELOW (CD check unpatched)",p.label)
-                    },
+                Some(p) => match legacy_patch_description(p,&hash) {
+                    Some(description) => format!("{} {}",p.label,description),
+                    None => "UNKNOWN/UNSUPPORTED".into(),
+                },
                 _ => "UNKNOWN/UNSUPPORTED".into(),
             };
             Ok(format!("Executable: {state}\nSHA-256: {hash}\nBackup: {} ({})",
@@ -471,9 +488,9 @@ pub fn execute(action: Action, exe: &Path, output: Option<&Path>, confirmed: boo
                 return Ok(format!("FadeLow {} already patched; verified backup exists.",p.label));
             }
             // Upgrade recognized old patches using ONLY the SHA-verified
-            // original backup (including FR/DE's older six-byte patch).
+            // original backup (including all former six-byte media patches).
             // Never layer speculative patches on an unknown executable.
-            let upgrading_legacy=legacy_fadelow_hash(p)==Some(hash.as_str());
+            let upgrading_legacy=legacy_patch_description(p,&hash).is_some();
             let (original,patch)=if upgrading_legacy {
                 let original=backed.as_ref().ok_or(
                     "Cannot upgrade recognized old patch: verified original .bak backup is missing")?;
@@ -502,7 +519,7 @@ pub fn execute(action: Action, exe: &Path, output: Option<&Path>, confirmed: boo
                 return Ok(format!("Original {} already restored. Backup preserved.",p.label));
             }
             if hash != p.patched_hash &&
-               legacy_fadelow_hash(p)!=Some(hash.as_str()) {
+               legacy_patch_description(p,&hash).is_none() {
                 return Err("Unsupported installed EXE; refusing to overwrite".into());
             }
             if sha256_hex(&read_regular(exe)?) != hash {
@@ -548,124 +565,74 @@ mod tests {
         let mut expected = data.to_vec();
         expected[TARGET_FILE_OFFSET..TARGET_FILE_OFFSET + 4].copy_from_slice(&FADELOW_BYTES);
         patch_with_hashes_for(data, &sha256_hex(data), &sha256_hex(&expected),
-            FadeProfile{media_gate:None,..US_PROFILE}).unwrap()
+            FadeProfile{media_gate:None,media_probe_bypass:None,..US_PROFILE}).unwrap()
     }
 
-    #[test] fn us_has_exact_six_byte_media_gate_candidate(){
-        assert_eq!(US_PROFILE.media_gate,Some(MediaGate{va:0x43581B,file_offset:0x34C1B}));
-        assert_eq!(US_PROFILE.patched_hash,US_FADELOW_NOCD_SHA256);
-        assert_eq!(profile_from_hash(FADELOW_SHA256),Some(US_PROFILE));
-        assert_eq!(profile_from_hash(US_FADELOW_NOCD_SHA256),Some(US_PROFILE));
-        let mut raw=synthetic_pe();
-        raw[0x34C1B..0x34C1D].copy_from_slice(&MEDIA_GATE_ORIGINAL);
-        let mut expected=raw.clone();
-        expected[TARGET_FILE_OFFSET..TARGET_FILE_OFFSET+4].copy_from_slice(&FADELOW_BYTES);
-        expected[0x34C1B..0x34C1D].copy_from_slice(&MEDIA_GATE_REPLACEMENT);
-        let patched=patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&expected),US_PROFILE)
-            .expect("US six-byte patch");
-        assert_eq!(patched,expected);
-        let changed:Vec<_>=raw.iter().zip(&patched).enumerate()
-            .filter(|(_, (before,after))|before!=after).map(|(i,_)|i).collect();
-        assert_eq!(changed,vec![0x34C1B,0x34C1C,0x489CD,0x489CE,0x489CF,0x489D0]);
-        raw[0x34C1B]=0x90;
-        assert!(patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&expected),US_PROFILE).is_err());
+    #[test] fn all_editions_use_exact_verified_drive_scan_and_media_sites() {
+        let cases = [
+            (US_PROFILE,0x489CD,0x34C1B,0x34B60,US_PREVIOUS_PATCHED_SHA256),
+            (EN_ES_IT_PROFILE,0x487AD,0x34A2B,0x34970,EN_ES_IT_PREVIOUS_PATCHED_SHA256),
+            (FR_DE_PROFILE,0x48A6D,0x34CBB,0x34C00,FR_DE_PREVIOUS_PATCHED_SHA256),
+            (FR_DE_ALT_PROFILE,0x487AD,0x34A2B,0x34970,FR_DE_ALT_PREVIOUS_PATCHED_SHA256),
+        ];
+        for (profile,fade,gate,probe,previous) in cases {
+            assert_eq!(profile.target_offset,fade);
+            assert_eq!(profile.target_va,0x400c00+fade as u32);
+            assert_eq!(profile.media_gate,Some(MediaGate{va:0x400c00+gate as u32,file_offset:gate}));
+            assert_eq!(profile.media_probe_bypass,Some(MediaProbeBypass{va:0x400c00+probe as u32,file_offset:probe}));
+            assert_eq!(profile_from_hash(profile.original_hash),Some(profile));
+            assert_eq!(profile_from_hash(profile.patched_hash),Some(profile));
+            assert_eq!(profile_from_hash(previous),Some(profile));
+            assert_ne!(profile.patched_hash,previous);
+            assert!(legacy_patch_description(profile,previous).is_some());
+            assert!(legacy_patch_description(profile,profile.patched_hash).is_none());
+            assert!(legacy_patch_description(profile,profile.original_hash).is_none());
+
+            let mut raw=synthetic_pe();
+            raw[fade..fade+4].copy_from_slice(&ORIGINAL_BYTES);
+            raw[gate..gate+2].copy_from_slice(&MEDIA_GATE_ORIGINAL);
+            raw[probe..probe+6].copy_from_slice(&MEDIA_PROBE_ORIGINAL);
+            let mut expected=raw.clone();
+            expected[fade..fade+4].copy_from_slice(&FADELOW_BYTES);
+            expected[gate..gate+2].copy_from_slice(&MEDIA_GATE_REPLACEMENT);
+            expected[probe..probe+6].copy_from_slice(&MEDIA_PROBE_REPLACEMENT);
+            let target=sha256_hex(&expected);
+            let actual=patch_with_hashes_for(&raw,&sha256_hex(&raw),&target,profile)
+                .expect("exact three-site patch");
+            assert_eq!(actual,expected);
+            assert_eq!(actual.iter().zip(&raw).filter(|(a,b)|a!=b).count(),11);
+            assert!(patch_with_hashes_for(&raw,&sha256_hex(&raw),previous,profile).is_err());
+            // Wrong source hash, wrong expected patched hash and each altered
+            // original site must fail closed even with a synthetic source hash.
+            assert!(patch_with_hashes_for(&raw,profile.original_hash,&target,profile).is_err());
+            for offset in [fade,gate,probe] {
+                let mut damaged=raw.clone();
+                damaged[offset]=0x90;
+                assert!(patch_with_hashes_for(&damaged,&sha256_hex(&damaged),&target,profile).is_err());
+            }
+        }
+        assert_eq!(FR_DE_ALT_PROFILE.media_probe_bypass,EN_ES_IT_PROFILE.media_probe_bypass);
+        assert_ne!(FR_DE_ALT_PROFILE.original_hash,EN_ES_IT_PROFILE.original_hash);
+        assert_ne!(FR_DE_ALT_PROFILE.patched_hash,EN_ES_IT_PROFILE.patched_hash);
     }
-    #[test] fn legacy_us_fadelow_copy_is_not_accepted_as_final_build(){
-        assert_eq!(profile_from_hash(FADELOW_SHA256),Some(US_PROFILE));
-        assert_ne!(FADELOW_SHA256,US_PROFILE.patched_hash);
-        assert_eq!(US_PROFILE.original_hash,ORIGINAL_SHA256);
-    }
-    #[test] fn en_es_it_has_exact_six_byte_media_gate_candidate(){
-        // Disassembly of original owner-supplied EN/ES/IT PE32 establishes a
-        // matching CD search/return routine at VA 0x435570..0x435645.
-        assert_eq!(EN_ES_IT_PROFILE.media_gate,
-            Some(MediaGate{va:0x43562B,file_offset:0x34A2B}));
-        assert_eq!(EN_ES_IT_PROFILE.patched_hash,EN_ES_IT_FADELOW_NOCD_SHA256);
-        assert_eq!(profile_from_hash(EN_ES_IT_FADELOW_SHA256),Some(EN_ES_IT_PROFILE));
-        assert_eq!(profile_from_hash(EN_ES_IT_FADELOW_NOCD_SHA256),Some(EN_ES_IT_PROFILE));
-        let mut raw=synthetic_pe();
-        raw[EN_ES_IT_PROFILE.target_offset..EN_ES_IT_PROFILE.target_offset+4]
-            .copy_from_slice(&ORIGINAL_BYTES);
-        raw[0x34A2B..0x34A2D].copy_from_slice(&MEDIA_GATE_ORIGINAL);
-        let mut expected=raw.clone();
-        expected[EN_ES_IT_PROFILE.target_offset..EN_ES_IT_PROFILE.target_offset+4]
-            .copy_from_slice(&FADELOW_BYTES);
-        expected[0x34A2B..0x34A2D].copy_from_slice(&MEDIA_GATE_REPLACEMENT);
-        let patched=patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&expected),
-            EN_ES_IT_PROFILE).expect("EN/ES/IT six-byte patch");
-        assert_eq!(patched,expected);
-        let changed:Vec<_>=raw.iter().zip(&patched).enumerate()
-            .filter(|(_, (before,after))|before!=after).map(|(i,_)|i).collect();
-        assert_eq!(changed,vec![0x34A2B,0x34A2C,0x487AD,0x487AE,0x487AF,0x487B0]);
-        raw[0x34A2B]=0x90;
-        assert!(patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&expected),
-            EN_ES_IT_PROFILE).is_err());
-    }
-    #[test] fn alternate_fr_de_cd_requires_own_hash_and_exact_six_byte_sites(){
-        let variant=FR_DE_ALT_PROFILE;
-        assert_eq!(profile_from_hash(variant.original_hash),Some(variant));
-        assert_eq!(profile_from_hash(variant.patched_hash),Some(variant));
-        assert_ne!(variant.original_hash,FR_DE_PROFILE.original_hash);
-        assert_eq!(variant.target_va,EN_ES_IT_PROFILE.target_va);
-        assert_eq!(variant.target_offset,EN_ES_IT_PROFILE.target_offset);
-        assert_eq!(variant.media_gate,EN_ES_IT_PROFILE.media_gate);
-        // CD's PE32 has original bytes 17 b7 d1 38 and 33 c0 at these
-        // verified VA-to-file offsets. No third-party binary is embedded.
-        let mut raw=synthetic_pe();
-        raw[variant.target_offset..variant.target_offset+4].copy_from_slice(&ORIGINAL_BYTES);
-        raw[0x34A2B..0x34A2D].copy_from_slice(&MEDIA_GATE_ORIGINAL);
-        let mut expected=raw.clone();
-        expected[variant.target_offset..variant.target_offset+4].copy_from_slice(&FADELOW_BYTES);
-        expected[0x34A2B..0x34A2D].copy_from_slice(&MEDIA_GATE_REPLACEMENT);
-        let modified=patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&expected),variant)
-            .expect("six-byte variant patch");
-        assert_eq!(modified,expected);
-        assert_eq!(modified.iter().zip(raw.iter()).filter(|(a,b)|a!=b).count(),6);
-        assert!(patch_with_hashes_for(&raw,FR_DE_PROFILE.original_hash,FR_DE_PROFILE.patched_hash,variant).is_err());
-        raw[0x34A2B]=0x90;
-        assert!(patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&expected),variant).is_err());
-    }
-    #[test] fn legacy_en_es_it_fadelow_can_only_be_upgraded_from_verified_original(){
-        assert_eq!(legacy_fadelow_hash(EN_ES_IT_PROFILE),Some(EN_ES_IT_FADELOW_SHA256));
-        assert_eq!(legacy_fadelow_hash(US_PROFILE),Some(FADELOW_SHA256));
-        assert_eq!(legacy_fadelow_hash(FR_DE_PROFILE),Some(FR_DE_PREVIOUS_PATCHED_SHA256));
-        assert_ne!(EN_ES_IT_FADELOW_SHA256,EN_ES_IT_PROFILE.patched_hash);
-        assert_eq!(profile_from_hash(EN_ES_IT_FADELOW_SHA256),Some(EN_ES_IT_PROFILE));
+    #[test] fn historical_patch_hashes_are_edition_locked_and_migration_only() {
+        let old=[
+            (US_PROFILE,FADELOW_SHA256),
+            (US_PROFILE,US_PREVIOUS_PATCHED_SHA256),
+            (EN_ES_IT_PROFILE,EN_ES_IT_FADELOW_SHA256),
+            (EN_ES_IT_PROFILE,EN_ES_IT_PREVIOUS_PATCHED_SHA256),
+            (FR_DE_PROFILE,FR_DE_PREVIOUS_PATCHED_SHA256),
+            (FR_DE_ALT_PROFILE,FR_DE_ALT_PREVIOUS_PATCHED_SHA256),
+        ];
+        for (profile,hash) in old {
+            assert_eq!(profile_from_hash(hash),Some(profile));
+            assert_ne!(profile.patched_hash,hash);
+            for other in SUPPORTED_PROFILES {
+                assert_eq!(legacy_patch_description(other,hash).is_some(),other==profile);
+            }
+        }
+        // Earlier FR/DE FadeLow-only experimental hash remains ineligible.
         assert!(profile_from_hash("5373c7b24389556b7466932695e7e2d1076531105f9bb879749e783a64898d90").is_none());
-    }
-    #[test] fn fr_de_profile_requires_combined_fix() {
-        assert_eq!(FR_DE_PROFILE.media_gate, Some(MediaGate{va:0x4358BB,file_offset:0x34CBB}));
-        assert_eq!(FR_DE_PROFILE.media_probe_bypass,Some(MediaProbeBypass{va:0x435800,file_offset:0x34C00}));
-        assert_eq!(profile_from_hash(FR_DE_PREVIOUS_PATCHED_SHA256),Some(FR_DE_PROFILE));
-        assert_eq!(profile_from_hash(FR_DE_PROFILE.original_hash),Some(FR_DE_PROFILE));
-        assert_eq!(profile_from_hash(FR_DE_PROFILE.patched_hash),Some(FR_DE_PROFILE));
-        // The earlier FR/DE FadeLow-only candidate is NOT eligible.
-        assert!(profile_from_hash("5373c7b24389556b7466932695e7e2d1076531105f9bb879749e783a64898d90").is_none());
-    }
-    #[test] fn fr_de_synthetic_six_byte_patch_and_gate_rejection() {
-        let mut raw=synthetic_pe();
-        // Synthetic fixture maps section virtual 0x1000 to raw offset 0x400.
-        // Extend its original .text window to cover both mapped patch sites.
-        // Original verified file offsets map VA -> file offset by (VA - 0xC00).
-        raw[FR_DE_PROFILE.target_offset..FR_DE_PROFILE.target_offset+4].copy_from_slice(&ORIGINAL_BYTES);
-        raw[0x34CBB..0x34CBD].copy_from_slice(&MEDIA_GATE_ORIGINAL);
-        raw[0x34C00..0x34C06].copy_from_slice(&MEDIA_PROBE_ORIGINAL);
-        let mut wanted=raw.clone();
-        wanted[FR_DE_PROFILE.target_offset..FR_DE_PROFILE.target_offset+4].copy_from_slice(&FADELOW_BYTES);
-        wanted[0x34CBB..0x34CBD].copy_from_slice(&MEDIA_GATE_REPLACEMENT);
-        wanted[0x34C00..0x34C06].copy_from_slice(&MEDIA_PROBE_REPLACEMENT);
-        let result=patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&wanted),FR_DE_PROFILE)
-            .expect("six-byte FR/DE synthetic patch");
-        assert_eq!(result,wanted);
-        let changes:Vec<_>=raw.iter().zip(&result).enumerate()
-            .filter(|(_, (before,after))|before!=after).map(|(i,_)|i).collect();
-        assert_eq!(changes,vec![0x34C00,0x34C01,0x34C02,0x34C03,0x34C05,
-            0x34CBB,0x34CBC,0x48A6D,0x48A6E,0x48A6F,0x48A70]);
-        raw[0x34CBB]=0x90;
-        assert!(patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&wanted),FR_DE_PROFILE).is_err());
-        raw[0x34CBB]=MEDIA_GATE_ORIGINAL[0];
-        raw[0x34C00]=0x90;
-        assert!(patch_with_hashes_for(&raw,&sha256_hex(&raw),&sha256_hex(&wanted),FR_DE_PROFILE).is_err());
     }
     #[test] fn only_validated_profiles_are_eligible() {
         assert_eq!(profile_from_hash(ORIGINAL_SHA256),Some(US_PROFILE));

@@ -220,3 +220,47 @@ test, especially **instant New Game menu opening**, transition to play,
 videos, sound, input, return from Alt-Tab and clean exit. A build/CI
 success does not imply gameplay is validated. Other editions retain
 their existing patch paths until independent evidence warrants changing them.
+
+## December 25: extend the existing New Game drive-scan correction to all retail 3dfx editions
+
+The owner reproduced the profile-selector freeze using the EN/ES/IT 1.06
+installation (the December 24 installer audit identifies its previously
+supported six-byte EXE). December 25 runtime sessions show 8126 ms / 15 ms
+thread CPU and 2717 ms / 0 ms thread CPU outside Glide buffer swaps. These
+are consistent with the previously diagnosed Windows drive-enumeration
+stall, not proof of an identical call stack for the new sessions.
+
+The same scan routine was independently read-only disassembled in all
+four exact owner-supplied original PE32 files. The alternate FR/DE source
+was extracted from the owner's original ISO after independently verifying
+the ISO and EXE SHA-256, not inferred from the coincident EN/ES/IT offsets.
+Each function uses the same GetDiskFreeSpaceA import and the same loop and
+plain-return exits; each original prologue and PE .text mapping was
+validated. Extend the existing FR/DE search short-circuit to the other
+three known profiles, preserving the prior FadeLow and media-gate edits.
+The FR/DE retail target remains byte-identical to its prior corrected
+version. SHA-256 and changed-byte counts were independently computed
+in memory against all four originals.
+
+| Edition | Scan entry VA | Raw offset | Final SHA-256 |
+| --- | --- | --- | --- |
+| US 1.08 | 0x435760 | 0x34B60 | `6c4613bd1c725eceb1e2200e9aea6d88320cd631f14e7693a3c52db76a5dc88b` |
+| EN/ES/IT 1.06 | 0x435570 | 0x34970 | `9154b85fc483a4cf2e9db92c2841c8b2ac080b293bf23e224434026d4fe51cf1` |
+| FR/DE 1.06 | 0x435800 | 0x34C00 | `2a6051d3d48707ccda5368b7eda579fa6b4a118f9ede26831934c08c232c525e` |
+| Alternate FR/DE 1.06 | 0x435570 | 0x34970 | `aae6172cf68d8ab1ce4a28855ff0b4c0bb37a904bba0f3b851f25cd739e557da` |
+
+All four results preserve file size and change exactly eleven byte values
+across the three verified sites. The previous known six-byte hashes and
+already accepted FadeLow-only hashes stay eligible for explicit upgrade
+or restoration ONLY with a matching original backup. The normal verified
+launch remains read-only for invalid/old game EXEs; from the installation
+root, replace the launcher and run `ScorchedPlanetFix.exe --install-only`
+once. No reinstall, original media insertion or save migration is needed
+for an intact existing installation. Unknown or altered binaries stay
+rejected. Matrox, renderer pacing, gamepad configuration and the FPS
+overlay are unchanged.
+
+Validation pending: physical Windows test (open New Game repeatedly,
+start the first mission and confirm normal audio/video and input), then
+Wine and the other editions as available. Do not equate static similarity
+or a successful CI build with a confirmed gameplay fix.

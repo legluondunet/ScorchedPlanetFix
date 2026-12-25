@@ -42,7 +42,7 @@ ScorchedPlanetFix is a Windows x64 console installer, patcher, verifier and laun
 | Europe InstallKey 1.06 | French, German | ✅ | ✅ |
 | Europe alternate FR/DE ISO InstallKey 1.06 | French, German | ✅ | ✅ |
 
-All executable changes are specific to verified original SHA-256 fingerprints. See [edition support](docs/cd-editions.md).
+All executable changes are specific to verified original SHA-256 fingerprints. See [edition support](docs/cd-editions.md). The development build also eliminates the redundant blocking CD drive scan in all four hash-verified retail 3dfx executables. Existing installations with the former recognized patch must run `ScorchedPlanetFix.exe --install-only` once with an intact original `game/spvoodoo.exe.bak`; saves and personal settings are preserved. Gameplay validation is pending for the three newly covered variants.
 
 ## Installation and launch
 
