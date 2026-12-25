@@ -674,34 +674,42 @@ static void test_save_carousel(void){
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_menu_active&&save_nav.armed);
     unsigned moves=pointer_moves,left=save_left,right=save_right,ups=save_key_up,clicks=pointer_down;
+    /* Stick directions are synthetic, never carousel actions. */
     sample.lx=-32768;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==left&&save_right==right&&pointer_moves==++moves);
+    sample.lx=0;sample.rx=32767;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(pointer_moves==moves&&save_left==left&&save_right==right);
+    sample.rx=0;sample.buttons=SP_LEFT;rotation=0xffffffffu;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==++left&&save_key_up==++ups&&pointer_moves==moves);
     rotation=8;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==left);
-    rotation=0;fixture_now+=300;
+    rotation=0xfffffd69u;fixture_now+=300; /* real idle negative countdown */
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==++left&&save_key_up==++ups);
-    sample.lx=32767;fixture_now+=300;
+    sample.buttons=SP_LEFT|SP_RIGHT;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(save_right==++right&&save_key_up==++ups&&pointer_moves==moves);
-    sample.lx=0;sample.rx=32767;fixture_now+=300;
+    assert(save_left==left&&save_right==right);
+    /* Physical right D-pad independent even of opposing left stick. */
+    sample.buttons=SP_RIGHT;sample.lx=-32768;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(pointer_moves==++moves);
-    sample.rx=0;sample.buttons=SP_SOUTH;
+    assert(save_right==++right&&save_key_up==++ups&&pointer_moves==++moves);
+    sample.lx=0;sample.buttons=SP_SOUTH;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==++clicks);
-    sample.buttons=0;edit=1;sample.lx=-32768;fixture_now+=300;
+    sample.buttons=SP_LEFT;edit=1;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==left&&!save_nav.armed);
     edit=0;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==left); /* release required after editing */
-    sample.lx=0;sc_pad_session_outer_tick(fixture_window(),NULL);
-    sample.lx=-32768;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_LEFT;sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==++left&&save_key_up==++ups);
-    submenu=0xffffffffu;fixture_now+=300;
+    submenu=0xffffffffu;sample.lx=-32768;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(!save_menu_active&&save_left==left&&pointer_moves==++moves);
     sc_pad_session_stop(NULL);

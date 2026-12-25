@@ -482,16 +482,16 @@ state only when the independently discovered submenu address and three
 exact instruction anchors agree. Do not patch the executable, write the
 slot index, or implement another carousel animation.
 
-In that panel only, left-stick X emits one native left/right key pulse
-at a deliberate deflection; held input repeats at most every 250ms
-and only when the native animation is idle. Switching into the panel,
-entering name edit, losing focus or changing controller requires
-neutral before further rotation. Preserve a connected controller's
-right-stick pointer while in the panel, so Cross/A still clicks native
-GO/save/name controls and Circle/B keeps the existing native back action.
-The real mouse and keyboard remain available. On exit, the ordinary
-left-stick menu pointer returns. No change to gameplay controls, save
-data or thumbnail rendering. Set `SCORCHED_SAVE_CAROUSEL=0` for diagnostic
+In that panel only, physical D-pad left/right emits one native left/right
+key pulse; held input repeats at most every 250ms and only when the native
+animation is idle (its signed countdown is zero or negative). Switching
+into the panel, entering name edit, losing focus or changing controller
+requires neutral D-pad before further rotation. Opposite directions do
+not emit a command. The left-stick pointer remains consistent across all
+menus, including save/load. Cross/A clicks native GO/save/name controls
+and Circle/B keeps the existing native back action. The right stick does
+not move the menu pointer. The real mouse and keyboard remain available.
+No change to gameplay controls, save data or thumbnail rendering. Set `SCORCHED_SAVE_CAROUSEL=0` for diagnostic
 opt-out; no new visible INI option. Name entry using the physical
 keyboard is unchanged; controller-only naming is a separate next step.
 

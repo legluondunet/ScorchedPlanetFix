@@ -217,8 +217,9 @@ static unsigned sc_save_menu_context(ScPadReport report){
 }
 static unsigned sc_save_menu_ready(void){
     /* Native keyboard handler refuses transitions, ongoing animation and
-     * name entry. Use exactly the independently qualified state. */
-    return *save_edit==0u&&*save_slot<8u&&*save_rotation==0u&&
+     * name entry. Its signed countdown can continue below zero when idle,
+     * so the same signed <= 0 condition is required here. */
+    return *save_edit==0u&&*save_slot<8u&&(int32_t)*save_rotation<=0&&
         *save_open<=0x7fffffffu&&*save_close==0u;
 }
 
@@ -891,8 +892,8 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     }
     last_id=pad.id;last_armed=pad.state.armed;last_focus=foreground;
 }
-/* Only recognized menus own the cursor. The right stick remains a gameplay
- * control except in the separately qualified save/load panel. */
+/* Only recognized menus own the cursor. Consistent left-stick pointer
+ * routing includes the save/load panel. */
 static int pointer_step(int value){
     int sign=value<0?-1:1;
     int magnitude=value<0?-value:value;
@@ -1003,21 +1004,18 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     if(menu_rearm){save_nav=(ScSaveNav){0};return;}
     select_control_mode(1,report);
     if(context_menu()){
+        pointer_move(hwnd,report,pad.state.lx,pad.state.ly);
         if(save_panel){
-            /* The right stick keeps the original virtual pointer available
-             * for GO, rename, and save. Physical mouse remains untouched. */
-            pointer_move(hwnd,report,pad.state.rx,pad.state.ry);
+            /* Use only the physical D-pad; held includes synthesized stick
+             * directions, which must continue to control the pointer alone. */
             unsigned ready=sc_save_menu_ready()&&!escape&&!extra&&
                 !(GetAsyncKeyState(VK_LEFT)&0x8000)&&!(GetAsyncKeyState(VK_RIGHT)&0x8000);
-            int direction=sc_save_nav_step(&save_nav,pad.state.lx,*save_edit==0u,
+            int direction=sc_save_nav_step(&save_nav,pad.state.physical,*save_edit==0u,
                                            ready,GetTickCount());
             if(direction)queue_key(hwnd,direction<0?VK_LEFT:VK_RIGHT,
                 direction<0?0x014B0000u:0x014D0000u,
                 direction<0?"save_carousel_left":"save_carousel_right",report);
-        }else{
-            save_nav=(ScSaveNav){0};
-            pointer_move(hwnd,report,pad.state.lx,pad.state.ly);
-        }
+        }else save_nav=(ScSaveNav){0};
     }else save_nav=(ScSaveNav){0};
     if(hwnd!=escape_window||pad.id!=escape_owner)return;
     if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
