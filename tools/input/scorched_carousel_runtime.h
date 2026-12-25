@@ -17,6 +17,7 @@ typedef struct {
     ScGuideInit init;
     ScGuideKey key;
     ScGuideMouse mouse;
+    unsigned (*save_arrow_mouse)(float,float);
     ScKeyboardSave save_keyboard;
     volatile unsigned char *keymap;
     const volatile DWORD *menu_width,*menu_height;
@@ -216,6 +217,7 @@ static void sc_guide_edit_input(unsigned key){
     sc_guide_draw(1);
 }
 static DWORD WINAPI sc_guide_mouse(float x,float y,DWORD arg,DWORD arg2){
+    if(sc_status.save_arrow_mouse&&sc_status.save_arrow_mouse(x,y))return 0;
     if(sc_guide_is_active()&&sc_status.editor_enabled&&!sc_status.guide_device&&
        !*sc_status.transition_count&&(LONG)*sc_status.rotation_count<=0){
         const ScGuidePage *g=sc_guide_current_page();

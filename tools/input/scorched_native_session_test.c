@@ -674,44 +674,67 @@ static void test_save_carousel(void){
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_menu_active&&save_nav.armed);
     unsigned moves=pointer_moves,left=save_left,right=save_right,ups=save_key_up,clicks=pointer_down;
-    /* Stick directions are synthetic, never carousel actions. */
+    /* The left stick remains a pointer and the physical D-pad does
+     * not drive either carousel. */
     sample.lx=-32768;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==left&&save_right==right&&pointer_moves==++moves);
-    sample.lx=0;sample.rx=32767;fixture_now+=300;
+    sample.lx=0;sample.buttons=SP_RIGHT;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_moves==moves&&save_left==left&&save_right==right);
-    sample.rx=0;sample.buttons=SP_LEFT;rotation=0xffffffffu;fixture_now+=300;
+    sample.buttons=0;sample.rx=-32768;rotation=0xffffffffu;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==++left&&save_key_up==++ups&&pointer_moves==moves);
     rotation=8;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==left);
-    rotation=0xfffffd69u;fixture_now+=300; /* real idle negative countdown */
+    rotation=0xfffffd69u;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==++left&&save_key_up==++ups);
-    sample.buttons=SP_LEFT|SP_RIGHT;fixture_now+=300;
+    sample.rx=0;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
-    assert(save_left==left&&save_right==right);
-    /* Physical right D-pad independent even of opposing left stick. */
-    sample.buttons=SP_RIGHT;sample.lx=-32768;fixture_now+=300;
+    /* Independent pointer and carousel turn. */
+    sample.rx=32767;sample.lx=-32768;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_right==++right&&save_key_up==++ups&&pointer_moves==++moves);
-    sample.lx=0;sample.buttons=SP_SOUTH;
+    sample.rx=sample.lx=0;sample.buttons=SP_SOUTH;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==++clicks);
-    sample.buttons=SP_LEFT;edit=1;fixture_now+=300;
+    sample.buttons=0;sample.rx=-32768;edit=1;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==left&&!save_nav.armed);
     edit=0;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==left); /* release required after editing */
-    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
-    sample.buttons=SP_LEFT;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.rx=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.rx=-32768;sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(save_left==++left&&save_key_up==++ups);
     submenu=0xffffffffu;sample.lx=-32768;fixture_now+=300;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(!save_menu_active&&save_left==left&&pointer_moves==++moves);
+    /* Controls selector and its detail pages receive the same native
+     * left/right pulses, but not during keyboard remapping. */
+    DWORD page=0;
+    sc_status=(ScStatusRuntime){.submenu=&submenu,.page=&page,.rotation_count=&rotation,
+        .transition_count=&closing,.guide_enabled=1};
+    submenu=2;sample.lx=0;sample.rx=32767;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_right==right&&!controls_nav.armed);
+    sample.rx=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.rx=32767;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_right==++right&&save_key_up==++ups);
+    page=1;sc_status.guide_active=1;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_right==++right&&save_key_up==++ups);
+    sc_status.edit_action=SC_K_LEFT;sample.rx=-32768;fixture_now+=300;
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==left&&!controls_nav.armed);
+    sc_status.edit_action=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==left);
+    sample.rx=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.rx=-32768;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(save_left==++left&&save_key_up==++ups);
+    sc_status=(ScStatusRuntime){0};
     sc_pad_session_stop(NULL);
 }
 
@@ -798,6 +821,36 @@ static void WINAPI fixture_guide_blit(DWORD a,DWORD b,int c,int d,int e,int f,in
     (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;(void)i;
 }
 static DWORD WINAPI fixture_guide_mouse(float x,float y,DWORD a,DWORD b){(void)x;(void)y;(void)a;(void)b;return 99;}
+static unsigned arrow_calls,arrow_key,arrow_x,arrow_y;
+static void WINAPI fixture_save_font(const char *text,DWORD texture,int x,int y,unsigned style){
+    (void)text;(void)texture;(void)style;arrow_x=(unsigned)x;arrow_y=(unsigned)y;
+}
+static DWORD WINAPI fixture_save_key(DWORD key,DWORD modifiers,DWORD arg){
+    assert(!modifiers&&!arg);arrow_key=key;++arrow_calls;return 0;
+}
+static void test_save_arrows(void){
+    static uint16_t pixels[128u*128u];
+    DWORD h[5]={(DWORD)(uintptr_t)pixels,128,128,16,256};
+    DWORD submenu=1,edit=0,slot=3,rotation=0,opening=0,closing=0,width=640,height=480;
+    save_submenu=&submenu;save_edit=&edit;save_slot=&slot;save_rotation=&rotation;
+    save_open=&opening;save_close=&closing;save_name_font=fixture_save_font;save_arrow_report=NULL;
+    sc_status=(ScStatusRuntime){.mouse=fixture_guide_mouse,.key=fixture_save_key,
+        .save_arrow_mouse=sc_save_arrow_mouse,.menu_width=&width,.menu_height=&height};
+    sc_save_name_draw("7:TESTX",(DWORD)(uintptr_t)h,8,84,1);
+    assert(save_arrow_visible&&arrow_x==36&&arrow_y==84&&pixels[87u*128u]!=0);
+    assert(sc_guide_mouse(-.375f,.2f,0,0)==0&&arrow_calls==1&&arrow_key==VK_LEFT);
+    assert(sc_guide_mouse(.375f,.2f,0,0)==0&&arrow_calls==2&&arrow_key==VK_RIGHT);
+    rotation=8;
+    assert(sc_guide_mouse(.375f,.2f,0,0)==0&&arrow_calls==2);
+    assert(sc_guide_mouse(0,.2f,0,0)==99&&arrow_calls==2);
+    edit=1;sc_save_name_draw("7:TESTX",(DWORD)(uintptr_t)h,8,84,1);
+    assert(!save_arrow_visible&&arrow_x==8&&sc_guide_mouse(.375f,.2f,0,0)==99);
+    edit=0;h[3]=8;
+    sc_save_name_draw("7:TESTX",(DWORD)(uintptr_t)h,8,84,1);
+    assert(!save_arrow_visible&&sc_guide_mouse(.375f,.2f,0,0)==99);
+    sc_status=(ScStatusRuntime){0};save_submenu=NULL;
+    save_edit=save_slot=save_rotation=save_open=save_close=NULL;
+}
 static void test_keyboard_editor(void){
     static unsigned char map[SC_K_SIZE];
     static DWORD submenu=2,page=1,texture=0,background=0,transition=0,rotation=0,width=640,height=400;
@@ -908,6 +961,7 @@ int main(void){
     test_engine_screens();
     test_save_carousel();
     test_static_briefing();
+    test_save_arrows();
     test_keyboard_editor();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;

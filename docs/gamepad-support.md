@@ -479,24 +479,31 @@ and Matrox OEM) all dispatch the native left/right keyboard commands
 through submenu 1 to an eight-slot carousel with native rotation
 animation and wraparound. Bind the read-only edit/slot/animation/transition
 state only when the independently discovered submenu address and three
-exact instruction anchors agree. Do not patch the executable, write the
-slot index, or implement another carousel animation.
+exact instruction anchors agree. Do not write the slot index or implement another carousel animation.
+The later label hook is separate from the native rotation handler.
 
-In that panel only, physical D-pad left/right emits one native left/right
-key pulse; held input repeats at most every 250ms and only when the native
-animation is idle (its signed countdown is zero or negative). Switching
-into the panel, entering name edit, losing focus or changing controller
-requires neutral D-pad before further rotation. Opposite directions do
-not emit a command. The left-stick pointer remains consistent across all
-menus, including save/load. Cross/A clicks native GO/save/name controls
-and Circle/B keeps the existing native back action. The right stick does
-not move the menu pointer. The real mouse and keyboard remain available.
-No change to gameplay controls, save data or thumbnail rendering. Set `SCORCHED_SAVE_CAROUSEL=0` for diagnostic
-opt-out; no new visible INI option. Name entry using the physical
-keyboard is unchanged; controller-only naming is a separate next step.
+In the save/load panel the horizontal right stick emits native left/right
+key pulses, with 8000/16000 neutral/activation thresholds and a 250ms
+repeat interval. The same stick navigates the controls-device carousel
+and reference pages. The original signed idle animation gate is retained;
+entering either panel, editing, losing focus or changing controller
+requires neutral rearming. Left stick always moves the pointer, Cross/A
+clicks, and Circle/B keeps the existing back action. The physical D-pad
+no longer turns the carousels; gameplay mapping is unchanged.
 
-Portable tests exercise neutral gating, held repeat, busy animation,
-direction reversal and tick wrap. The native session fixture exercises
-the real input path with qualified-state substitutes, including pointer
-routing and name-edit exclusion. Real-game tests on both renderers
-remain necessary.
+The verified save-name font call in all three executable layouts centers
+the name between red clickable arrowheads, on the original 128x128
+16-bit menu texture. The shared qualified menu mouse dispatch handles
+arrow hit regions and invokes the original native key handler, never
+changes the selected slot directly. The original left-aligned text and
+blinking cursor are retained during name entry, when carousel input is
+disabled. When texture or call-site qualification fails, no custom
+arrow pixels or mouse dispatch are used. No save file, thumbnail,
+aspect ratio or gameplay data change. `SCORCHED_SAVE_CAROUSEL=0`
+remains a diagnostic opt-out for save carousel enhancements.
+
+Portable tests exercise repeat/neutral gating, hit bounds, symmetry
+and centered name. Native session fixtures exercise independent
+pointer/stick routing, controls selector and reference navigation,
+and exclusion during remapping. Physical verification on both
+renderers remains necessary. Controller-only naming remains separate.

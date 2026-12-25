@@ -57,6 +57,7 @@ unsigned sc_pad_session_visual_phase(void){
  * Independent of SDL input. The trial is enabled in the test build unless
  * explicitly disabled; installation is restricted to the verified root
  * menu before controls-model construction. Report even a disabled trial. */
+static void sc_save_menu_bind(const volatile DWORD *submenu,ScPadReport report);
 static void controls_menu_probe(ScPadReport report){
     static unsigned searched,active,last_device,last_page,last_row;
     static unsigned trial_requested,trial_attempted,trial_active,trial_wait_reported;
@@ -93,6 +94,7 @@ static void controls_menu_probe(ScPadReport report){
                 (unsigned)((uintptr_t)menu.row-(uintptr_t)exe),0);
             unsigned status=exe?sc_install_controls_carousel((unsigned char*)exe,menu.device,submenu,&pad,report):0u;
             trial_active=status==1u||status==3u;
+            if(trial_active)sc_save_menu_bind(submenu,report);
             report(trial_active?"controls_carousel_installed":"controls_carousel_unavailable",status,0,0,0);
         }else if(!trial_wait_reported){
             trial_wait_reported=1;
@@ -154,9 +156,83 @@ static const ScSaveMenuProfile sc_save_menu_profiles[]={
 };
 static const volatile DWORD *save_edit,*save_slot,*save_rotation,*save_open,*save_close;
 static unsigned save_menu_checked,save_menu_active,save_menu_last_slot=8u,save_menu_reports;
-static ScSaveNav save_nav;
-static void sc_save_menu_bind(ScPadReport report){
-    if(save_menu_checked||!engine_submenu)return;
+static ScSaveNav save_nav,controls_nav;
+static const volatile DWORD *save_submenu;
+static ScStatusFont save_name_font;
+static unsigned save_arrow_visible,save_arrow_reported;
+static ScPadReport save_arrow_report;
+static unsigned sc_save_menu_ready(void);
+static unsigned sc_save_memory(DWORD address,unsigned bytes,unsigned write){
+    MEMORY_BASIC_INFORMATION m;
+    uintptr_t a=(uintptr_t)address;
+    if(!address||VirtualQuery((void*)a,&m,sizeof(m))!=sizeof(m)||m.State!=MEM_COMMIT||
+       a<(uintptr_t)m.BaseAddress||a-(uintptr_t)m.BaseAddress>m.RegionSize||
+       m.RegionSize-(a-(uintptr_t)m.BaseAddress)<bytes)return 0;
+    if(m.Protect==PAGE_READWRITE||m.Protect==PAGE_WRITECOPY)return 1;
+    return !write&&m.Protect==PAGE_READONLY;
+}
+/* This callsite exclusively redraws the save name after clearing its
+ * native row. Do not shift the native blinking cursor in name-edit mode. */
+static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,unsigned style){
+    save_arrow_visible=0;
+    if(save_submenu&&*save_submenu==1u&&save_edit&&!*save_edit&&x==8&&y==84&&style==1u){
+        const DWORD *h=(const DWORD*)(uintptr_t)texture;
+        x=sc_save_name_x(text);
+        if(sc_save_memory(texture,20u,0)&&h[1]==128u&&h[2]==128u&&h[3]==16u&&h[4]==256u&&
+           !(h[0]&1u)&&sc_save_memory(h[0],32768u,1)){
+            sc_save_arrow_pixels((uint16_t*)(uintptr_t)h[0]);
+            save_arrow_visible=1;
+        }
+        if(save_arrow_report&&!save_arrow_reported){
+            save_arrow_reported=1;
+            save_arrow_report(save_arrow_visible?"save_arrows_drawn":"save_arrows_texture_unavailable",
+                              texture,0,0,0);
+        }
+    }
+    save_name_font(text,texture,x,y,style);
+}
+static unsigned sc_save_arrow_mouse(float x,float y){
+    if(!save_submenu||*save_submenu!=1u||!save_arrow_visible||!save_edit||*save_edit)return 0;
+    int direction=sc_save_arrow_hit(x,y,*sc_status.menu_width,*sc_status.menu_height);
+    if(!direction)return 0;
+    /* Native mouse handler must not see the arrow click as a name edit.
+     * Busy arrows consume the click without changing the selected slot. */
+    if(sc_save_menu_ready()){
+        sc_status.key(direction<0?VK_LEFT:VK_RIGHT,0,0);
+        if(save_arrow_report)save_arrow_report(direction<0?"save_arrow_mouse_left":"save_arrow_mouse_right",
+                                              *save_slot,0,0,0);
+    }
+    return 1;
+}
+static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
+    static const ScSaveAnchor sites[]={
+        {0x42f64e,19u,"\x8b\x0d\x20\x35\x4c\x00\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\xcf\x17\x00\x00"},
+        {0x42f7a7,19u,"\x8b\x0d\x50\x35\x4c\x00\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\x36\x18\x00\x00"},
+        {0x44cd97,20u,"\x8b\x0d\x60\xd7\x4c\x00\x90\x6a\x01\x6a\x54\x6a\x08\x51\x52\xe8\xe5\x14\x00\x00"}
+    };
+    if(!sc_status.editor_enabled||!sc_status.key||!sc_status.menu_width||!sc_status.menu_height)return;
+    const ScSaveAnchor *s=sites+i;
+    unsigned char *b=sc_game_range(base,size,s->address-0x400000u,s->size);
+    if(!b)return;
+    for(unsigned j=0;j<s->size;j++)if(b[j]!=(unsigned char)s->bytes[j])return;
+    unsigned char *call=b+s->size-5u;
+    uint32_t target=(uint32_t)(uintptr_t)(call+5)+sc_carousel_read(call+1,4);
+    if(target!=(uint32_t)(uintptr_t)sc_status.font)return;
+    DWORD protection,ignored;
+    if(!VirtualProtect(call,5,PAGE_EXECUTE_READWRITE,&protection))return;
+    save_name_font=sc_status.font;save_arrow_report=report;
+    sc_carousel_write(call+1,4,(uint32_t)(uintptr_t)&sc_save_name_draw-(uint32_t)(uintptr_t)(call+5));
+    if(!FlushInstructionCache(GetCurrentProcess(),call,5)){
+        sc_carousel_write(call+1,4,sc_carousel_read((const unsigned char*)s->bytes+s->size-4u,4));
+        (void)FlushInstructionCache(GetCurrentProcess(),call,5);
+    }else{
+        sc_status.save_arrow_mouse=sc_save_arrow_mouse;
+        if(report)report("save_arrows_installed",i,0,0,0);
+    }
+    (void)VirtualProtect(call,5,protection,&ignored);
+}
+static void sc_save_menu_bind(const volatile DWORD *submenu,ScPadReport report){
+    if(save_menu_checked||!submenu)return;
     save_menu_checked=1;
     unsigned char *base=(unsigned char*)GetModuleHandleW(NULL);
     if((uintptr_t)base!=0x400000u)return;
@@ -172,7 +248,7 @@ static void sc_save_menu_bind(ScPadReport report){
     if(GetEnvironmentVariableW(L"SCORCHED_SAVE_CAROUSEL",override,4)==1u&&override[0]==L'0')return;
     for(unsigned i=0;i<sizeof(sc_save_menu_profiles)/sizeof(sc_save_menu_profiles[0]);i++){
         const ScSaveMenuProfile *p=sc_save_menu_profiles+i;
-        if((uintptr_t)engine_submenu!=p->submenu)continue;
+        if((uintptr_t)submenu!=p->submenu)continue;
         unsigned matched=1;
         for(unsigned j=0;j<3u;j++){
             const ScSaveAnchor *a=p->anchor+j;
@@ -189,7 +265,8 @@ static void sc_save_menu_bind(ScPadReport report){
         const volatile DWORD *o=sc_game_range(base,size,p->submenu-12u-0x400000u,4);
         const volatile DWORD *c=sc_game_range(base,size,p->submenu-4u-0x400000u,4);
         if(!e||!s||!r||!o||!c)continue;
-        save_edit=e;save_slot=s;save_rotation=r;save_open=o;save_close=c;
+        save_edit=e;save_slot=s;save_rotation=r;save_open=o;save_close=c;save_submenu=submenu;
+        sc_save_install_arrows(base,size,i,report);
         if(report)report("save_carousel_bound",i,0,0,0);
         return;
     }
@@ -198,7 +275,7 @@ static void sc_save_menu_bind(ScPadReport report){
 static unsigned sc_save_menu_context(ScPadReport report){
     unsigned active=context_menu()&&engine_state&&engine_submenu&&
         *engine_state==0u&&*engine_submenu==1u;
-    if(active)sc_save_menu_bind(report);
+    if(active)sc_save_menu_bind(engine_submenu,report);
     active=active&&save_edit&&save_slot&&save_rotation&&save_open&&save_close;
     if(active!=save_menu_active){
         save_menu_active=active;
@@ -863,7 +940,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     unsigned usable=foreground&&pad.state.armed&&native_route_active&&binding_live;
     if(!usable||layout_owner!=pad.id||layout_window!=hwnd){
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};
-        save_nav=(ScSaveNav){0};
+        save_nav=controls_nav=(ScSaveNav){0};
         layout_owner=pad.id;layout_window=hwnd;
     }
     if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
@@ -999,24 +1076,30 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     unsigned save_panel=sc_save_menu_context(report);
     if(!native_route_active||!binding_live||!pad.state.armed||!hwnd||
        GetForegroundWindow()!=hwnd||IsIconic(hwnd)){
-        pointer_tick=0;save_nav=(ScSaveNav){0};return;
+        pointer_tick=0;save_nav=controls_nav=(ScSaveNav){0};return;
     }
-    if(menu_rearm){save_nav=(ScSaveNav){0};return;}
+    if(menu_rearm){save_nav=controls_nav=(ScSaveNav){0};return;}
     select_control_mode(1,report);
     if(context_menu()){
         pointer_move(hwnd,report,pad.state.lx,pad.state.ly);
         if(save_panel){
-            /* Use only the physical D-pad; held includes synthesized stick
-             * directions, which must continue to control the pointer alone. */
+            /* Keep the left stick exclusively on the mouse pointer. */
             unsigned ready=sc_save_menu_ready()&&!escape&&!extra&&
                 !(GetAsyncKeyState(VK_LEFT)&0x8000)&&!(GetAsyncKeyState(VK_RIGHT)&0x8000);
-            int direction=sc_save_nav_step(&save_nav,pad.state.physical,*save_edit==0u,
+            int direction=sc_save_nav_step(&save_nav,pad.state.rx,*save_edit==0u,
                                            ready,GetTickCount());
             if(direction)queue_key(hwnd,direction<0?VK_LEFT:VK_RIGHT,
                 direction<0?0x014B0000u:0x014D0000u,
                 direction<0?"save_carousel_left":"save_carousel_right",report);
         }else save_nav=(ScSaveNav){0};
-    }else save_nav=(ScSaveNav){0};
+        unsigned controls=sc_status.guide_enabled&&(sc_status_is_root()||sc_guide_is_active())&&
+                          !sc_status.edit_action;
+        unsigned ready=controls&&!*sc_status.transition_count&&(LONG)*sc_status.rotation_count<=0&&
+            !escape&&!extra&&!(GetAsyncKeyState(VK_LEFT)&0x8000)&&!(GetAsyncKeyState(VK_RIGHT)&0x8000);
+        int turn=sc_save_nav_step(&controls_nav,pad.state.rx,controls,ready,GetTickCount());
+        if(turn)queue_key(hwnd,turn<0?VK_LEFT:VK_RIGHT,turn<0?0x014B0000u:0x014D0000u,
+                          turn<0?"controls_carousel_stick_left":"controls_carousel_stick_right",report);
+    }else save_nav=controls_nav=(ScSaveNav){0};
     if(hwnd!=escape_window||pad.id!=escape_owner)return;
     if(escape)queue_key(hwnd,VK_ESCAPE,0x00010000u,"escape_queued",report);
     if(extra&SP_EAST){
@@ -1312,7 +1395,8 @@ void sc_pad_session_stop(ScPadReport report){
     menu_active=menu_hits=menu_rearm=menu_reports=intro_ended=0;
     engine_state=engine_submenu=NULL;engine_phase=5u;phase_reports=0;
     save_edit=save_slot=save_rotation=save_open=save_close=NULL;
-    save_menu_checked=save_menu_active=save_menu_reports=0;save_menu_last_slot=8u;save_nav=(ScSaveNav){0};
+    save_menu_checked=save_menu_active=save_menu_reports=0;save_menu_last_slot=8u;save_nav=controls_nav=(ScSaveNav){0};
+    save_submenu=NULL;save_arrow_visible=save_arrow_reported=0;
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
