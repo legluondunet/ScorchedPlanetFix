@@ -268,6 +268,144 @@ static void sc_physics_probe(ScPadReport report){
         report(kind,++sc_phys_sequence,pad.id,pad.state.held,last_focus);
 }
 
+/* Opt-in cadence experiment for the *normal* mission update dispatch.
+ * The native timer and absolute game clock still run each render iteration.
+ * Only the phase-2 call to the world updater is coalesced. The previous
+ * elapsed time is included in the next update, and the renderer sees the
+ * real per-frame delta again afterwards. No global clock rewrite. */
+typedef struct {
+    DWORD dispatch,callee,pause_site,pause,clock,phase,demo,record;
+} ScCadenceProfile;
+static const ScCadenceProfile sc_cadence_profiles[]={
+    {0x35f71,0xfa00,0xfc52,0x13bc70,0x17bc30,0x137e80,0x128d34,0x13bc90},
+    {0x36201,0xfb30,0xfd82,0x13bca0,0x17bc60,0x137eb0,0x128d64,0x13bcc0}
+};
+typedef void (WINAPI *ScWorldUpdate)(DWORD);
+static ScWorldUpdate sc_cadence_original;
+static const ScCadenceProfile *sc_cadence_profile;
+static volatile float *sc_cadence_delta;
+static unsigned sc_cadence_checked,sc_cadence_installed;
+static unsigned sc_cadence_calls,sc_cadence_skips,sc_cadence_merges,sc_cadence_bypasses;
+static float sc_cadence_pending,sc_cadence_max;
+static double sc_cadence_previous_clock;
+static unsigned sc_cadence_clock_valid;
+static DWORD sc_cadence_last_report;
+/* Keep the verified ~45 FPS native path unchanged. At 60 FPS the two
+ * successive ~0.20 normalized ticks yield one ~0.40 world update.
+ * No tick-rate target is enforced on slow systems; only short steps are
+ * combined. Returns zero to defer, one to run, two to bypass. */
+static unsigned sc_cadence_step(float delta,int eligible,float *pending,float *step){
+    *step=delta;
+    if(!eligible||!(delta>0.0f&&delta<=8.0f)){
+        *pending=0.0f;return 2;
+    }
+    float total=delta+*pending;
+    if(total<0.25f){*pending=total;return 0;}
+    *pending=0.0f;
+    if(total>8.0f)return 2;
+    *step=total;return 1;
+}
+static void WINAPI sc_cadence_update(DWORD arg){
+    const DWORD image=0x400000u;
+    const ScCadenceProfile *p=sc_cadence_profile;
+    volatile double *clock=(volatile double*)(uintptr_t)(image+p->clock);
+    float delta=*sc_cadence_delta,step;
+    double now=*clock;
+    int eligible=arg==1u&&*(const volatile DWORD*)(uintptr_t)(image+p->phase)==2u&&
+        !*(const volatile unsigned char*)(uintptr_t)(image+p->pause)&&
+        !*(const volatile DWORD*)(uintptr_t)(image+p->demo)&&
+        !*(const volatile DWORD*)(uintptr_t)(image+p->record);
+    /* Detect clock rewinds, level resets, and unobserved native updates.
+     * A pending fraction is never carried across an unrelated world. */
+    if(sc_cadence_clock_valid){
+        double jump=now-sc_cadence_previous_clock-(double)delta;
+        if(!(jump>=-0.01&&jump<=0.01))sc_cadence_pending=0.0f;
+    }
+    sc_cadence_calls++;
+    unsigned action=sc_cadence_step(delta,eligible,&sc_cadence_pending,&step);
+    if(!action)sc_cadence_skips++;
+    else if(action==2u){
+        sc_cadence_bypasses++;
+        sc_cadence_original(arg);
+    }else{
+        if(step!=delta){
+            sc_cadence_merges++;
+            *sc_cadence_delta=step;
+            sc_cadence_original(arg);
+            *sc_cadence_delta=delta;
+        }else sc_cadence_original(arg);
+        if(step>sc_cadence_max)sc_cadence_max=step;
+    }
+    sc_cadence_previous_clock=*clock;
+    sc_cadence_clock_valid=eligible;
+}
+static unsigned sc_cadence_install(const ScPhysicsProfile *phys){
+    if(!phys)return 0;
+    const DWORD image=0x400000u;
+    unsigned idx=(unsigned)(phys-sc_phys_profiles);
+    if(idx>=sizeof(sc_cadence_profiles)/sizeof(sc_cadence_profiles[0]))return 0;
+    const ScCadenceProfile *p=&sc_cadence_profiles[idx];
+    unsigned char dispatch[55],callee[12],pause[8],table[4];
+    /* The complete dispatch sequence proves that the native clock has
+     * already advanced, case 2 selects this exact call, and it is stdcall. */
+    if(!sc_phys_read(image+p->dispatch-42,dispatch,sizeof(dispatch))||
+       !sc_phys_read(image+p->callee,callee,sizeof(callee))||
+       !sc_phys_read(image+p->pause_site,pause,sizeof(pause)))return 0;
+    if(memcmp(dispatch,"\xd9\x05",2)||sc_game_u32(dispatch+2)!=image+phys->delta||
+       memcmp(dispatch+6,"\xdc\x05",2)||sc_game_u32(dispatch+8)!=image+p->clock||
+       dispatch[12]!=0xa1||sc_game_u32(dispatch+13)!=image+p->phase||
+       memcmp(dispatch+17,"\x83\xf8\x04\x77\x24\xdd\x1d",7)||
+       sc_game_u32(dispatch+24)!=image+p->clock||
+       memcmp(dispatch+28,"\xff\x24\x85",3)||
+       !sc_phys_read(sc_game_u32(dispatch+31)+8u,table,sizeof(table))||
+       sc_game_u32(table)!=image+p->dispatch-2u||
+       memcmp(dispatch+40,"\x6a\x01\xe8",3)||
+       sc_game_u32(dispatch+43)!=(DWORD)(p->callee-p->dispatch-5u)||
+       dispatch[47]!=0xc3||
+       memcmp(callee,"\x81\xec\x0c\x04\x00\x00\x53\x56\x57\x33\xdb\x55",12)||
+       memcmp(pause,"\x38\x1d",2)||sc_game_u32(pause+2)!=image+p->pause||
+       memcmp(pause+6,"\x0f\x84",2))return 0;
+    /* Reuse the game's verified-image code-edit transaction: replace only
+     * the 4-byte displacement of the CALL, not its opcode or callee. */
+    unsigned char *site=(unsigned char*)(uintptr_t)(image+p->dispatch+1u);
+    ScCarouselPlan plan={0};
+    plan.count=1;
+    plan.patch[0].length=4;
+    plan.patch[0].before=sc_game_u32(dispatch+43);
+    plan.patch[0].after=(DWORD)((uintptr_t)sc_cadence_update-(image+p->dispatch+5u));
+    sc_cadence_profile=p;
+    sc_cadence_delta=(volatile float*)(uintptr_t)(image+phys->delta);
+    sc_cadence_original=(ScWorldUpdate)(uintptr_t)(image+p->callee);
+    return sc_apply_carousel_plan((unsigned char*)(uintptr_t)image,site,4,&plan);
+}
+static void sc_cadence_outer(ScPadReport report){
+    if(!sc_cadence_checked){
+        wchar_t trial[4]={0};
+        sc_cadence_checked=1;
+        if(GetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",trial,4)==1u&&trial[0]==L'1'){
+            unsigned result=sc_cadence_install(sc_phys_bind());
+            sc_cadence_installed=result==1u||result==3u;
+            if(report)report(sc_cadence_installed?"physics_cadence_installed":"physics_cadence_unsupported",
+                             result,0,0,0);
+        }
+    }
+    if(!sc_cadence_installed)return;
+    if(sc_pad_session_visual_phase()!=2u){
+        sc_cadence_pending=0.0f;sc_cadence_clock_valid=0;
+    }
+    DWORD now=GetTickCount();
+    if(report&&sc_cadence_calls&&(DWORD)(now-sc_cadence_last_report)>=1000u){
+        char kind[192];
+        DWORD maxbits;
+        memcpy(&maxbits,&sc_cadence_max,4);
+        int n=snprintf(kind,sizeof(kind),"physics_cadence calls=%u skipped=%u merged=%u bypassed=%u max_dt=%08x",
+                       sc_cadence_calls,sc_cadence_skips,sc_cadence_merges,sc_cadence_bypasses,(unsigned)maxbits);
+        if(n>0&&(unsigned)n<sizeof(kind))report(kind,0,0,0,0);
+        sc_cadence_calls=sc_cadence_skips=sc_cadence_merges=sc_cadence_bypasses=0;
+        sc_cadence_max=0.0f;sc_cadence_last_report=now;
+    }
+}
+
 #endif /* SCORCHED_NO_PHYSICS_PROBE */
 
 void sc_pad_session_begin(ScPadReport report){
@@ -493,6 +631,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     controls_menu_probe(report);
     sc_pad_session_tick(window,report);
     #ifndef SCORCHED_NO_PHYSICS_PROBE
+    sc_cadence_outer(report);
     sc_physics_probe(report);
     #endif
     /* Let the native caller see the neutral release before restoring the

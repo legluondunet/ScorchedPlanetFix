@@ -521,3 +521,47 @@ Local harness checks confirmed both examined language layouts and the
 alternate EN/ES/IT executable, rejection of Matrox and mutated command
 anchors, sample rate limiting and opt-in behavior. Actual Windows/Wine
 runtime behavior is still to be verified.
+
+## Short world-update cadence trial (2026-12-25)
+
+Same build A/B, 1.06, no atmosphere correction. Full level 1 at 30 FPS
+(29.73 measured) passes even on slopes; the 60 FPS run (58.68 measured)
+is abandoned because ground movement, birds and bonus positions are
+abnormal. Normalized ground delta medians 0.4028 vs 0.2039. The bottom
+quartile of observed horizontal speed under held acceleration with fresh
+native polls is 0.473 vs 0.0745 game units/second; native control gates
+remain clear. This is observational (different driving routes).
+The ground integration loop truncates delta * 8.333333 to an integer,
+so at these medians it uses three vs one integration passes. That
+could explain a ground-specific discontinuity, but is not enough to
+explain the other entities or prove the cause.
+
+Trial: opt in with `SCORCHED_PHYSICS_CADENCE=1`. The two verified 3dfx
+layouts have a phase-2 native world dispatch after elapsed-time
+calculation and absolute clock advancement. Coalesce only normalized
+positive steps below 0.25 (approximately 20.83 ms); run the original
+world update once the accumulated step reaches that threshold. At a
+steady 60 FPS this results in approximately 30 world updates per
+second using the original total elapsed time, not a doubled clock or
+a 30 FPS rendering cap. At 30 or 45 FPS ordinarily no coalescing.
+Restore the original frame delta when returning. Do not change the
+native timer, absolute time, menu/video path, existing FPS cap, Glide
+state, atmosphere, input mapping, or disk executable. Bypass replay/
+recording, pause and non-mission paths; discard pending fractional time
+on detected clock reset or phase transition. The patch checks the
+existing physics anchors, exact dispatcher and case-2 table entry,
+callee prologue and native pause guard before changing only the CALL
+displacement in the loaded image. Matrox is excluded. Logging records
+`physics_cadence_installed` and per-second calls, skipped, merged,
+bypassed and max normalized step in IEEE-754 hex. Also keep
+`SCORCHED_PHYSICS_PROBE=1` for direct comparison.
+
+With FPSLimit=60, EnhancedAtmosphere=0 and unchanged native gamepad and
+automatic LFB scan, test 1–2 minutes of the same first mission: ground
+slopes, steering, takeoff/landing, birds, falling bonus objects, HUD
+and mission timer. Stop immediately on regressions. Use
+`Remove-Item Env:SCORCHED_PHYSICS_CADENCE -ErrorAction SilentlyContinue`
+before launching to revert to ordinary simulation. This is a
+diagnostic isolation of simulation cadence, not a final fix: object
+motion may still update at about 30Hz with 60Hz display, and short
+input transitions and HUD behavior must be checked.
