@@ -924,6 +924,43 @@ static void test_save_arrows(void){
     sc_status=(ScStatusRuntime){0};save_models=(ScSaveModels){0};save_submenu=NULL;
     save_edit=save_slot=save_rotation=save_open=save_close=NULL;
 }
+static unsigned vk_clears,vk_font_calls,vk_markers;
+static void WINAPI fixture_vk_font(const char *text,DWORD texture,int x,int y,unsigned style){
+    assert(texture==0&&x>=0&&x<128&&y>=0&&y<128&&style==1);
+    ++vk_font_calls;
+    if(text[0]=='>'&&!text[1])++vk_markers;
+}
+static void WINAPI fixture_vk_blit(DWORD source,DWORD dest,int a,int b,int c,int d,int w,int h,unsigned style){
+    assert(source==0&&dest==0&&a==c&&b==d&&a==0&&w==128&&!style);
+    assert((b==0&&h==84)||(b==92&&h==36));
+    ++vk_clears;
+}
+static void test_save_keyboard(void){
+    DWORD submenu=1,edit=1,width=640,height=480,background=0;
+    const char *language="KEYBOARD";
+    save_submenu=&submenu;save_edit=&edit;save_vk_installed=1;
+    save_vk=(ScSaveKeyboard){0};save_vk.active=1;
+    save_name_font=fixture_vk_font;save_models.draw=fixture_model_draw;
+    sc_status=(ScStatusRuntime){.font=fixture_vk_font,.blit=fixture_vk_blit,
+        .background=&background,.keyboard=&language,.key=fixture_save_key,
+        .mouse=fixture_guide_mouse,.save_arrow_mouse=sc_save_arrow_mouse,.menu_width=&width,.menu_height=&height};
+    model_draws=0;
+    assert(sc_save_draw_models(10)==10&&sc_save_vk_clump(10)==10&&!model_draws);
+    sc_save_name_draw("1:TEST",0,8,84,1);
+    assert(save_vk_painted&&vk_clears==2&&vk_markers==1&&vk_font_calls==44);
+    sc_save_name_draw("1:TEST",0,8,84,1);
+    assert(vk_clears==2&&vk_font_calls==45);
+    unsigned old=arrow_calls;
+    assert(sc_guide_mouse(-.25f,-.35f,0,0)==0&&arrow_calls==old+1&&arrow_key=='A');
+    assert(sc_guide_mouse(.1f,.28f,0,0)==0&&arrow_calls==old+2&&arrow_key==13);
+    sc_save_name_draw("1:TEST",0,8,84,1);
+    assert(vk_clears==4&&vk_markers==2);
+    edit=0;sc_save_name_draw("1:TEST",0,8,84,1);
+    assert(!save_vk_painted&&vk_clears==6&&sc_save_vk_clump(10)==110&&model_draws==1);
+    assert(sc_guide_mouse(0,0,0,0)==99);
+    sc_save_vk_reset();save_vk_installed=0;save_submenu=save_edit=NULL;
+    save_models=(ScSaveModels){0};sc_status=(ScStatusRuntime){0};
+}
 static void test_keyboard_editor(void){
     static unsigned char map[SC_K_SIZE];
     static DWORD submenu=2,page=1,texture=0,background=0,transition=0,rotation=0,width=640,height=400;
@@ -1035,6 +1072,7 @@ int main(void){
     test_save_carousel();
     test_static_briefing();
     test_save_arrows();
+    test_save_keyboard();
     test_keyboard_editor();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;

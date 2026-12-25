@@ -514,3 +514,29 @@ and centered name. Native session fixtures exercise independent
 pointer/stick routing, controls selector and reference navigation,
 and exclusion during remapping. Physical verification on both
 renderers remains necessary. Controller-only naming remains separate.
+
+
+## Controller save-name keyboard
+
+When a recognized controller is active and the original save-name field
+enters edit mode, a virtual keyboard temporarily replaces the carousel
+cards, not the native save dialog or file format. Select a save slot with
+the right stick, move the left-stick pointer over the native save button,
+and press Cross/A. Physical keyboard input continues using the original
+key handler, including its 12-character upper-case alphanumeric/space
+limit. Without a controller, the original editor is unchanged.
+
+- Right stick or physical D-pad: select a letter, digit or editing operation.
+- Cross/A: enter the highlighted key.
+- Square/X: backspace.
+- L1/LB: space.
+- Triangle/Y: confirm the name and save (native Enter).
+- Circle/B or Options/Start: cancel (native Escape).
+- Mouse: click any virtual key or the cancel operation.
+
+Input must return to neutral after opening, focus loss or controller
+change, so the click that opens the editor cannot insert a letter.
+The native save/restore function handles all file IO and thumbnails.
+The virtual keyboard hooks are installed only after exact callsite and
+target verification for the EN/ES/IT and FR/DE Glide and Matrox layouts.
+No gameplay bindings change. Physical testing is required on both renderers.

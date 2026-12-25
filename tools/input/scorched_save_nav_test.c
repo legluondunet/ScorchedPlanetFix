@@ -42,6 +42,39 @@ int main(void){
     assert(sc_save_arrow_hit(.40f,.2f,640,480)==0);
     assert(sc_save_arrow_hit(.36f,.30f,640,480)==0);
     assert(sc_save_arrow_hit(.375f,.2f,800,600)==0);
+    ScSaveKeyboard k={0};
+    k.active=1;
+    assert(!sc_save_vk_step(&k,0,0,SP_SOUTH,SP_SOUTH,0,0)&&!k.armed);
+    assert(!sc_save_vk_step(&k,16000,0,0,0,0,1)&&!k.armed);
+    assert(!sc_save_vk_step(&k,0,0,0,0,0,2)&&k.armed);
+    assert(sc_save_vk_step(&k,0,0,SP_SOUTH,SP_SOUTH,0,3)=='A');
+    assert(!sc_save_vk_step(&k,20000,0,0,0,0,4)&&k.selected==1);
+    assert(!sc_save_vk_step(&k,20000,0,0,0,0,223)&&k.selected==1);
+    assert(!sc_save_vk_step(&k,20000,0,0,0,0,224)&&k.selected==2);
+    assert(!sc_save_vk_step(&k,0,0,SP_DOWN,0,0,225)&&k.selected==8);
+    assert(!sc_save_vk_step(&k,0,0,0,0,0,226));
+    assert(!sc_save_vk_step(&k,0,0,SP_LEFT,0,0,227)&&k.selected==7);
+    assert(sc_save_vk_step(&k,0,0,SP_WEST,SP_WEST,0,228)==8);
+    assert(sc_save_vk_step(&k,0,0,SP_LB,SP_LB,0,229)==32);
+    assert(sc_save_vk_step(&k,0,0,SP_NORTH,SP_NORTH,0,230)==13);
+    assert(sc_save_vk_step(&k,0,0,SP_EAST,SP_EAST,0,231)==27);
+    assert(sc_save_vk_step(&k,0,0,0,0,1,232)==27);
+    k.selected=5;sc_save_vk_move(&k,1);assert(k.selected==0);
+    sc_save_vk_move(&k,-2);assert(k.selected==SC_VK_SPACE);
+    sc_save_vk_move(&k,-1);assert(k.selected==SC_VK_CANCEL);
+    sc_save_vk_move(&k,2);assert(k.selected==3);
+    k.selected=35;sc_save_vk_move(&k,2);assert(k.selected==SC_VK_CANCEL);
+    for(unsigned i=0;i<36u;i++){
+        float tx=24.0f+16.0f*(i%6u),ty=20.0f+11.0f*(i/6u);
+        assert(sc_save_vk_hit((tx-64.0f)/160.0f,(ty-64.0f)/120.0f,640,480)==(int)i);
+        assert(sc_save_vk_key(i)==(unsigned)(i<26?'A'+i:'0'+i-26));
+    }
+    for(unsigned i=0;i<4u;i++)
+        assert(sc_save_vk_hit((16.0f+32.0f*i-64.0f)/160.0f,(98.0f-64.0f)/120.0f,640,480)==(int)(SC_VK_SPACE+i));
+    assert(sc_save_vk_hit(0,(86.0f-64.0f)/120.0f,640,480)==-1);
+    assert(sc_save_vk_hit(-.3375f,-.5f,640,480)==SC_VK_CANCEL);
+    assert(sc_save_vk_hit(0,0,800,600)==-1);
+    puts("SCORCHED_SAVE_KEYBOARD_PASS entry, navigation, repeat, keys, hit targets");
     puts("SCORCHED_SAVE_NAV_PASS neutral, busy animation, repeat, reversal, wrap, focus, centered name, arrows");
     return 0;
 }

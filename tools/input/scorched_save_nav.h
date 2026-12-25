@@ -2,6 +2,7 @@
 #ifndef SCORCHED_SAVE_NAV_H
 #define SCORCHED_SAVE_NAV_H
 #include <stdint.h>
+#include "scorched_pad.h"
 
 typedef struct {
     unsigned armed;
@@ -48,5 +49,82 @@ static inline int sc_save_arrow_hit(float x,float y,unsigned w,unsigned h){
     if(tx>=1.0f&&tx<13.0f)return -1;
     if(tx>=115.0f&&tx<127.0f)return 1;
     return 0;
+}
+/* Six rows of alphanumerics, then four editing commands. Native save
+ * input is still responsible for length, character filtering and IO. */
+enum { SC_VK_SPACE=36, SC_VK_DELETE, SC_VK_OK, SC_VK_CANCEL, SC_VK_COUNT };
+typedef struct {
+    unsigned active,armed,selected;
+    int direction;
+    uint32_t last;
+} ScSaveKeyboard;
+static inline unsigned sc_save_vk_key(unsigned i){
+    if(i<26u)return 'A'+i;
+    if(i<36u)return '0'+i-26u;
+    switch(i){
+    case SC_VK_SPACE:return 32u;
+    case SC_VK_DELETE:return 8u;
+    case SC_VK_OK:return 13u;
+    case SC_VK_CANCEL:return 27u;
+    default:return 0;
+    }
+}
+static inline void sc_save_vk_move(ScSaveKeyboard *k,int d){
+    unsigned row=k->selected<36u?k->selected/6u:6u;
+    unsigned col=k->selected<36u?k->selected%6u:k->selected-36u;
+    if(d==1||d==-1){
+        unsigned n=row==6u?4u:6u;
+        col=(col+n+(d>0?1u:n-1u))%n;
+    }else{
+        row=(row+(d>0?1u:6u))%7u;
+        if(row==6u&&col>3u)col=3u;
+    }
+    k->selected=row*6u+col;
+}
+static inline unsigned sc_save_vk_step(ScSaveKeyboard *k,int rx,int ry,
+                                      uint32_t physical,uint32_t pressed,
+                                      unsigned escape,uint32_t now){
+    if(!k->active)return 0;
+    int neutral=rx>=-8000&&rx<=8000&&ry>=-8000&&ry<=8000;
+    if(!k->armed){
+        if(neutral&&!physical&&!pressed&&!escape)k->armed=1;
+        return 0;
+    }
+    if(escape||(pressed&SP_EAST))return 27u;
+    if(pressed&SP_NORTH)return 13u;
+    if(pressed&SP_WEST)return 8u;
+    if(pressed&SP_LB)return 32u;
+    if(pressed&SP_SOUTH)return sc_save_vk_key(k->selected);
+    unsigned dirs=physical&(SP_LEFT|SP_RIGHT|SP_UP|SP_DOWN);
+    int d=0;
+    if(dirs){
+        if(dirs==SP_LEFT)d=-1;
+        else if(dirs==SP_RIGHT)d=1;
+        else if(dirs==SP_UP)d=-2;
+        else if(dirs==SP_DOWN)d=2;
+    }else if(rx>=16000||rx<=-16000||ry>=16000||ry<=-16000){
+        int ax=rx<0?-rx:rx,ay=ry<0?-ry:ry;
+        d=ax>=ay?(rx<0?-1:1):(ry<0?-2:2);
+    }
+    if(!d){
+        if(neutral&&!dirs)k->direction=0;
+        return 0;
+    }
+    if(d==k->direction&&(uint32_t)(now-k->last)<220u)return 0;
+    k->direction=d;k->last=now;
+    sc_save_vk_move(k,d);
+    return 0;
+}
+static inline int sc_save_vk_hit(float x,float y,unsigned w,unsigned h){
+    if((w!=320u&&w!=640u)||(h!=200u&&h!=400u&&h!=480u)||
+       !(x>=-1.0f&&x<=1.0f&&y>=-1.0f&&y<=1.0f))return -1;
+    unsigned scale=w/320u;
+    float tx=64.0f+x*(float)w/(2.0f*scale),ty=64.0f+y*(float)h/(2.0f*scale);
+    if(tx>=0.0f&&tx<20.0f&&ty>=0.0f&&ty<14.0f)return SC_VK_CANCEL;
+    if(tx>=16.0f&&tx<112.0f&&ty>=16.0f&&ty<82.0f)
+        return (int)((ty-16.0f)/11.0f)*6+(int)((tx-16.0f)/16.0f);
+    if(tx>=0.0f&&tx<128.0f&&ty>=92.0f&&ty<104.0f)
+        return SC_VK_SPACE+(int)(tx/32.0f);
+    return -1;
 }
 #endif

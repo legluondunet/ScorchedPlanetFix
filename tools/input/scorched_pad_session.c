@@ -157,6 +157,9 @@ static const ScSaveMenuProfile sc_save_menu_profiles[]={
 static const volatile DWORD *save_edit,*save_slot,*save_rotation,*save_open,*save_close;
 static unsigned save_menu_checked,save_menu_active,save_menu_last_slot=8u,save_menu_reports;
 static ScSaveNav save_nav,controls_nav;
+static ScSaveKeyboard save_vk;
+static unsigned save_vk_installed,save_vk_painted,save_vk_last_selection;
+static int save_vk_last_type;
 static const volatile DWORD *save_submenu;
 static ScStatusFont save_name_font;
 static unsigned save_arrow_visible;
@@ -185,6 +188,56 @@ static ScSaveModels save_models;
 static DWORD save_arrow_models[2];
 static unsigned save_arrow_draw_reported;
 
+static unsigned sc_save_vk_active(void){
+    return save_vk_installed&&save_vk.active&&save_submenu&&*save_submenu==1u&&
+        save_edit&&*save_edit==1u;
+}
+static void sc_save_vk_reset(void){
+    save_vk=(ScSaveKeyboard){0};
+    save_vk_painted=0;
+}
+static void sc_save_vk_clear(DWORD texture){
+    /* Do not touch the native name row or its blinking cursor. */
+    sc_status.blit(*sc_status.background,texture,0,0,0,0,128,84,0);
+    sc_status.blit(*sc_status.background,texture,0,92,0,92,128,36,0);
+}
+static void sc_save_vk_paint(DWORD texture){
+    if(!save_vk_installed)return;
+    if(!sc_save_vk_active()){
+        if(save_vk_painted)sc_save_vk_clear(texture);
+        save_vk_painted=0;
+        return;
+    }
+    int type=sc_sdl3_controller_type(&pad);
+    if(save_vk_painted&&save_vk_last_selection==save_vk.selected&&save_vk_last_type==type)return;
+    sc_save_vk_clear(texture);
+    unsigned fr=sc_status_lang()==SC_LANG_FR,ps=sc_guide_ps(type);
+    sc_status_center(fr?"NOM SAUVEGARDE":"SAVE NAME",texture,4);
+    for(unsigned i=0;i<36u;i++){
+        int x=16+(int)(i%6u)*16,y=16+(int)(i/6u)*11;
+        char key[2]={(char)sc_save_vk_key(i),0};
+        if(save_vk.selected==i)save_name_font(">",texture,x,y,1);
+        save_name_font(key,texture,x+8,y,1);
+    }
+    const char *names[]={fr?"ESP":"SPC",fr?"EFF":"DEL","OK",fr?"ANN":"ESC"};
+    for(unsigned i=0;i<4u;i++){
+        int x=(int)i*32;
+        if(save_vk.selected==SC_VK_SPACE+i)save_name_font(">",texture,x,94,1);
+        save_name_font(names[i],texture,x+8,94,1);
+    }
+    sc_status_center(ps?(fr?"X=AJOUT TRI=OK":"X=ADD TRI=OK"):
+                         (fr?"A=AJOUT Y=OK":"A=ADD Y=OK"),texture,116);
+    save_vk_last_selection=save_vk.selected;save_vk_last_type=type;save_vk_painted=1;
+}
+static DWORD WINAPI sc_save_vk_clump(DWORD clump){
+    return sc_save_vk_active()?clump:save_models.draw(clump);
+}
+static void WINAPI sc_save_vk_count(const char *text,DWORD texture,int x,int y,unsigned style){
+    if(!sc_save_vk_active())save_name_font(text,texture,x,y,style);
+}
+static void WINAPI sc_save_vk_icon(DWORD source,DWORD dest,int a,int b,int c,int d,int w,int h,unsigned style){
+    if(!sc_save_vk_active())sc_status.blit(source,dest,a,b,c,d,w,h,style);
+}
 static void sc_save_release_models(void){
     save_arrow_visible=0;
     save_arrow_draw_reported=0;
@@ -255,6 +308,7 @@ static DWORD WINAPI sc_save_panel_stream_close(DWORD stream,DWORD arg){
     return result;
 }
 static DWORD WINAPI sc_save_panel_release(DWORD clump){
+    sc_save_vk_reset();
     sc_save_release_models();
     return save_models.release(clump);
 }
@@ -263,6 +317,7 @@ static DWORD WINAPI sc_save_panel_release(DWORD clump){
  * Extend the save-only first button call, preserving its original result.
  * Use the same native renderer as the controls arrows, in the same pass. */
 static DWORD WINAPI sc_save_draw_models(DWORD button){
+    if(sc_save_vk_active())return button;
     DWORD result=save_models.draw(button);
     if(save_submenu&&*save_submenu==1u&&save_edit&&!*save_edit&&
        save_arrow_visible&&save_arrow_models[0]&&save_arrow_models[1]){
@@ -279,6 +334,7 @@ static DWORD WINAPI sc_save_draw_models(DWORD button){
  * native row. Do not shift the native blinking cursor in name-edit mode. */
 static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,unsigned style){
     if(save_submenu&&*save_submenu==1u&&save_edit&&x==8&&y==84&&style==1u){
+        sc_save_vk_paint(texture);
         unsigned visible=!*save_edit;
         if(visible)x=sc_save_name_x(text);
         if(visible!=save_arrow_visible&&save_arrow_models[0]&&save_arrow_models[1]){
@@ -288,6 +344,16 @@ static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,
     save_name_font(text,texture,x,y,style);
 }
 static unsigned sc_save_arrow_mouse(float x,float y){
+    if(sc_save_vk_active()){
+        int selection=sc_save_vk_hit(x,y,*sc_status.menu_width,*sc_status.menu_height);
+        if(selection>=0){
+            save_vk.selected=(unsigned)selection;
+            sc_status.key(sc_save_vk_key((unsigned)selection),0,0);
+        }
+        /* Never let clicks trigger background save-slot controls while
+         * the virtual keyboard is replacing the visible carousel. */
+        return 1;
+    }
     if(!save_submenu||*save_submenu!=1u||!save_arrow_visible||!save_edit||*save_edit)return 0;
     int direction=sc_save_arrow_hit(x,y,*sc_status.menu_width,*sc_status.menu_height);
     if(!direction)return 0;
@@ -299,6 +365,99 @@ static unsigned sc_save_arrow_mouse(float x,float y){
                                               *save_slot,0,0,0);
     }
     return 1;
+}
+/* Optional second transaction: suppress only the native save cards,
+ * save/load buttons and auxiliary counter during name editing. All
+ * original draws pass unchanged outside that mode. */
+typedef struct { ScSaveAnchor draw[9],font[2],blit[2]; } ScSaveVkSite;
+static const ScSaveVkSite save_vk_sites[]={
+    {
+        {
+            {0x42e9c7,5u,"\xe8\x34\x19\x05\x00"},
+            {0x42e9ea,5u,"\xe8\x11\x19\x05\x00"},
+            {0x42ea0d,5u,"\xe8\xee\x18\x05\x00"},
+            {0x42ea30,5u,"\xe8\xcb\x18\x05\x00"},
+            {0x42ea53,5u,"\xe8\xa8\x18\x05\x00"},
+            {0x42ea76,5u,"\xe8\x85\x18\x05\x00"},
+            {0x42ea9f,5u,"\xe8\x5c\x18\x05\x00"},
+            {0x42eabb,5u,"\xe8\x40\x18\x05\x00"},
+            {0x42ef72,5u,"\xe8\x89\x13\x05\x00"}
+        },
+        {
+            {0x42f6a8,5u,"\xe8\x83\x17\x00\x00"},
+            {0}
+        },
+        {
+            {0x42f7a9,5u,"\xe8\x22\x18\x00\x00"},
+            {0x42f830,5u,"\xe8\x9b\x17\x00\x00"}
+        }
+    },
+    {
+        {
+            {0x42ebcd,5u,"\xe8\xde\x19\x05\x00"},
+            {0x42ebe9,5u,"\xe8\xc2\x19\x05\x00"},
+            {0x42ec04,5u,"\xe8\xa7\x19\x05\x00"},
+            {0x42ec20,5u,"\xe8\x8b\x19\x05\x00"},
+            {0x42ec3c,5u,"\xe8\x6f\x19\x05\x00"},
+            {0x42ec58,5u,"\xe8\x53\x19\x05\x00"},
+            {0x42ec7a,5u,"\xe8\x31\x19\x05\x00"},
+            {0x42ec8f,5u,"\xe8\x1c\x19\x05\x00"},
+            {0x42f0d9,5u,"\xe8\xd2\x14\x05\x00"}
+        },
+        {
+            {0x42f801,5u,"\xe8\xea\x17\x00\x00"},
+            {0x42f867,5u,"\xe8\x84\x17\x00\x00"}
+        },
+        {
+            {0x42f967,5u,"\xe8\x24\x18\x00\x00"},
+            {0x42f9f7,5u,"\xe8\x94\x17\x00\x00"}
+        }
+    },
+    {
+        {
+            {0x44c0b4,5u,"\xe8\x37\x56\x03\x00"},
+            {0x44c0da,5u,"\xe8\x11\x56\x03\x00"},
+            {0x44c100,5u,"\xe8\xeb\x55\x03\x00"},
+            {0x44c125,5u,"\xe8\xc6\x55\x03\x00"},
+            {0x44c14b,5u,"\xe8\xa0\x55\x03\x00"},
+            {0x44c171,5u,"\xe8\x7a\x55\x03\x00"},
+            {0x44c19d,5u,"\xe8\x4e\x55\x03\x00"},
+            {0x44c1bc,5u,"\xe8\x2f\x55\x03\x00"},
+            {0x44c6a5,5u,"\xe8\x46\x50\x03\x00"}
+        },
+        {
+            {0x44cdf5,5u,"\xe8\x96\x14\x00\x00"},
+            {0}
+        },
+        {
+            {0x44cef9,5u,"\xe8\x82\x14\x00\x00"},
+            {0x44cf77,5u,"\xe8\x04\x14\x00\x00"}
+        }
+    }
+};
+static void sc_save_vk_install(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
+    if(i>=sizeof(save_vk_sites)/sizeof(save_vk_sites[0])||!sc_status.blit||
+       !sc_status.background||!sc_status.font||!sc_status.key||!sc_status.keyboard)return;
+    const ScSaveVkSite *s=save_vk_sites+i;
+    const ScSaveAnchor *groups[]={s->draw,s->font,s->blit};
+    const unsigned counts[]={9,2,2};
+    const uintptr_t targets[]={(uintptr_t)save_models.draw,(uintptr_t)sc_status.font,(uintptr_t)sc_status.blit};
+    const uintptr_t hooks[]={(uintptr_t)&sc_save_vk_clump,(uintptr_t)&sc_save_vk_count,(uintptr_t)&sc_save_vk_icon};
+    ScCarouselPlan plan={0};
+    for(unsigned g=0;g<3u;g++)for(unsigned k=0;k<counts[g];k++){
+        const ScSaveAnchor *a=groups[g]+k;
+        if(!a->size)continue;
+        unsigned char *b=sc_game_range(base,size,a->address-0x400000u,a->size);
+        if(!b)return;
+        for(unsigned j=0;j<a->size;j++)if(b[j]!=(unsigned char)a->bytes[j])return;
+        uint32_t before=sc_carousel_read(b+1,4);
+        if((DWORD)(uintptr_t)(b+5)+before!=(DWORD)targets[g])return;
+        plan.patch[plan.count++]=(ScCarouselPatch){
+            (unsigned)(b+1-base),4u,before,(DWORD)hooks[g]-(DWORD)(uintptr_t)(b+5)};
+    }
+    unsigned installed=sc_apply_carousel_plan(base,base,size,&plan);
+    save_vk_installed=installed==1u||installed==3u;
+    if(report)report(save_vk_installed?"save_keyboard_installed":"save_keyboard_unavailable",i,installed,0,0);
 }
 typedef struct {
     ScSaveAnchor name,finish,release,draw,controls;
@@ -369,6 +528,7 @@ static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScP
     if(installed==1u||installed==3u){
         sc_status.save_arrow_mouse=sc_save_arrow_mouse;
         if(report)report("save_native_arrows_installed",i,installed,0,0);
+        sc_save_vk_install(base,size,i,report);
     }
 }
 static void sc_save_menu_bind(const volatile DWORD *submenu,ScPadReport report){
@@ -1081,6 +1241,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     if(!usable||layout_owner!=pad.id||layout_window!=hwnd){
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};
         save_nav=controls_nav=(ScSaveNav){0};
+        save_vk.armed=0;save_vk.direction=0;
         layout_owner=pad.id;layout_window=hwnd;
     }
     if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
@@ -1089,6 +1250,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
             context_confirm()?edges.pressed&SP_SOUTH:
             context_flight()?sc_layout_gameplay(&layout,&pad.state,edges.pressed):0;
         if(context_back())actions|=edges.pressed&SP_EAST;
+        if(sc_save_vk_active()&&context_menu())actions|=edges.pressed&(SP_WEST|SP_NORTH|SP_LB);
         if((edges.pressed&SP_START)||actions){
             if(edges.pressed&SP_START)escape_pending=1;
             extra_pending|=actions;
@@ -1214,14 +1376,32 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     unsigned escape=escape_pending,extra=extra_pending;
     escape_pending=extra_pending=0;
     unsigned save_panel=sc_save_menu_context(report);
+    if(!save_panel||!save_edit||*save_edit!=1u){
+        if(save_vk.active&&report)report("save_keyboard_leave",0,0,0,0);
+        save_vk=(ScSaveKeyboard){0};
+    }else if(save_vk_installed&&!save_vk.active&&pad.id&&native_route_active&&binding_live){
+        save_vk=(ScSaveKeyboard){0};save_vk.active=1;
+        if(report)report("save_keyboard_enter",pad.id,0,0,0);
+    }
     if(!native_route_active||!binding_live||!pad.state.armed||!hwnd||
        GetForegroundWindow()!=hwnd||IsIconic(hwnd)){
-        pointer_tick=0;save_nav=controls_nav=(ScSaveNav){0};return;
+        pointer_tick=0;save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;return;
     }
-    if(menu_rearm){save_nav=controls_nav=(ScSaveNav){0};return;}
+    if(menu_rearm){save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;return;}
     select_control_mode(1,report);
     if(context_menu()){
         pointer_move(hwnd,report,pad.state.lx,pad.state.ly);
+        if(sc_save_vk_active()){
+            save_nav=controls_nav=(ScSaveNav){0};
+            unsigned owns_edges=hwnd==escape_window&&pad.id==escape_owner;
+            unsigned key=sc_save_vk_step(&save_vk,pad.state.rx,pad.state.ry,pad.state.physical,
+                                         owns_edges?extra:0u,owns_edges?escape:0u,GetTickCount());
+            if(key){
+                UINT scan=MapVirtualKeyA(key,0u);
+                if(scan)queue_key(hwnd,key,scan<<16,"save_keyboard_key_queued",report);
+            }
+            return;
+        }
         if(save_panel){
             /* Keep the left stick exclusively on the mouse pointer. */
             unsigned ready=sc_save_menu_ready()&&!escape&&!extra&&
@@ -1537,6 +1717,7 @@ void sc_pad_session_stop(ScPadReport report){
     save_edit=save_slot=save_rotation=save_open=save_close=NULL;
     save_menu_checked=save_menu_active=save_menu_reports=0;save_menu_last_slot=8u;save_nav=controls_nav=(ScSaveNav){0};
     save_submenu=NULL;save_arrow_visible=0;
+    sc_save_vk_reset();save_vk_installed=0;
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
