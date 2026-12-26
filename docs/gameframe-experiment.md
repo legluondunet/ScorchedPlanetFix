@@ -607,3 +607,34 @@ is required. For diagnostics only, set `SCORCHED_SAVE_THUMBNAIL=0` to
 disable both hooks, or remove that override to restore the default.
 The alternate FR/DE binary was statically qualified; in-game testing of
 that variant and Wine remains outstanding.
+
+## Ground-only substep trial (2026-12-26)
+
+Test N at FPSLimit=60 with EnhancedAtmosphere=0 and the short world-update
+cadence trial passed the ground movement test, but presented approximately
+48 FPS. The frame budget showed almost all elapsed time outside swap,
+with almost no limiter wait. The coalescer was skipping tens of thousands
+of dispatch calls per second, so it is not a suitable permanent solution.
+
+Test O isolates the native ground integrator. Its positive substep count
+is calculated by truncating the normalized delta multiplied by 8.333333.
+Typical observed counts are 3 at 30 FPS, 2 at 48 FPS and 1 at 60 FPS.
+When the count is exactly one, the opt-in hook returns two instead, only
+in an ordinary phase-2 mission outside pause/demo/recording. The existing
+native integrator divides the delta by the count and restores it after
+the loop; the world update, clock, render cadence, and other callers of
+the original x87 conversion helper are untouched. Counts of zero, two
+or greater, and negative values are untouched. Both 1.06 language
+layouts and the factor, conversion target, count store, divide/restore
+sequences and original converter ABI must qualify before the Call
+displacement is changed in memory. Unknown layouts fail closed. Matrox
+does not compile the hook.
+
+Use `SCORCHED_GROUND_SUBSTEPS=1`, remove
+`SCORCHED_PHYSICS_CADENCE`, retain `SCORCHED_PHYSICS_PROBE=1`,
+enable logs, keep FPSLimit=60 and EnhancedAtmosphere=0. The log must
+contain `ground_substeps_installed`; a conflict or unsupported layout
+will be logged rather than stacking the two experiments. Compare
+ground steering and steep slopes, aircraft, birds, falling bonus
+objects, mission timer and FPS. This is not a validated fix or a
+general decoupling of all entity physics.
