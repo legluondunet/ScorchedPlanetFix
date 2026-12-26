@@ -14,6 +14,7 @@
 
 static ScSdl3 pad;
 static unsigned attempted,reported,last_id,last_armed,last_focus;
+static unsigned discovery_reported,last_device_count;
 static wchar_t runtime_path[1024];
 static ScWinmmPort native_port;
 static unsigned native_selection_attempted;
@@ -1237,6 +1238,13 @@ void sc_pad_session_tick(void *window,ScPadReport report){
         if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,&sc_layout_native_map);
         return;
     }
+    unsigned device_count=0;
+    for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++)if(pad.devices[i].handle)++device_count;
+    if(!discovery_reported||device_count!=last_device_count||foreground!=last_focus){
+        discovery_reported=1;last_device_count=device_count;
+        note(report,foreground?"gamepad_discovery_foreground":"gamepad_discovery_background",
+             device_count,(ScPadEdges){pad.id,pad.state.armed,0});
+    }
     unsigned usable=foreground&&pad.state.armed&&native_route_active&&binding_live;
     if(!usable||layout_owner!=pad.id||layout_window!=hwnd){
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};
@@ -1722,4 +1730,5 @@ void sc_pad_session_stop(ScPadReport report){
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;
     attempted=reported=last_id=last_armed=last_focus=0;
+    discovery_reported=last_device_count=0;
 }

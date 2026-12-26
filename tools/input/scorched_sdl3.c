@@ -102,23 +102,32 @@ int sc_sdl3_poll(ScSdl3 *s,int foreground,ScPadEdges *out){
     if(!out)return 0;
     *out=(ScPadEdges){0};
     if(!s||!s->module||s->thread!=GetCurrentThreadId())return 0;
+    ULONGLONG now=GetTickCount64();
+    unsigned scan_due=now>=s->next_scan||(foreground&&!s->was_foreground);
+    s->was_foreground=foreground!=0;
+    unsigned lost=0;
+    /* Device discovery is independent of permission to deliver input.
+     * Keep SDL's hotplug state current while the game loses focus (e.g.
+     * while pairing a wireless controller). Background updates are
+     * rate-limited to the normal enumeration interval; focus regain
+     * immediately refreshes the list. Never sample buttons/axes there. */
+    if(foreground||scan_due){
+        s->update();
+        for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++){
+            ScSdl3Device *d=&s->devices[i];
+            if(d->handle&&!s->connected(d->handle)){
+                if(d->id==s->id)lost=1;
+                close_slot(s,d);
+            }
+        }
+        if(scan_due||lost){s->next_scan=now+250u;scan_pads(s);}
+    }
     if(!foreground){
         for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++)
             s->devices[i].armed=s->devices[i].intent=0;
         *out=sc_pad_step(&s->state,0,NULL);
         return 1;
     }
-    s->update();
-    unsigned lost=0;
-    for(unsigned i=0;i<SC_SDL3_MAX_PADS;i++){
-        ScSdl3Device *d=&s->devices[i];
-        if(d->handle&&!s->connected(d->handle)){
-            if(d->id==s->id)lost=1;
-            close_slot(s,d);
-        }
-    }
-    ULONGLONG now=GetTickCount64();
-    if(now>=s->next_scan||lost){s->next_scan=now+250u;scan_pads(s);}
     ScSdl3Device *first=NULL,*owner=NULL,*candidate=NULL;
     ScPadSample first_sample={0},owner_sample={0},candidate_sample={0};
     unsigned owner_edge=0;

@@ -18,6 +18,7 @@ typedef struct {
     uint32_t id;
     ScSdl3Device devices[SC_SDL3_MAX_PADS];
     ULONGLONG next_scan;
+    unsigned was_foreground;
     ScPadState state;
     void (__cdecl *main_ready)(void);
     bool (__cdecl *init)(uint32_t);

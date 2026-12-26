@@ -540,3 +540,23 @@ The native save/restore function handles all file IO and thumbnails.
 The virtual keyboard hooks are installed only after exact callsite and
 target verification for the EN/ES/IT and FR/DE Glide and Matrox layouts.
 No gameplay bindings change. Physical testing is required on both renderers.
+
+
+## Controller hotplug while the game is unfocused (2026-12-26)
+
+A physical 3dfx session started with a reserved neutral logical WinMM
+slot and no SDL controller. It first reported native_hotplug_ready on
+regaining foreground, and later received pointer movement and clicks.
+Previously the SDL polling adapter returned before updating or scanning
+any devices when the game lost focus. Separate enumeration from input:
+update/scan at the existing 250 ms cadence in the background, and
+immediately refresh at foreground entry. Do not read buttons or axes in
+the background or allow ownership/command injection there; focus loss
+still releases all held input and returning requires neutral rearming.
+The shared adapter applies to 3dfx and Matrox. New discovery foreground/
+background log events record open device count (id), selected owner
+(held) and neutral-armed flag (pressed) on count/focus changes.
+The deterministic multi-pad test connects without focus, checks the
+background scan throttle, releases and reconnects, and verifies that a
+held button cannot become a game action when focus returns. This does
+not measure real Windows/Bluetooth discovery latency.
