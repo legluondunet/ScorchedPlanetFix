@@ -794,3 +794,69 @@ defaults to off and no source/geometry shadow redesign is included.
 If a visual defect appears again, separate a far-horizon-only trial from
 the far-world trial on this same physics baseline. Shadow softness and
 additional levels are separate future work.
+
+### Test Q: isolate and attenuate candidate native shadow projections
+
+Test P (Windows, 2.0.2-048308c4, December 26 log 230833) logged both
+far-world atmosphere paths and the default ground-substep correction.
+Over 182.8 seconds of phase 2 the weighted FPS was 58.7, median 58.8;
+after the entry interval all 90 intervals were 58.3–59.1 FPS. Visual
+acceptance of the horizon is still separate from this experiment.
+
+Unlike SpiderMan2k2Fix's animated-mesh coverage mask, Glide already receives
+projected triangles in screen coordinates. First check whether native
+near-flat primitives are usable as shadow geometry before intercepting
+caster meshes or generating a new mask. The Test I flat-state/fog
+classification is **not** known to be exclusive to shadows: visible
+bird fragments also used it.
+
+Add two explicitly opt-in modes in one build, on the Test P branch. No
+production DynamicShadows INI setting yet. Only mission phase 2, triangle
+batches targeting the back buffer, the exact previously observed flat
+RGB(8,8,8) state, native black table fog and untextured shader output.
+Do not affect diagnostic false colours. The per-batch uniform is reset
+to zero on ineligible batches, including primitive/phase switches.
+The native source-alpha blend is retained. The hide mode discards
+only surviving fragments with native table fog <64; attenuation scales
+the already-tested native alpha by 96/255 up to fog 64, smoothly restoring
+native alpha over fog 64..128. Far fragments (>=128) are bit-identical;
+no geometry, extra pass, depth/clear or engine timing changes. This is
+not a soft-edge mask yet. Native framebuffer alpha can differ on affected
+fragments, and overlapping projected triangles can still accumulate
+opacity. If birds or anything other than shadows disappear/become
+translucent, reject the predicate and establish native draw provenance.
+
+Use FPSLimit=60, EnhancedAtmosphere=1, Log=1 in their existing INI sections.
+Keep the baseline and all other settings identical between launches:
+
+```powershell
+Remove-Item Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "hide-near"
+.\ScorchedPlanetFix.exe
+```
+
+Check a building and its shadow up close, a flying bird and its moving
+ground shadow, the horizon and vehicle manoeuvrability. Then quit and
+repeat using:
+
+```powershell
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "alpha-near"
+.\ScorchedPlanetFix.exe
+```
+
+The log records mode and first matching **candidate state**, not a
+guarantee that a fragment was changed or that a native caster was identified.
+Restore native shadows with
+`Remove-Item Env:SCORCHED_GLIDE_SHADOW_TRIAL -ErrorAction SilentlyContinue`.
+No default behaviour changes. The horizon trial must stay explicit;
+the prior legacy INI default mode remains pending independent approval.
+
+Local verification: five exact patch anchors applied to previously
+verified GameFrame render files, Python syntax, actual scene shaders
+compiled and linked in Mesa GLSL 1.30 and 1.50, 60 synthetic blended-pixel
+assertions (hide/attenuate, smooth restoration, native distant values,
+texture/fog guards and alpha test). Windows CI and runtime screenshots
+must confirm the integrated build; no new native shadow implementation
+is claimed.
