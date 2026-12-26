@@ -513,7 +513,7 @@ static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,
     save_name_font(text,texture,x,y,style);
 }
 static unsigned sc_save_arrow_mouse(float x,float y){
-    if(sc_save_delete_pending){
+    if(save_delete_pending){
         int hit=sc_save_delete_hit(x,y,*sc_status.menu_width,*sc_status.menu_height,1);
         if(hit)sc_save_delete_finish(hit>0);
         return 1;
