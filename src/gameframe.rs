@@ -312,12 +312,20 @@ mod tests{
     use super::*;
 
     fn fixture() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("scorched-gameframe-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .unwrap().as_nanos()));
-        fs::create_dir(&dir).unwrap();
-        dir
+        // Windows clock resolution can give concurrent tests identical timestamps.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        loop {
+            let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("scorched-gameframe-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap().as_nanos(), sequence));
+            match fs::create_dir(&dir) {
+                Ok(()) => return dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("Cannot create GameFrame test fixture: {e}"),
+            }
+        }
     }
 
     #[test]
