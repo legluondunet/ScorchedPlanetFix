@@ -22,6 +22,7 @@ ScorchedPlanetFix is a Windows x64 console installer, patcher, verifier and laun
 - **No nGlide support**, no proprietary wrapper detection, download, copying, configuration or fallback.
 - One borderless window using the **existing desktop resolution** (no display-mode switching), with 4:3 image centered and not stretched.
 - 60 FPS limiter and keyboard/mouse input in the same game window.
+- 3DFX ground-vehicle physics correction at 60 FPS (automatic; preserves the native world-update and rendering cadence).
 - Automatic ISO/CUE installation, verification, patching and launching; second launches use the existing `splanet/` directory without re-extraction.
 - The v2.0.2 release provides `--launch-no-verify` to start `splanet/spvoodoo.exe` directly without checking any installed game or Glide DLL files. This is an explicit diagnostic opt-out, not the default.
 - Your original CD image is never modified or redistributed; the installer patches a verified copy of the game executable and preserves the exact original in `.bak`. Save files remain writable for normal gameplay, and immutable game assets are checked by SHA-256.

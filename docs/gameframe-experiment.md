@@ -608,6 +608,50 @@ disable both hooks, or remove that override to restore the default.
 The alternate FR/DE binary was statically qualified; in-game testing of
 that variant and Wine remains outstanding.
 
+## Ground-only substep correction (2026-12-26)
+
+Test N at FPSLimit=60 with EnhancedAtmosphere=0 and the short world-update
+cadence trial passed the ground movement test, but presented approximately
+48 FPS. The frame budget showed almost all elapsed time outside swap,
+with almost no limiter wait. The coalescer was skipping tens of thousands
+of dispatch calls per second, so it is not a suitable permanent solution.
+
+Test O isolates the native ground integrator. Its positive substep count
+is calculated by truncating the normalized delta multiplied by 8.333333.
+Typical observed counts are 3 at 30 FPS, 2 at 48 FPS and 1 at 60 FPS.
+When the count is exactly one, the hook returns two instead, only
+in an ordinary phase-2 mission outside pause/demo/recording. The existing
+native integrator divides the delta by the count and restores it after
+the loop; the world update, clock, render cadence, and other callers of
+the original x87 conversion helper are untouched. Counts of zero, two
+or greater, and negative values are untouched. Both 1.06 language
+layouts and the factor, conversion target, count store, divide/restore
+sequences and original converter ABI must qualify before the Call
+displacement is changed in memory. Unknown layouts fail closed. Matrox
+does not compile the hook.
+
+Validated on Windows by the user with build beb42f26 (test O, 2026-12-26):
+the first continuous mission ran for 465.8 seconds and entered the native
+end-of-mission phase. Across 259 mission frame-budget intervals, the
+median was 58.7 FPS, compared with 48.0 for test N. The lower quartile
+of horizontal ground speed with acceleration held and fresh native
+input polls was 0.4604 game units/s, close to the 30 FPS reference
+(0.4730) and substantially better than the uncorrected 60 FPS run
+(0.0744). Routes are not identical; this is observational. The user
+validated vehicle mobility, bird speed and graphics. The native
+elapsed-time calculation and exact qualified callsite are unchanged.
+
+Enable this correction by default on the two recognized 3dfx 1.06
+families. No user setting or diagnostic logging is required.
+For diagnosis, `SCORCHED_GROUND_SUBSTEPS=0` disables the correction.
+The older `SCORCHED_PHYSICS_CADENCE=1` remains an explicit diagnostic
+and suppresses the default correction to avoid stacking the hooks.
+Remove both overrides for normal play. The fog/horizon correction is
+independent and remains disabled by default. Matrox is unchanged.
+The FR/DE layout was statically qualified; in-game FR/DE and Wine
+validation remains outstanding. The default 60 FPS path is validated,
+not an assertion that all simulation is independent of every FPS cap.
+
 ### Tests I/J: distinguish flat horizon geometry from local shadows
 
 The controller/save work and the later timing corrections have been validated
@@ -717,4 +761,36 @@ Local verification: exact pinned source patch anchors, Python syntax, scene
 shader compile/link in GLSL 1.30 and 1.50, the prior 17 synthetic fragment
 checks and 53 additional selective fog checks (bit-identical nearby output,
 transition and endpoint colours, texture contribution, alpha/chroma,
-fog-free and texture-disabled paths). Physical K/L results remain pending.
+fog-free and texture-disabled paths). Physical K result: the horizon was lighter and the nearby shadows were
+not recoloured uniformly, but the vehicle still exhibited the known
+ground-motion fault. A subsequent run with EnhancedAtmosphere=0
+reproduced that fault; test O then corrected it independently at 60 FPS.
+The remaining visual result needs independent validation on that baseline.
+
+### Test P: repeat the selective horizon on the validated physics baseline
+
+Merge the 60 FPS ground-substep correction (#80) into this branch without
+altering the previously built far-world shader/matching predicates.
+This isolates the outstanding atmosphere validation rather than introducing
+another change to the fog ramp, render depth, or engine timing.
+Use FPSLimit=60, EnhancedAtmosphere=1, Log=1 in their existing INI sections.
+In PowerShell:
+
+```powershell
+Remove-Item Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+The runtime must report `ground_substeps_installed` and
+`SCORCHED_ATMOSPHERE enabled=1 mode=FarWorld`. Start mission 1 at the
+usual viewpoint, compare the horizon and nearby shadows, then test steep
+slopes, flight, birds, moving effects, and save preview. Maintain a few
+minutes of gameplay and report the FPS. Normal play, no diagnostic
+colouring, no depth/clear experiments. The optional enhancement still
+defaults to off and no source/geometry shadow redesign is included.
+If a visual defect appears again, separate a far-horizon-only trial from
+the far-world trial on this same physics baseline. Shadow softness and
+additional levels are separate future work.

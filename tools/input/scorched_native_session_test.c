@@ -1235,7 +1235,26 @@ static void test_keyboard_editor(void){
     sc_status=(ScStatusRuntime){0};
 }
 
+static void test_ground_policy(void){
+    assert(SetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",NULL));
+    assert(SetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",NULL));
+    assert(sc_ground_policy()==SC_GROUND_DEFAULT);
+    assert(SetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",L"1"));
+    assert(sc_ground_policy()==SC_GROUND_DEFAULT);
+    assert(SetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",L"0"));
+    assert(sc_ground_policy()==SC_GROUND_DISABLED);
+    assert(SetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",L"1"));
+    assert(SetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",L"1"));
+    assert(sc_ground_policy()==SC_GROUND_CADENCE);
+    assert(SetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",NULL));
+    assert(sc_ground_policy()==SC_GROUND_CADENCE);
+    assert(SetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",L"0"));
+    assert(sc_ground_policy()==SC_GROUND_DEFAULT);
+    assert(SetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",NULL));
+}
+
 int main(void){
+    test_ground_policy();
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
     sc_pad_session_begin_early(NULL);
