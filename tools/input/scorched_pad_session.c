@@ -239,6 +239,17 @@ static void WINAPI sc_save_vk_count(const char *text,DWORD texture,int x,int y,u
 static void WINAPI sc_save_vk_icon(DWORD source,DWORD dest,int a,int b,int c,int d,int w,int h,unsigned style){
     if(!sc_save_vk_active())sc_status.blit(source,dest,a,b,c,d,w,h,style);
 }
+/* The native root menu also destroys the attached children when a save
+ * resumes the mission directly, bypassing the normal panel-close hook.
+ * In that case the handles are no longer ours to release. Never carry
+ * them across menu generations: the allocator can reuse them for cards. */
+static void sc_save_forget_models(void){
+    if((save_arrow_models[0]||save_arrow_models[1])&&save_arrow_report)
+        save_arrow_report("save_native_arrows_invalidated",0,0,0,0);
+    save_arrow_models[0]=save_arrow_models[1]=0;
+    save_arrow_visible=save_arrow_draw_reported=0;
+    sc_save_vk_reset();
+}
 static void sc_save_release_models(void){
     save_arrow_visible=0;
     save_arrow_draw_reported=0;
@@ -304,8 +315,13 @@ static void sc_save_load_models(void){
  * save panel parent exists. Do not retain or replace the game's stream. */
 static DWORD WINAPI sc_save_panel_stream_close(DWORD stream,DWORD arg){
     DWORD result=save_models.close(stream,arg);
-    if(save_submenu&&*save_submenu==1u&&save_models.loaded&&*save_models.loaded==1u)
+    if(save_submenu&&*save_submenu==1u&&save_models.loaded&&*save_models.loaded==1u){
+        /* This call is the common completion of a fresh native panel
+         * construction, not a per-frame callback. Even if the parent
+         * address is reused, the old child handles must never be used. */
+        sc_save_forget_models();
         sc_save_load_models();
+    }
     return result;
 }
 static DWORD WINAPI sc_save_panel_release(DWORD clump){
@@ -1373,6 +1389,13 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
     controls_menu_probe(report);
     sc_pad_session_tick(window,report);
+    /* A direct save/load or return to the mission can bypass the
+     * per-panel close path. The native menu owns the attached clumps;
+     * discard our cached handles without freeing possibly reused objects. */
+    if(save_arrow_models[0]||save_arrow_models[1]||save_vk_painted){
+        unsigned phase=sc_pad_session_visual_phase();
+        if(phase>0u&&phase<5u)sc_save_forget_models();
+    }
     #ifndef SCORCHED_NO_PHYSICS_PROBE
     sc_cadence_outer(report);
     sc_physics_probe(report);

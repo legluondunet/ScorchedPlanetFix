@@ -417,8 +417,9 @@ Cross fire. All other controls and menu actions stay unchanged.
 ### Active controller and read-only control guides
 
 Keep the original keyboard and JOYSTICK models and captions. Replace the
-legacy RESET / CONFIG footer with the active SDL3 controller's name, or
-NO GAMEPAD / SANS MANETTE when the joystick is selected without a gamepad.
+legacy RESET / CONFIG footer with the active SDL3 controller's name. If no recognized controller is connected, the
+native prohibition mark is visible on the joystick model and the selector
+skips it, returning to the keyboard.
 The native font fits a compact twelve-character status line. The selector's graphical arrows and the keyboard left/right keys rotate
 the original two models in either direction. Only a click on the model
 currently facing the player opens its read-only reference, starting at page 1.
@@ -431,14 +432,15 @@ and restores the same selected model. The selector’s own close action still
 returns to the main menu. The Glide renderer’s old RESET prohibition icon
 is suppressed because both selector arrows are available. The obsolete C shortcut is disabled.
 The active controller type determines PlayStation or Xbox
-button names; no controller uses the Xbox 360 reference. Other logical
+button names. Other logical
 controllers use Xbox-style names. Reference text uses English or French
 according to the native menu language (English fallback elsewhere).
 The validated shared layout is unchanged. The native legacy RESET and
 key rebind actions in this reference are disabled; the default keyboard
 reference is not an editor and does not display user-customized keys.
-Preserve the pre-menu game control mode across selector exits and allow
-the joystick guide even without a controller. Additional instruction
+Preserve the pre-menu game control mode across selector exits. A controller
+removed while the joystick guide is open returns to the selector, then the
+native rotation restores keyboard. Reconnecting re-enables the joystick. Additional instruction
 and call-target checks must pass before applying the guide patch.
 Diagnostic events: controls_status_installed, controls_status_drawn,
 controls_guide_installed, controls_guide_drawn; unavailable if unsupported.
@@ -560,3 +562,15 @@ The deterministic multi-pad test connects without focus, checks the
 background scan throttle, releases and reconnects, and verifies that a
 held button cannot become a game action when focus returns. This does
 not measure real Windows/Bluetooth discovery latency.
+
+
+### Save carousel lifetime after naming a save
+
+A direct save/load can resume the mission without the normal native panel
+close call. The attached arrow clumps are owned by the native menu root;
+clear the cached handles when leaving the menu and at fresh panel construction.
+Never release an old handle after the root has been destroyed: it can have
+been reused by a save card. Normal panel close still releases the patch's
+live arrow clumps explicitly. The virtual keyboard overlay state is also
+reset between menu generations. The 20261226-081841 journal confirms matching
+created and loaded thumbnail hashes for slot 4; the capture/1555 fix is unchanged.

@@ -19,7 +19,7 @@ typedef struct {
     ScGuideMouse mouse;
     unsigned (*save_arrow_mouse)(float,float);
     ScKeyboardSave save_keyboard;
-    volatile unsigned char *keymap;
+    volatile unsigned char *keymap,*joystick_available;
     const volatile DWORD *menu_width,*menu_height;
     ScSdl3 *pad;
     ScPadReport report;
@@ -158,8 +158,17 @@ static void sc_guide_draw(unsigned force){
     if(sc_status.report)sc_status.report("controls_guide_drawn",device,page,n,(unsigned)type);
 }
 static void __cdecl sc_guide_rebuild(void);
+static unsigned sc_guide_update_available(void){
+    char label[SC_CONTROLLER_LABEL_MAX+1];
+    unsigned attached=sc_sdl3_controller_label(sc_status.pad,label);
+    /* Use the original selector's availability byte: its draw, hit and
+     * skip logic already know how to handle an unavailable device. */
+    *sc_status.joystick_available=(unsigned char)(attached!=0);
+    return attached;
+}
 static void WINAPI sc_guide_select(DWORD device){
-    if(!sc_status_is_root()||!sc_guide_can_open(*sc_status.device,device,(LONG)*sc_status.rotation_count>0))return;
+    if(!sc_status_is_root()||!sc_guide_can_open(*sc_status.device,device,
+       (LONG)*sc_status.rotation_count>0,sc_guide_update_available()))return;
     sc_status.guide_device=device;sc_status.guide_page=0;sc_guide_edit_clear();
     *sc_status.page=1u;
     sc_guide_rebuild();
@@ -187,8 +196,10 @@ static void sc_guide_turn(unsigned forward){
         unsigned n=sc_guide_page_count(sc_status.guide_device),p=sc_status.guide_page;
         sc_status.guide_page=forward?(p+1u==n?0u:p+1u):(p?p-1u:n-1u);
     }
-    else if(sc_status_is_root())
+    else if(sc_status_is_root()){
+        sc_guide_update_available();
         sc_status.key(forward?VK_RIGHT:VK_LEFT,0,0);
+    }
 }
 static void WINAPI sc_guide_previous(void){sc_guide_turn(0);}
 static void WINAPI sc_guide_next(void){sc_guide_turn(1);}
@@ -232,6 +243,7 @@ static DWORD WINAPI sc_guide_mouse(float x,float y,DWORD arg,DWORD arg2){
 }
 static DWORD WINAPI sc_guide_key(DWORD key,DWORD modifiers,DWORD arg){
     if(sc_status.guide_enabled&&(sc_status_is_root()||sc_guide_is_active())){
+        sc_guide_update_available();
         /* Only the front mouse hit opens the reference. Capture keys
          * before native hotkeys or page navigation can consume them. */
         if(sc_guide_is_active()&&sc_status.edit_action){sc_guide_edit_input(key);return 0;}
@@ -255,8 +267,11 @@ static DWORD WINAPI sc_guide_capture_mode(void){
     sc_status.old_mode=mode<=1u?mode:0;
     sc_status.guide_active=sc_status.guide_page=sc_status.guide_close_requested=0;
     sc_guide_edit_clear();sc_status.edit_block_key=0;
-    sc_status.guide_device=sc_status.old_mode==1u;
-    return mode;
+    unsigned attached=sc_guide_update_available();
+    sc_status.guide_device=sc_guide_available_device(mode,attached);
+    /* Do not alter the saved game input mode; only choose the available
+     * front model. The two-device selector already normalizes mouse. */
+    return mode==1u&&!attached?0u:mode;
 }
 static DWORD WINAPI sc_guide_save_mode(void){return sc_status.old_mode;}
 /* Return requests from the outer input loop are deferred to the native
@@ -267,14 +282,30 @@ static void sc_guide_close_if_requested(void){
         sc_guide_close();
     }
 }
+/* The selector renderer is on the game thread after native rotation.
+ * Do not change the selected index directly: the native transforms
+ * must rotate with it. Wait until opening/closing and rotation finish. */
+static void sc_guide_sync_devices(void){
+    if(!sc_status.guide_enabled||(!sc_status_is_root()&&!sc_guide_is_active()))return;
+    if(sc_guide_update_available())return;
+    if(*sc_status.transition_count||(LONG)*sc_status.rotation_count>0)return;
+    if(sc_guide_is_active()&&sc_status.guide_device==1u)sc_guide_close();
+    if(sc_status_is_root()&&*sc_status.device==1u){
+        sc_status.key(VK_RIGHT,0,0);
+        if(*sc_status.device==0u&&sc_status.report)
+            sc_status.report("controls_joystick_disconnected",0,0,0,0);
+    }
+}
 static DWORD WINAPI sc_glide_status_page(void){
     sc_guide_close_if_requested();
+    sc_guide_sync_devices();
     DWORD page=*sc_status.page;
     if(sc_guide_is_active())sc_guide_draw(0);
     return page;
 }
 static DWORD WINAPI sc_matrox_status_page(void){
     sc_guide_close_if_requested();
+    sc_guide_sync_devices();
     DWORD page=*sc_status.page;
     if(sc_status_is_root()){
         DWORD tex=*sc_status.texture;
@@ -359,12 +390,13 @@ static unsigned sc_install_controls_status(unsigned char *base,DWORD size,unsign
     sc_status.init=(ScGuideInit)(uintptr_t)(base+sites->init);
     sc_status.key=(ScGuideKey)(uintptr_t)(base+sites->key_handler);
     sc_status.mode=sc_game_range(base,size,sites->mode,sizeof(DWORD));
+    sc_status.joystick_available=sc_game_range(base,size,p->device+4u,1);
     sc_status.rotation_count=sc_game_range(base,size,sites->rotation_count,sizeof(DWORD));
     sc_status.rotation_delta=sc_game_range(base,size,sites->rotation_delta,sizeof(DWORD));
     sc_status.transition_duration=sc_game_range(base,size,sites->transition_duration,sizeof(DWORD));
     sc_status.transition_count=sc_game_range(base,size,sites->transition_count,sizeof(DWORD));
     unsigned installed=0;
-    if(sc_status.mode&&sc_status.rotation_count&&sc_status.rotation_delta&&
+    if(sc_status.mode&&sc_status.joystick_available&&sc_status.rotation_count&&sc_status.rotation_delta&&
        sc_status.transition_duration&&sc_status.transition_count&&sc_guide_patch_plan(p,code,len,(uint32_t)(uintptr_t)base,code_rva,
             (uint32_t)(uintptr_t)&sc_guide_select,(uint32_t)(uintptr_t)&sc_guide_rebuild,
             (uint32_t)(uintptr_t)&sc_guide_previous,(uint32_t)(uintptr_t)&sc_guide_next,

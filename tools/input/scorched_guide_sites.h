@@ -196,9 +196,9 @@ static int sc_guide_patch_plan(const ScStatusProfile *status,const unsigned char
         buf[0]=0xe9;sc_carousel_write(buf+1,4,s->row_end-(s->row_click+5u));buf[5]=0x90;
         if(!sc_guide_add(plan,code,len,crva,s->row_click,buf,6))return 0;
     }
-    /* Always permit the joystick reference even without hardware. The
-     * native availability flag is local to the selector. Preserve the
-     * input mode from before menu entry across all save/exit paths. */
+    /* Replace the legacy startup-only joystick check with the SDL
+     * availability byte written by capture_mode and refreshed while
+     * the selector is open. Preserve the pre-menu input mode. */
     const unsigned char *a=sc_status_code(code,len,crva,s->available,9);
     if(!a||a[0]!=0x75||a[1]!=0x07||a[2]!=0xc6||a[3]!=0x05||
        sc_carousel_read(a+4,4)!=base+status->device+4u||a[8]!=0)return 0;

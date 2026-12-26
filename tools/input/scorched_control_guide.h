@@ -116,8 +116,13 @@ static inline unsigned sc_guide_cycle(unsigned device,unsigned page,unsigned for
     if(page>=n)page=0;
     return forward?(page+1u==n?0u:page+1u):(page?page-1u:n-1u);
 }
-static inline int sc_guide_can_open(unsigned selected,unsigned hit,int rotating){
-    return !rotating&&selected<=1u&&hit==selected;
+/* The native selector preserves its two models, but the joystick is
+ * unavailable until a recognized gamepad is actually connected. */
+static inline unsigned sc_guide_available_device(unsigned device,unsigned attached){
+    return device==1u&&attached?1u:0u;
+}
+static inline int sc_guide_can_open(unsigned selected,unsigned hit,int rotating,unsigned attached){
+    return !rotating&&selected<=1u&&hit==selected&&(!selected||attached);
 }
 static inline unsigned sc_guide_ps(int type){return type>=4&&type<=6;}
 static inline int sc_guide_eq(const char *a,const char *b){

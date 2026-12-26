@@ -44,11 +44,20 @@ int main(int argc,char **argv){
             assert(sc_guide_cycle(device,sc_guide_cycle(device,i,1),0)==i);
             assert(sc_guide_cycle(device,sc_guide_cycle(device,i,0),1)==i);
         }
-        assert(sc_guide_can_open(device,device,0));
-        assert(!sc_guide_can_open(device,1u-device,0));
-        assert(!sc_guide_can_open(device,device,1));
-        assert(!sc_guide_can_open(device,2,0));
+        assert(sc_guide_can_open(device,device,0,1));
+        assert(!sc_guide_can_open(device,1u-device,0,1));
+        assert(!sc_guide_can_open(device,device,1,1));
+        assert(!sc_guide_can_open(device,2,0,1));
     }
+    /* Start or unplug while joystick is selected, reconnect, and keep
+     * keyboard accessible throughout. Native rotation uses the flag. */
+    assert(sc_guide_available_device(1,0)==0);
+    assert(sc_guide_available_device(1,1)==1);
+    assert(sc_guide_available_device(0,0)==0);
+    assert(sc_guide_available_device(2,1)==0);
+    assert(!sc_guide_can_open(1,1,0,0));
+    assert(sc_guide_can_open(0,0,0,0));
+    assert(sc_guide_can_open(1,1,0,1));
     assert(!strcmp(sc_guide_button(sc_guide_pilot+1,1,5,SC_LANG_EN),"R2"));
     assert(!strcmp(sc_guide_button(sc_guide_pilot+5,1,5,SC_LANG_FR),"CROIX"));
     assert(!strcmp(sc_guide_button(sc_guide_pilot+5,1,0,SC_LANG_EN),"A"));
