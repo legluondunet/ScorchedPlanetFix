@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "scorched_save_nav.h"
 
 int main(void){
@@ -113,6 +114,38 @@ int main(void){
     assert(sc_save_delete_hit(.1f,(124.0f-64)/120,640,480,1)==-1);
     assert(sc_save_delete_hit(0,(114.0f-64)/120,640,480,1)==0);
     assert(sc_save_delete_hit(.35f,(124.0f-64)/120,640,480,1)==0);
+    unsigned char matrox[21]="TEST";
+    assert(sc_save_delete_header_matrox(matrox,name));
+    assert(!sc_save_delete_header_matrox(header,name));
+    ScSaveDeletePress press={0};
+    assert(sc_save_delete_press(&press,1,10));
+    assert(!sc_save_delete_press(&press,0,20));
+    assert(!sc_save_delete_due(&press,500));
+    assert(!sc_save_delete_due(&press,649));
+    assert(sc_save_delete_due(&press,650)==SC_DELETE_YES);
+    press=(ScSaveDeletePress){0};
+    assert(sc_save_delete_press(&press,0,UINT32_MAX-50));
+    assert(!sc_save_delete_due(&press,UINT32_MAX-50));
+    assert(!sc_save_delete_due(&press,98));
+    assert(sc_save_delete_due(&press,99)==SC_DELETE_NO);
+    unsigned char atlas[32768],original[32768],tile[8192],modified[8192];
+    for(unsigned bpp=8;bpp<=16;bpp+=8){
+        unsigned pitch=128u*(bpp/8u),size=pitch*128u,row=64u*(bpp/8u);
+        for(unsigned slot=0;slot<8;slot++){
+            for(unsigned n=0;n<size;n++)original[n]=(unsigned char)(n*13u+n/128u);
+            memcpy(atlas,original,size);
+            sc_save_tile_copy(atlas,tile,slot,bpp,pitch,0);
+            memset(modified,0x55,sizeof(modified));
+            sc_save_tile_copy(atlas,modified,slot,bpp,pitch,1);
+            unsigned offset=(slot&1u)*row+((slot&2u)?64u*pitch:0u);
+            for(unsigned n=0;n<size;n++){
+                unsigned in=n>=offset&&(n-offset)/pitch<64u&&(n-offset)%pitch<row;
+                assert(atlas[n]==(in?0x55:original[n]));
+            }
+            sc_save_tile_copy(atlas,tile,slot,bpp,pitch,1);
+            assert(!memcmp(atlas,original,size));
+        }
+    }
     puts("SCORCHED_SAVE_DELETE_PASS slot/name qualification, header validation, confirmation hit areas");
     puts("SCORCHED_SAVE_KEYBOARD_PASS entry, navigation, repeat, keys, hit targets, layout-independent scan codes");
     puts("SCORCHED_SAVE_NAV_PASS neutral, busy animation, repeat, reversal, wrap, focus, centered name, arrows");

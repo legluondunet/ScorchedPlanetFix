@@ -181,9 +181,96 @@ typedef struct {
 } ScSaveFileApi;
 static ScSaveFileApi save_file;
 static unsigned save_delete_enabled,save_delete_slot=8u,save_delete_valid,save_delete_pending,save_delete_failed;
+static ScSaveDeletePress save_delete_press;
+static unsigned save_delete_success;
+static DWORD save_delete_feedback_tick,save_delete_decision_key;
+static unsigned save_delete_matrox;
+static unsigned char *save_empty_flags;
+static char *save_native_names;
+static const char *volatile *save_empty_name;
+static const volatile DWORD *save_empty_atlases;
+static unsigned char save_empty_tiles[8][8192];
+static unsigned save_empty_bpp[2];
+static DWORD (WINAPI *save_empty_lock)(DWORD);
+static DWORD (WINAPI *save_empty_unlock)(DWORD,DWORD);
+static const volatile unsigned char *save_delete_sound_enabled;
+static DWORD save_delete_sound_data;
+static DWORD (WINAPI *save_delete_sound_prepare)(DWORD,DWORD,DWORD,DWORD);
+static DWORD (WINAPI *save_delete_sound_play)(DWORD,DWORD,DWORD);
+typedef struct { DWORD map,data,bpp,pitch; } ScSaveTile;
+static unsigned sc_save_memory(DWORD address,SIZE_T length,unsigned write){
+    MEMORY_BASIC_INFORMATION m;
+    if(!address||!length||VirtualQuery((void*)(uintptr_t)address,&m,sizeof(m))!=sizeof(m)||
+       m.State!=MEM_COMMIT||(m.Protect&(PAGE_NOACCESS|PAGE_GUARD)))return 0;
+    DWORD protection=m.Protect&0xffu;
+    if(write?(protection!=PAGE_READWRITE&&protection!=PAGE_WRITECOPY):
+             (protection!=PAGE_READONLY&&protection!=PAGE_READWRITE&&protection!=PAGE_WRITECOPY))return 0;
+    uintptr_t offset=(uintptr_t)address-(uintptr_t)m.BaseAddress;
+    return offset<=m.RegionSize&&length<=m.RegionSize-offset;
+}
+static unsigned sc_save_tile(unsigned atlas,ScSaveTile *t){
+    if(!save_empty_atlases||atlas>=2u)return 0;
+    DWORD tex=save_empty_atlases[atlas];
+    if(!sc_save_memory(tex,24u,0))return 0;
+    DWORD map=*(const DWORD*)(uintptr_t)(tex+0x14u);
+    if(!sc_save_memory(map,44u,1))return 0;
+    const DWORD *h=(const DWORD*)(uintptr_t)map;
+    if(h[1]!=128u||h[2]!=128u||(h[3]!=8u&&h[3]!=16u)||h[4]!=128u*(h[3]/8u)||
+       !sc_save_memory(h[0],128u*h[4],1))return 0;
+    *t=(ScSaveTile){map,h[0],h[3],h[4]};
+    return 1;
+}
+/* The title menu loads both original EMPTY atlases before any slot
+ * previews are read. Keep their exact unmodified pixels in memory.
+ * All eight quadrants are retained (including native palette indices).
+ * No recreation of the stock image and no saved-file conversion. */
+static unsigned sc_save_capture_empty(void){
+    ScSaveTile t[2];
+    if(!sc_save_tile(0,&t[0])||!sc_save_tile(1,&t[1]))return 0;
+    for(unsigned i=0;i<8;i++){
+        ScSaveTile *a=&t[i/4u];
+        sc_save_tile_copy((unsigned char*)(uintptr_t)a->data,save_empty_tiles[i],i,a->bpp,a->pitch,0);
+        unsigned varied=0;
+        for(unsigned n=1;n<4096u*(a->bpp/8u);n++)
+            if(save_empty_tiles[i][n]!=save_empty_tiles[i][0]){varied=1;break;}
+        if(!varied)return 0;
+    }
+    save_empty_bpp[0]=t[0].bpp;save_empty_bpp[1]=t[1].bpp;
+    return 1;
+}
+static unsigned sc_save_empty_target(unsigned slot,ScSaveTile *t,char name[16]){
+    if(slot>=8u||!save_empty_flags||!save_native_names||!save_empty_name||!save_empty_lock||
+       !save_empty_unlock||!save_empty_bpp[slot/4u]||save_empty_flags[slot]||
+       !sc_save_tile(slot/4u,t)||t->bpp!=save_empty_bpp[slot/4u])return 0;
+    const char *src=*save_empty_name;
+    DWORD address=(DWORD)(uintptr_t)src;
+    if(!sc_save_memory(address,16u,0))return 0;
+    unsigned n=0;
+    while(n<16u&&src[n]){name[n]=src[n];++n;}
+    if(!n||n==16u)return 0;
+    while(n<16u)name[n++]=0;
+    return 1;
+}
+static void sc_save_restore_empty(unsigned slot,const ScSaveTile *t,const char name[16]){
+    /* The native pixelmap lock sets its renderer dirty flag. Merely
+     * copying pixels without it can leave an obsolete cached texture. */
+    DWORD pixels=save_empty_lock(t->map);
+    sc_save_tile_copy((unsigned char*)(uintptr_t)pixels,save_empty_tiles[slot],slot,t->bpp,t->pitch,1);
+    save_empty_unlock(t->map,pixels);
+    for(unsigned i=0;i<16u;i++)save_native_names[slot*16u+i]=name[i];
+    save_empty_flags[slot]=1u; /* native GO/load gate */
+    if(save_arrow_report)save_arrow_report("save_delete_empty_restored",slot,t->bpp,t->pitch,0);
+}
+static void sc_save_click_sound(void){
+    if(save_delete_sound_enabled&&*save_delete_sound_enabled){
+        save_delete_sound_prepare(5,7,save_delete_sound_data,0);
+        save_delete_sound_play(7,1,32);
+    }
+}
 static char save_delete_label[16];
 static void sc_save_delete_reset(void){
-    save_delete_slot=8u;save_delete_valid=save_delete_pending=save_delete_failed=0;
+    save_delete_slot=8u;save_delete_valid=save_delete_pending=save_delete_failed=save_delete_success=0;
+    save_delete_press=(ScSaveDeletePress){0};
 }
 static unsigned sc_save_delete_api(void){
     if(save_file.move&&save_file.module_name&&save_file.attributes&&save_file.open&&save_file.read)return 1;
@@ -216,7 +303,7 @@ static unsigned sc_save_delete_check(const wchar_t *path,const char label[16]){
     unsigned char header[21];
     DWORD read=0;
     unsigned ok=save_file.read(file,header,sizeof(header),&read,NULL)&&read==sizeof(header)&&
-                sc_save_delete_header(header,label);
+                (save_delete_matrox?sc_save_delete_header_matrox(header,label):sc_save_delete_header(header,label));
     CloseHandle(file);
     return ok;
 }
@@ -249,37 +336,51 @@ static void sc_save_delete_observe(const char *text){
     unsigned same=slot==save_delete_slot;
     for(unsigned i=0;i<16u&&same;i++)if(name[i]!=save_delete_label[i])same=0;
     if(same)return;
+    unsigned success=slot==save_delete_slot?save_delete_success:0;
+    DWORD feedback=save_delete_feedback_tick;
     sc_save_delete_reset();save_delete_slot=slot;
+    save_delete_success=success;save_delete_feedback_tick=feedback;
     for(unsigned i=0;i<16u;i++)save_delete_label[i]=name[i];
     wchar_t path[MAX_PATH];
-    save_delete_valid=sc_save_delete_path(slot,path)&&sc_save_delete_check(path,name);
+    save_delete_valid=(!save_empty_flags||!save_empty_flags[slot])&&
+        sc_save_delete_path(slot,path)&&sc_save_delete_check(path,name);
 }
 static unsigned sc_save_delete_request(void){
     if(!sc_save_delete_context()||!save_delete_valid||save_delete_slot!=*save_slot)return 0;
-    save_delete_pending=1;save_delete_failed=0;
+    if(save_delete_pending)return 1;
+    save_delete_pending=1;save_delete_failed=save_delete_success=0;
+    save_delete_press=(ScSaveDeletePress){0};
+    sc_save_click_sound();
     if(save_arrow_report)save_arrow_report("save_delete_requested",save_delete_slot,0,0,0);
     return 1;
 }
 static void sc_save_delete_finish(unsigned confirm){
     if(!save_delete_pending)return;
+    if(sc_save_delete_press(&save_delete_press,confirm,GetTickCount()))sc_save_click_sound();
+}
+static unsigned sc_save_delete_commit(unsigned decision){
     unsigned slot=save_delete_slot;
-    save_delete_pending=0;
-    if(!confirm){
+    save_delete_pending=0;save_delete_press=(ScSaveDeletePress){0};
+    if(decision==SC_DELETE_NO){
         if(save_arrow_report)save_arrow_report("save_delete_cancelled",slot,0,0,0);
-        return;
+        return 0;
     }
     wchar_t path[MAX_PATH];
+    ScSaveTile tile;
+    char empty[16];
+    /* Do not move the file unless the same native slot and its original
+     * empty texture are still ready for an in-place refresh. */
     if(!sc_save_delete_context()||slot!=*save_slot||
-       !sc_save_delete_path(slot,path)||!sc_save_delete_move(path,save_delete_label)){
-        save_delete_failed=1;
+       !sc_save_empty_target(slot,&tile,empty)||!sc_save_delete_path(slot,path)||
+       !sc_save_delete_move(path,save_delete_label)){
+        save_delete_failed=1;save_delete_feedback_tick=GetTickCount();
         if(save_arrow_report)save_arrow_report("save_delete_failed",slot,GetLastError(),0,0);
-        return;
+        return 0;
     }
+    sc_save_restore_empty(slot,&tile,empty);
     if(save_arrow_report)save_arrow_report("save_delete_recoverable",slot,0,0,0);
-    sc_save_delete_reset();
-    /* The original panel caches save names, textures and models. Close
-     * via its own handler; reopening reconstructs the now-empty slot. */
-    sc_status.key(VK_ESCAPE,0,0);
+    save_delete_valid=0;save_delete_success=1;save_delete_feedback_tick=GetTickCount();
+    return 1;
 }
 static unsigned sc_save_delete_key(DWORD key){
     if(!save_delete_enabled||!save_submenu||*save_submenu!=1u||!save_edit||*save_edit)return 0;
@@ -296,27 +397,69 @@ static unsigned sc_save_delete_key(DWORD key){
  * Only PM_REMOVE can trigger the request; ignore auto-repeat and release.
  * Enter/Escape still follow the native menu keyboard callback. */
 static void sc_save_delete_message(MSG *msg,UINT flags){
-    if(!msg||!(flags&PM_REMOVE)||msg->wParam!=VK_DELETE||
-       (msg->message!=WM_KEYDOWN&&msg->message!=WM_KEYUP)||
-       !save_delete_enabled||!save_submenu||*save_submenu!=1u||!save_edit||*save_edit)return;
-    if(msg->message==WM_KEYDOWN&&!((DWORD)msg->lParam&0x40000000u)&&!save_delete_pending)
-        (void)sc_save_delete_request();
+    if(!msg||!(flags&PM_REMOVE)||(msg->message!=WM_KEYDOWN&&msg->message!=WM_KEYUP))return;
+    if(msg->message==WM_KEYUP&&msg->wParam==save_delete_decision_key)save_delete_decision_key=0;
+    if(!save_delete_enabled||!save_submenu||*save_submenu!=1u||!save_edit||*save_edit)return;
+    if(msg->wParam==VK_RETURN||msg->wParam==VK_ESCAPE){
+        if(msg->message!=WM_KEYDOWN)return;
+        if(!((DWORD)msg->lParam&0x40000000u)){
+            save_delete_decision_key=save_delete_pending?(DWORD)msg->wParam:0;
+            return;
+        }
+        /* Never let the held confirmation key close/activate the native
+         * carousel after the animation has finished. */
+        if(!save_delete_pending&&msg->wParam!=save_delete_decision_key)return;
+    }else if(msg->wParam==VK_DELETE){
+        if(msg->message==WM_KEYDOWN&&!((DWORD)msg->lParam&0x40000000u)&&!save_delete_pending)
+            (void)sc_save_delete_request();
+    }else return;
     msg->message=WM_NULL;msg->wParam=0;msg->lParam=0;
 }
-static void sc_save_delete_draw(const char *text,DWORD texture){
-    if(!save_delete_enabled||!sc_status.blit||!sc_status.background||!sc_status.font||!sc_status.keyboard)return;
+static int sc_save_delete_hover(void){
+    HWND hwnd=GetForegroundWindow();POINT p;RECT r;
+    if(!hwnd||!GetCursorPos(&p)||!ScreenToClient(hwnd,&p)||!GetClientRect(hwnd,&r))return 0;
+    ScPointerViewport v=sc_pointer_viewport(r.right-r.left,r.bottom-r.top);
+    if(v.w<2||v.h<2||p.x<v.x||p.y<v.y||p.x>=v.x+v.w||p.y>=v.y+v.h)return 0;
+    float x=2.0f*(float)(p.x-v.x)/(float)v.w-1.0f;
+    float y=2.0f*(float)(p.y-v.y)/(float)v.h-1.0f;
+    return sc_save_delete_hit(x,y,*sc_status.menu_width,*sc_status.menu_height,save_delete_pending);
+}
+static unsigned sc_save_delete_draw(const char *text,DWORD texture){
+    if(!save_delete_enabled||!sc_status.blit||!sc_status.background||!sc_status.font||!sc_status.keyboard)return 0;
     sc_save_delete_observe(text);
+    DWORD now=GetTickCount();
+    unsigned changed=0,decision=sc_save_delete_due(&save_delete_press,now);
+    if(save_delete_pending&&decision){changed=sc_save_delete_commit(decision);now=GetTickCount();}
     /* Clear only the unused central strip, not GO, save or the preview. */
     sc_status.blit(*sc_status.background,texture,32,112,32,112,64,16,0);
-    if(!save_delete_valid)return;
     unsigned fr=sc_status_lang()==SC_LANG_FR;
+    if(save_delete_success){
+        if((DWORD)(now-save_delete_feedback_tick)<1500u||changed){
+            sc_status_center(fr?"PARTIE":"SAVE",texture,112);
+            sc_status_center(fr?"EFFACEE":"DELETED",texture,120);
+            return changed;
+        }
+        save_delete_success=0;
+    }
+    if(!save_delete_valid)return changed;
     if(save_delete_pending){
         sc_status_center(fr?"EFFACER?":"DELETE?",texture,112);
-        save_name_font(fr?"OUI":"YES",texture,35,120,1);
-        save_name_font(fr?"NON":"NO",texture,69,120,1);
+        int hit=sc_save_delete_hover();
+        unsigned yes=save_delete_press.decision==SC_DELETE_YES;
+        unsigned no=save_delete_press.decision==SC_DELETE_NO;
+        /* One-pixel displacement plus an adjacent selection marker;
+         * the full animation fits inside the original 128-pixel panel. */
+        if(yes||(!save_delete_press.decision&&hit>0))save_name_font(">",texture,32,119,1);
+        if(no||(!save_delete_press.decision&&hit<0))save_name_font(">",texture,64,119,1);
+        save_name_font(fr?"OUI":"YES",texture,40+(int)yes,119+(int)yes,1);
+        save_name_font(fr?"NON":"NO",texture,72+(int)no,119+(int)no,1);
+    }else if(save_delete_failed&&(DWORD)(now-save_delete_feedback_tick)<1500u){
+        sc_status_center(fr?"ECHEC":"FAILED",texture,116);
     }else{
-        sc_status_center(save_delete_failed?(fr?"ECHEC":"FAILED"):(fr?"EFFACER":"DELETE"),texture,116);
+        save_delete_failed=0;
+        sc_status_center(fr?"EFFACER":"DELETE",texture,116);
     }
+    return changed;
 }
 /* The controls screen loads its two original arrow clumps from the
  * installed title geometry archive. Reuse those same assets, not a font
@@ -504,11 +647,22 @@ static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,
     if(save_submenu&&*save_submenu==1u&&save_edit&&x==8&&y==84&&style==1u){
         sc_save_vk_paint(texture);
         unsigned visible=!*save_edit;
-        if(visible){x=sc_save_name_x(text);sc_save_delete_draw(text,texture);}
+        char refreshed[18];
+        if(visible){
+            if(sc_save_delete_draw(text,texture)&&save_native_names&&save_slot&&*save_slot<8u){
+                unsigned slot=*save_slot;refreshed[0]=(char)('1'+slot);refreshed[1]=':';
+                for(unsigned n=0;n<16u;n++)refreshed[n+2u]=save_native_names[16u*slot+n];
+                text=refreshed;
+            }
+            x=sc_save_name_x(text);
+            /* refreshed is local to this block; draw before leaving it. */
+            save_name_font(text,texture,x,y,style);
+        }
         else sc_save_delete_reset();
         if(visible!=save_arrow_visible&&save_arrow_models[0]&&save_arrow_models[1]){
             if(!sc_save_position_models(visible))sc_save_release_models();
         }
+        if(visible)return;
     }
     save_name_font(text,texture,x,y,style);
 }
@@ -739,6 +893,71 @@ typedef struct {
     ScSaveAnchor name,finish,release,draw,controls;
     DWORD parent,loaded,archive,open,close,find,read32,load,attach,free,translate,scale,transform,render;
 } ScSaveModelSite;
+/* Qualify native name/empty-state and atlas accesses independently
+ * of the arrow hooks, including French/German's different name table.
+ * The lock/unlock entrypoints are the exact native pixelmap functions
+ * reached by the original save-preview loader. */
+static unsigned sc_save_refresh_bind(unsigned char *base,DWORD size,unsigned i){
+    static const struct {
+        DWORD names,flags,empty,atlases,lock,unlock,sound_flag,sound_data,sound_prepare,sound_play;
+        ScSaveAnchor name,flag,atlas,sound;
+    } p[]={
+        {0x4c2ea8,0x4c2f28,0x515650,0x4c2f34,0x48fda0,0x48fdd0,
+         0x52b26d,0x4c3370,0x45e190,0x45df60,
+         {0x42f634,11,"\x81\xc1\xa8\x2e\x4c\x00\x51\x50\x68\xd4\x8e"},
+         {0x42c3ec,18,"\x8b\x3d\x50\x56\x51\x00\xb9\xff\xff\xff\xff\xc6\x83\x28\x2f\x4c\x00\x01"},
+         {0x4311b1,13,"\x8b\x04\x85\x34\x2f\x4c\x00\x50\xe8\x92\x7b\x05\x00"},
+         {0x42b664,36,"\x80\x3d\x6d\xb2\x52\x00\x00\x74\x1b\x6a\x00\x68\x70\x33\x4c\x00\x6a\x07\x6a\x05\xe8\x13\x2b\x03\x00\x6a\x20\x6a\x01\x6a\x07\xe8\xd8\x28\x03\x00"}},
+        {0x4c2ea0,0x4c2f28,0x515680,0x4c2f34,0x490050,0x490080,
+         0x52b29d,0x4c3390,0x45e440,0x45e210,
+         {0x42f78e,10,"\x05\xa0\x2e\x4c\x00\x50\x51\x68\xcc\x8e"},
+         {0x42c647,18,"\x8b\x3d\x80\x56\x51\x00\xb9\xff\xff\xff\xff\xc6\x85\x28\x2f\x4c\x00\x01"},
+         {0x431387,13,"\x8b\x04\x85\x34\x2f\x4c\x00\x50\xe8\x6c\x7c\x05\x00"},
+         {0x42b7d3,36,"\x80\x3d\x9d\xb2\x52\x00\x00\x74\x1b\x6a\x00\x68\x90\x33\x4c\x00\x6a\x07\x6a\x05\xe8\x54\x2c\x03\x00\x6a\x20\x6a\x01\x6a\x07\xe8\x19\x2a\x03\x00"}},
+        {0x4cd104,0x4cd184,0x516460,0x4cd190,0x495dc0,0x495df0,
+         0x648b51,0x4cd5b8,0x43bbf0,0x43b9b0,
+         {0x44cd7d,11,"\x81\xc1\x04\xd1\x4c\x00\x51\x50\x68\xc8\xa5"},
+         {0x444ec4,27,"\xba\x04\xd1\x4c\x00\xb8\x84\xd1\x4c\x00\xc7\x05\xa4\xd1\x4c\x00\x00\x00\x00\x00\xc7\x00\x01\x01\x01\x01\xc7"},
+         {0x44e4e8,13,"\x8b\x04\x85\x90\xd1\x4c\x00\x50\xe8\xdb\x80\x04\x00"},
+         {0x446478,36,"\xa0\x51\x8b\x64\x00\x84\xc0\x74\x1b\x6a\x00\x68\xb8\xd5\x4c\x00\x6a\x07\x6a\x05\xe8\x5f\x57\xff\xff\x6a\x20\x6a\x01\x6a\x07\xe8\x14\x55\xff\xff"}}
+    };
+    if(i>=sizeof(p)/sizeof(p[0]))return 0;
+    const ScSaveAnchor lock={p[i].lock,22,"\x8b\x44\x24\x04\x85\xc0\x74\x0e\x8b\x48\x28\x83\xc9\x01\x89\x48\x28\x8b\x00\xc2\x04\x00"};
+    const ScSaveAnchor unlock={p[i].unlock,7,"\x8b\x44\x24\x04\xc2\x08\x00"};
+    const ScSaveAnchor *anchors[]={&p[i].name,&p[i].flag,&p[i].atlas,&lock,&unlock};
+    for(unsigned j=0;j<sizeof(anchors)/sizeof(anchors[0]);j++){
+        const ScSaveAnchor *a=anchors[j];
+        const unsigned char *b=sc_game_range(base,size,a->address-0x400000u,a->size);
+        if(!b)return 0;
+        for(unsigned k=0;k<a->size;k++)if(b[k]!=(unsigned char)a->bytes[k])return 0;
+    }
+    save_native_names=sc_game_range(base,size,p[i].names-0x400000u,128);
+    save_empty_flags=sc_game_range(base,size,p[i].flags-0x400000u,8);
+    save_empty_name=sc_game_range(base,size,p[i].empty-0x400000u,4);
+    save_empty_atlases=sc_game_range(base,size,p[i].atlases-0x400000u,8);
+    if(!save_native_names||!save_empty_flags||!save_empty_name||!save_empty_atlases||
+       !sc_save_memory(p[i].names,128,1)||!sc_save_memory(p[i].flags,8,1))return 0;
+    save_empty_lock=(void*)(uintptr_t)p[i].lock;
+    save_empty_unlock=(void*)(uintptr_t)p[i].unlock;
+    save_delete_matrox=i==2u;
+    save_empty_bpp[0]=save_empty_bpp[1]=0;
+    if(!sc_save_capture_empty()){
+        if(save_arrow_report)save_arrow_report("save_delete_empty_cache_failed",i,0,0,0);
+        return 0;
+    }
+    const ScSaveAnchor *a=&p[i].sound;
+    const unsigned char *b=sc_game_range(base,size,a->address-0x400000u,a->size);
+    unsigned match=b!=NULL;
+    for(unsigned k=0;k<a->size&&match;k++)if(b[k]!=(unsigned char)a->bytes[k])match=0;
+    if(match&&sc_game_range(base,size,p[i].sound_data-0x400000u,4)){
+        save_delete_sound_enabled=sc_game_range(base,size,p[i].sound_flag-0x400000u,1);
+        save_delete_sound_data=p[i].sound_data;
+        save_delete_sound_prepare=(void*)(uintptr_t)p[i].sound_prepare;
+        save_delete_sound_play=(void*)(uintptr_t)p[i].sound_play;
+    }
+    if(save_arrow_report)save_arrow_report("save_delete_empty_cached",i,save_empty_bpp[0],save_empty_bpp[1],0);
+    return 1;
+}
 static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
     static const ScSaveModelSite sites[]={
         {
@@ -803,7 +1022,8 @@ static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScP
     unsigned installed=sc_apply_carousel_plan(base,base,size,&plan);
     if(installed==1u||installed==3u){
         sc_status.save_arrow_mouse=sc_save_arrow_mouse;
-        if(sc_status.guide_enabled&&sc_status.menu_width&&sc_status.menu_height&&sc_status.mouse&&sc_save_delete_api()){
+        if(sc_status.guide_enabled&&sc_status.menu_width&&sc_status.menu_height&&sc_status.mouse&&sc_save_delete_api()&&
+           sc_save_refresh_bind(base,size,i)){
             sc_status.save_panel_key=sc_save_delete_key;
             save_delete_enabled=1;
         }
@@ -1715,8 +1935,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
             save_nav=controls_nav=(ScSaveNav){0};
             if(hwnd==escape_window&&pad.id==escape_owner){
                 if(escape||(extra&SP_EAST))sc_save_delete_finish(0);
-                else if(extra&SP_SOUTH)
-                    queue_key(hwnd,VK_RETURN,0x001C0000u,"save_delete_confirm_queued",report);
+                else if(extra&SP_SOUTH)sc_save_delete_finish(sc_save_delete_hover()>=0);
             }
             return;
         }

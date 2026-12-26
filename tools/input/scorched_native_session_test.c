@@ -5,6 +5,7 @@
 #include "scorched_sdl3.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 static ScPadSample sample;
 static unsigned foreground, minimized, polls, initializations, shutdowns;
 static HWND fixture_window(void){return (HWND)(uintptr_t)1;}
@@ -1019,7 +1020,22 @@ static void test_save_delete_keys(void){
     sc_save_delete_message(&msg,PM_REMOVE);
     assert(msg.message==WM_NULL&&save_delete_pending);
     assert(sc_save_delete_key(VK_LEFT)&&save_delete_pending);
-    assert(sc_save_delete_key(VK_ESCAPE)&&!save_delete_pending);
+    msg.message=WM_KEYDOWN;msg.wParam=VK_ESCAPE;msg.lParam=0x00010001;
+    sc_save_delete_message(&msg,PM_REMOVE);
+    assert(msg.message==WM_KEYDOWN&&save_delete_decision_key==VK_ESCAPE);
+    assert(sc_save_delete_key(VK_ESCAPE)&&save_delete_pending);
+    assert(save_delete_press.decision==SC_DELETE_NO);
+    assert(sc_save_delete_key(VK_RETURN)&&save_delete_press.decision==SC_DELETE_NO);
+    assert(!sc_save_delete_due(&save_delete_press,100));
+    assert(!sc_save_delete_due(&save_delete_press,249));
+    assert(sc_save_delete_due(&save_delete_press,250)==SC_DELETE_NO);
+    assert(!sc_save_delete_commit(SC_DELETE_NO)&&!save_delete_pending);
+    msg.message=WM_KEYDOWN;msg.wParam=VK_ESCAPE;msg.lParam=0x40010001;
+    sc_save_delete_message(&msg,PM_REMOVE);
+    assert(msg.message==WM_NULL);
+    msg.message=WM_KEYUP;msg.wParam=VK_ESCAPE;msg.lParam=0xc0010001;
+    sc_save_delete_message(&msg,PM_REMOVE);
+    assert(msg.message==WM_KEYUP&&!save_delete_decision_key);
     msg.message=WM_KEYDOWN;msg.wParam=VK_DELETE;msg.lParam=0x41530001;
     sc_save_delete_message(&msg,PM_REMOVE);
     assert(msg.message==WM_NULL&&!save_delete_pending);
@@ -1028,6 +1044,52 @@ static void test_save_delete_keys(void){
     assert(msg.message==WM_KEYDOWN&&!save_delete_pending);
     sc_save_delete_reset();save_delete_enabled=0;
     save_submenu=save_edit=save_slot=save_rotation=save_open=save_close=NULL;
+}
+static DWORD WINAPI fixture_save_lock(DWORD map){
+    DWORD *p=(DWORD*)(uintptr_t)map;
+    p[10]|=1u;
+    return p[0];
+}
+static DWORD WINAPI fixture_save_unlock(DWORD map,DWORD pixels){
+    assert(((DWORD*)(uintptr_t)map)[0]==pixels);
+    return map;
+}
+static void test_save_empty_atlas(void){
+    static DWORD texture[2][6],map[2][11],atlas[2];
+    static unsigned char pixels[2][32768],expected[32768],saved[8192];
+    static unsigned char flags[8];
+    static char names[128];
+    static const char empty[16]="Empty";
+    static const char *empty_ptr=empty;
+    save_empty_atlases=atlas;save_empty_flags=flags;save_native_names=names;
+    save_empty_name=&empty_ptr;save_empty_lock=fixture_save_lock;save_empty_unlock=fixture_save_unlock;
+    for(unsigned bpp=8;bpp<=16;bpp+=8){
+        unsigned pitch=128u*(bpp/8u);
+        for(unsigned a=0;a<2;a++){
+            atlas[a]=(DWORD)(uintptr_t)texture[a];
+            texture[a][5]=(DWORD)(uintptr_t)map[a];
+            map[a][0]=(DWORD)(uintptr_t)pixels[a];
+            map[a][1]=map[a][2]=128;map[a][3]=bpp;map[a][4]=pitch;map[a][10]=0;
+            for(unsigned n=0;n<128u*pitch;n++)pixels[a][n]=(unsigned char)(n*7u+n/128u+a);
+        }
+        for(unsigned i=0;i<8;i++)flags[i]=0;
+        assert(sc_save_capture_empty());
+        unsigned slot=5;
+        for(unsigned n=0;n<sizeof(saved);n++)saved[n]=0xcc;
+        sc_save_tile_copy(pixels[1],saved,slot,bpp,pitch,1);
+        for(unsigned n=0;n<128u*pitch;n++)expected[n]=pixels[1][n];
+        sc_save_tile_copy(expected,save_empty_tiles[slot],slot,bpp,pitch,1);
+        ScSaveTile target;char name[16];
+        assert(sc_save_empty_target(slot,&target,name));
+        sc_save_restore_empty(slot,&target,name);
+        assert(!memcmp(expected,pixels[1],128u*pitch));
+        assert(map[1][10]==1&&map[0][10]==0&&!strcmp(names+16u*slot,"Empty"));
+        for(unsigned i=0;i<8;i++)assert(flags[i]==(i==slot));
+        assert(!sc_save_empty_target(slot,&target,name));
+    }
+    save_empty_atlases=NULL;save_empty_flags=NULL;save_native_names=NULL;
+    save_empty_name=NULL;save_empty_lock=NULL;save_empty_unlock=NULL;
+    save_empty_bpp[0]=save_empty_bpp[1]=0;
 }
 static void test_save_delete_files(void){
     wchar_t folder[MAX_PATH],path[MAX_PATH],backup1[MAX_PATH],backup2[MAX_PATH];
@@ -1255,6 +1317,7 @@ int main(void){
     test_international_keyboard();
     test_save_delete_keys();
     test_save_delete_files();
+    test_save_empty_atlas();
     test_controls_hotplug();
     test_keyboard_editor();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");

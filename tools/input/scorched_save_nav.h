@@ -69,6 +69,44 @@ static inline unsigned sc_save_delete_header(const unsigned char header[21],cons
     }
     return 0;
 }
+/* Matrox's original save format begins with the name, without the
+ * 3dfx V2 marker/version. The caller must qualify the native format. */
+static inline unsigned sc_save_delete_header_matrox(const unsigned char header[21],const char name[16]){
+    if(!name[0])return 0;
+    for(unsigned n=0;n<16u;n++){
+        if(header[n]!=(unsigned char)name[n])return 0;
+        if(!name[n])return 1;
+    }
+    return 0;
+}
+/* Cache/restore a single original 64x64 atlas quadrant. Never modify
+ * adjacent slots; the renderer supplies its native format and pitch. */
+static inline unsigned sc_save_tile_offset(unsigned slot,unsigned bpp,unsigned pitch){
+    return (slot&1u)*64u*(bpp/8u)+((slot&2u)?64u*pitch:0u);
+}
+static inline void sc_save_tile_copy(unsigned char *atlas,unsigned char *tile,
+                                     unsigned slot,unsigned bpp,unsigned pitch,unsigned restore){
+    unsigned row=64u*(bpp/8u),offset=sc_save_tile_offset(slot,bpp,pitch);
+    for(unsigned y=0;y<64u;y++)
+        for(unsigned x=0;x<row;x++){
+            unsigned a=offset+y*pitch+x,t=y*row+x;
+            if(restore)atlas[a]=tile[t];else tile[t]=atlas[a];
+        }
+}
+enum { SC_DELETE_NO_DECISION, SC_DELETE_YES, SC_DELETE_NO };
+typedef struct { unsigned decision,painted; uint32_t since; } ScSaveDeletePress;
+static inline unsigned sc_save_delete_press(ScSaveDeletePress *p,unsigned confirm,uint32_t now){
+    if(p->decision)return 0;
+    p->decision=confirm?SC_DELETE_YES:SC_DELETE_NO;p->painted=0;p->since=now;
+    return 1;
+}
+static inline unsigned sc_save_delete_due(ScSaveDeletePress *p,uint32_t now){
+    if(!p->decision)return 0;
+    /* Hold the selected control visibly for at least 150 ms, even if a
+     * slow/blocked frame delayed its first paint after input. */
+    if(!p->painted){p->painted=1;p->since=now;return 0;}
+    return (uint32_t)(now-p->since)>=150u?p->decision:0u;
+}
 /* Hit test the central, otherwise unused strip beneath the name/GO row.
  * During confirmation, YES and NO have separate targets. */
 static inline int sc_save_delete_hit(float x,float y,unsigned w,unsigned h,unsigned pending){
@@ -77,7 +115,7 @@ static inline int sc_save_delete_hit(float x,float y,unsigned w,unsigned h,unsig
     unsigned scale=w/320u;
     float tx=64.0f+x*(float)w/(2.0f*scale),ty=64.0f+y*(float)h/(2.0f*scale);
     if(pending&&tx>=0.0f&&tx<20.0f&&ty>=0.0f&&ty<14.0f)return -1;
-    if(ty<(pending?120.0f:113.0f)||ty>=128.0f||tx<32.0f||tx>=96.0f)return 0;
+    if(ty<(pending?119.0f:113.0f)||ty>=128.0f||tx<32.0f||tx>=96.0f)return 0;
     if(!pending)return 1;
     return tx<64.0f?1:-1;
 }

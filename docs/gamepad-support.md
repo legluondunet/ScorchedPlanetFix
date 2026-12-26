@@ -614,19 +614,31 @@ In a recognized idle save/load carousel, a saved slot displays DELETE
 Square/X on the controller. A confirmation replaces the delete label;
 YES/NO are clickable, Cross/A or Enter confirms, Circle/B or Escape cancels.
 Opening confirmation cannot change slots, load a game or overwrite a save.
-The name must match the selected slot's native file header (0x56,
-16-byte name following the four-byte field). The file is moved to
+The selected button shows a marker and a pressed position for at least
+150 ms of visible feedback, with the original menu click sound when
+qualified and enabled. A held key or repeated press cannot change the
+pending decision. A successful deletion or failure is reported for 1.5 s.
+
+The name must match the selected slot's native file header (3DFX V2:
+0x56, then a four-byte field and 16-byte name; Matrox: 16-byte name
+at offset zero). The file is moved to
 `spNN.sav.deleted-0001` (incrementing the number on collision) alongside
 the game executable. No other slot or existing recovery file is changed.
-Missing, invalid or mismatched files cannot be deleted. After success
-the native panel closes to its parent; reopening it reconstructs the
-carousel and should display the deleted slot as empty, avoiding stale
-native graphics or dangling preview models. To recover a save, quit the
-game, move any new save from that slot somewhere safe first, and rename
-the recovery file back to `spNN.sav`. This is a recoverable deletion,
-not permanent erasure. No existing save format or installer changes.
+Missing, invalid or mismatched files cannot be deleted. Deletion also
+requires the verified original empty atlas pixels cached before the
+native save loader can replace them. After success the panel remains open
+on the same slot; its original empty thumbnail is restored through the
+native dirty-marking pixelmap lock, its localized name and native empty
+flag are updated, and loading/deleting the empty slot is disabled.
+Other tiles remain unchanged. If validation or the move fails, the
+existing save is left untouched. To recover a save, quit the game, move
+any new save from that slot somewhere safe first, and rename the recovery
+file back to `spNN.sav`. This is a recoverable deletion, not permanent
+erasure. No existing save format or installer changes.
 
-Diagnostics: `save_delete_installed`, `save_delete_requested`,
-`save_delete_cancelled`, `save_delete_recoverable`, `save_delete_failed`.
+Diagnostics: `save_delete_installed`, `save_delete_empty_cached`,
+`save_delete_empty_cache_failed`, `save_delete_requested`,
+`save_delete_cancelled`, `save_delete_empty_restored`,
+`save_delete_recoverable`, `save_delete_failed`.
 Verify on both renderers, including empty slots, cancel, repeated
 deletion, reopening, restoration and other saved thumbnails.
