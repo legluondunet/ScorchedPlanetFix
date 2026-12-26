@@ -42,7 +42,7 @@ ScorchedPlanetFix is a Windows x64 console installer, patcher, verifier and laun
 | Europe InstallKey 1.06 | French, German | ✅ | ✅ |
 | Europe alternate FR/DE ISO InstallKey 1.06 | French, German | ✅ | ✅ |
 
-All executable changes are specific to verified original SHA-256 fingerprints. See [edition support](docs/cd-editions.md).
+All executable changes are specific to verified original SHA-256 fingerprints. See [edition support](docs/cd-editions.md). The development build also eliminates the redundant blocking CD drive scan in all four hash-verified retail 3dfx executables. Normal launch automatically upgrades recognized former patches after the complete game-data audit, using an intact original `game/spvoodoo.exe.bak`. An exactly recognized unpatched original can also be patched and backed up automatically. Saves and personal settings are preserved. Gameplay validation is pending for the three newly covered variants.
 
 ## Installation and launch
 
@@ -52,7 +52,7 @@ Download the [latest published release](https://github.com/legluondunet/Scorched
 .\ScorchedPlanetFix.exe
 ```
 
-The first launch extracts and patches the image in a private staging directory, installs GameFrame from the EXE, verifies the installation and starts the game. Later starts detect `splanet/`, verify the edition and its immutable data, then play without a disc image. Unknown or corrupted game installations are refused and never overwritten.
+The first launch extracts and patches the image in a private staging directory, installs GameFrame from the EXE, verifies the installation and starts the game. Later starts detect `splanet/`, verify the edition and its immutable data, apply any recognized executable update if needed, then play without a disc image. Unknown or corrupted game installations are refused and never overwritten.
 
 Additional commands:
 
@@ -77,12 +77,48 @@ Additional commands:
 - `--help` and `-h`: same help.
 - `--verify`: **read-only** audit of the game, original backup, patch, INI and exact GameFrame DLL. Does not launch.
 - `--launch-no-verify` (**v2.0.2**): launch the expected installed `splanet/spvoodoo.exe` directly, bypassing all game file existence, integrity, and Glide DLL checks. Never installs, repairs, patches, or replaces files; if the executable is missing, the OS reports a launch failure. Use only with trusted local game files and DLLs.
-- `--install-only`: install without launching, or explicitly migrate a recognized previous game executable.
+- `--install-only`: install or repair a recognized installation without launching; ordinary launch automatically upgrades recognized previous game executables.
 - No nGlide flags, registry changes or external wrapper setup.
 
 ### Moving from v1.1.0 / external Glide
 
 An older `game/glide.dll` from another wrapper or GameFrame build is replaced automatically after the game audit, with no permanent backup. The earlier DLL is held in `.glide-gameframe-rollback.tmp` solely until the new DLL is verified, then that temporary file is deleted. Any `glide.dll.bak` already present from an older installation is preserved without alteration (not silently deleted). `--verify` stays strictly read-only; symlinks and non-regular active DLL paths are not replaced.
+
+### Optional FPS counter (3DFX and Matrox)
+
+```ini
+[Graphics]
+ShowFPS=0
+```
+
+Set `ShowFPS=1` and restart to display the measured frame rate at the
+top-left inside the 4:3 image. The counter updates about once a second,
+does not change `FPSLimit`, and does not require logging, a controller,
+or an external overlay. Existing INIs receive the missing option with
+the default 0 without resetting user settings. Both presentation paths
+draw the label without altering game pixels or the diagnostic captures.
+
+### Optional 3DFX atmosphere enhancement
+
+In the root `ScorchedPlanetFix.ini`:
+
+```ini
+[3DFX]
+EnhancedAtmosphere=0
+```
+
+Set this option to `1` for a softer distant fog and a less black horizon
+in the 3DFX/GameFrame edition; restart the game to apply changes. The
+default `0` preserves the original renderer behaviour. This is an
+experimental visual preference, not a verified Voodoo accuracy fix.
+It is ignored by Matrox and leaves the controller, display aspect ratio,
+HUD, menus and videos on their normal paths. Existing INIs receive the
+missing option automatically without resetting other values. An earlier
+`[Features] Enhanced3DFXAtmosphere` value is migrated to
+`[3DFX] EnhancedAtmosphere`; an existing new value takes precedence.
+The combined enhancement is currently experimental and has reported
+visual/gameplay regressions; keep 0 for normal play. Separate developer
+trials are documented in the GameFrame implementation notes.
 
 ### Platforms
 

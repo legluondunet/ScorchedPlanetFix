@@ -5,8 +5,13 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    branches: [main, diagnostics/matrox-f12-lighting-input-20261124]
+    branches: [main, diagnostics/matrox-f12-lighting-input-20261124, feature/matrox-vulkan-presentation, feature/matrox-vulkan-3d-proof]
   workflow_dispatch:
+    inputs:
+      upload_lighting_probe:
+        description: 'Publish the standalone Matrox lighting diagnostic artifact'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -135,6 +140,23 @@ jobs:
       - name: Rust build cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Build private x86 SDL3 input library for GameFrame
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'scorched-pad-lib'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $adapter = Join-Path $dir 'scorched_sdl3.obj'
+          $session = Join-Path $dir 'scorched_pad_session.obj'
+          $lib = Join-Path $dir 'scorched_pad.lib'
+          clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c tools/input/scorched_sdl3.c -o $adapter
+          if ($LASTEXITCODE -ne 0) { throw 'SDL3 adapter x86 compilation failed' }
+          clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c tools/input/scorched_pad_session.c -o $session
+          if ($LASTEXITCODE -ne 0) { throw 'SDL3 session x86 compilation failed' }
+          lld-link /lib /MACHINE:X86 "/OUT:$lib" $adapter $session
+          if ($LASTEXITCODE -ne 0) { throw 'SDL3 private static library failed' }
+          "SCORCHED_PAD_LIB_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Apply pinned Scorched-specific native window and 60 FPS fixes
         shell: pwsh
         run: |
@@ -186,6 +208,36 @@ jobs:
           python tools/matrox/audit_exports.py $msi
           if ($LASTEXITCODE -ne 0) { throw 'Matrox MSI95 x86 nine-export ABI audit failed' }
           Write-Host "Built Matrox MSI95 SHA256=$((Get-FileHash $msi -Algorithm SHA256).Hash.ToLowerInvariant())"
+
+      - name: Validate private x86 framebuffer access guard proof
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = Join-Path $env:RUNNER_TEMP 'msi95-private-page-guard.exe'
+          rustc --edition=2021 --target i686-pc-windows-msvc tools/matrox/smoke_private_page_guard.rs -o $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Private access guard compilation failed' }
+          & $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Private access guard proof failed' }
+
+      - name: Validate x86 dual-view immutable batch recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = Join-Path $env:RUNNER_TEMP 'msi95-dual-view-batch.exe'
+          clang --target=i686-pc-windows-msvc -O2 -ffp-contract=off tools/matrox/smoke_dual_view_batch.c -o $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Dual-view recovery proof compilation failed' }
+          & $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Dual-view recovery proof failed' }
+
+      - name: Characterize concurrent and kernel-mediated shared framebuffer accesses
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $probe = Join-Path $env:RUNNER_TEMP 'msi95-dual-view-extended.exe'
+          clang --target=i686-pc-windows-msvc -O2 -ffp-contract=off tools/matrox/smoke_dual_view_extended.c -o $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Extended shared framebuffer probe compilation failed' }
+          & $probe
+          if ($LASTEXITCODE -ne 0) { throw 'Extended shared framebuffer probe failed' }
 
       - name: Build and validate standalone MSI95 synthetic lighting probe
         shell: pwsh
@@ -253,18 +305,31 @@ jobs:
           $env:MATROX_MSI_FPS_LIMIT = '0'
           $env:MATROX_MSI_BORDERLESS = '0'
           $env:MATROX_MSI_WORLD_BILINEAR = '0'
+          $env:MATROX_MSI_GPU_CAPTURE_SMOKE = '1'
+          # A lone retained GPU capture must reserve its serial even if all BMPs were deleted.
+          $orphan = Join-Path $folder 'matrox_capture_0001_gpu.bin'
+          [IO.File]::WriteAllBytes($orphan, [byte[]](17,34,51,68))
+          $env:MATROX_MSI_PERSPECTIVE = '1'
           Push-Location $folder
           try {
             & '.\MatroxLightingProbe.exe'
             if ($LASTEXITCODE -ne 0) { throw "RGB888 lighting probe failed: $LASTEXITCODE" }
           } finally {
             Pop-Location
-            foreach ($key in @('MODULATE','DITHER','RGB888_LIGHTING','FPS_LIMIT','BORDERLESS','WORLD_BILINEAR','PRESENTATION_SMOOTH','LOG','RENDERER')) {
+            foreach ($key in @('MODULATE','DITHER','RGB888_LIGHTING','FPS_LIMIT','BORDERLESS','WORLD_BILINEAR','PRESENTATION_SMOOTH','LOG','RENDERER','GPU_CAPTURE_SMOKE','PERSPECTIVE')) {
               Remove-Item "Env:MATROX_MSI_$key" -ErrorAction SilentlyContinue
             }
           }
           $runtime = Get-Content (Join-Path (Split-Path $folder -Parent) 'ScorchedPlanetFix.log') -Raw
           if (!$runtime.Contains('PREVIEW_RENDERER requested=vulkan')) { throw 'Vulkan request not passed' }
+          if (!$runtime.Contains('GPU_DUAL_VIEW mapped=1 guard=0') -or
+              $runtime -notmatch 'GPU_DUAL_VIEW checks=\s*[1-9][0-9]* mismatch=\s*0' -or
+              $runtime -notmatch 'GPU_DUAL_VIEW thread_checks=\s*[1-9][0-9]* foreign=\s*0' -or
+              $runtime -notmatch 'GPU_DUAL_VIEW_RELEASE success=\s*1') { throw 'Native shared framebuffer dual-view smoke failed' }
+          $probeTrace = Get-Content (Join-Path $folder 'PROBE.LOG') -Raw
+          if (!$probeTrace.Contains('MSI95_GUEST_ALIAS_REMAP_PASS')) { throw 'Guest alias remap smoke failed' }
+          if (!$runtime.Contains('GPU_PROFILE enabled sample=1/60') -or $runtime -notmatch 'GPU_PROFILE sampled_frames=\s*[1-9][0-9]*') { throw 'Read-only GPU candidate profiling not exercised' }
+          if ($runtime -notmatch 'GPU_PROFILE rgb888_excluded=\s*[1-9][0-9]*') { throw 'GPU profile must exclude experimental RGB888 lighting' }
           if ($runtime.Contains('PREVIEW_RENDERER active=vulkan')) {
             if ($runtime -notmatch 'SESSION_VULKAN frames=\s*[1-9][0-9]*') { throw 'Vulkan selected but no presented frames' }
           } elseif (!$runtime.Contains('active=software') -or !$runtime.Contains('PREVIEW_SCALER HALFTONE blit succeeded')) {
@@ -272,9 +337,18 @@ jobs:
           }
           python tools/matrox/check_dither_matrix.py (Join-Path $folder 'DITHER.BIN') --software --rgb888
           if ($LASTEXITCODE -ne 0) { throw 'RGB888 matrix pixel validation failed' }
+          if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($orphan)) -cne 'ESIzRA==') { throw 'Existing GPU capture was overwritten' }
+          if (Test-Path (Join-Path $folder 'matrox_capture_0001_frame.bmp')) { throw 'GPU-only serial was reused' }
+          $captures = @(Get-ChildItem -LiteralPath $folder -Filter 'matrox_capture_*_gpu.bin' | Where-Object { $_.Name -ne 'matrox_capture_0001_gpu.bin' })
+          if ($captures.Count -ne 1 -or !$runtime.Contains('GPU_CAPTURE OK file=')) { throw 'F12 GPU capture smoke failed' }
+          python tools/matrox/check_gpu_capture_smoke.py $captures[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Actual MSI95 capture bytes mismatch' }
+          if ($runtime.Contains('PREVIEW_RENDERER active=vulkan')) {
+            if (!$runtime.Contains('GPU_SHADOW PASS frame=')) { throw 'Native Vulkan F12 shadow compare failed on available GPU' }
+          } elseif (!$runtime.Contains('GPU_SHADOW SKIP presentation unavailable')) { throw 'Shadow software fallback was not exercised' }
 
       - name: Upload standalone Matrox lighting comparison probe
-        if: github.base_ref != 'diagnostics/matrox-f12-lighting-input-20261124'
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_lighting_probe == true
         uses: actions/upload-artifact@v6
         with:
           name: MatroxLightingProbe-x86
@@ -363,6 +437,23 @@ jobs:
             Remove-Item Env:MATROX_MSI_BORDERLESS -ErrorAction SilentlyContinue
             Remove-Item Env:SCORCHED_ALLOW_HEADLESS_INPUT_SMOKE -ErrorAction SilentlyContinue
           }
+
+      - name: Stage pinned official SDL3 x86 runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'scorched-sdl3-package'
+          $zip = Join-Path $env:RUNNER_TEMP 'SDL3-3.4.18-win32-x86.zip'
+          curl.exe --fail --location --retry 2 --retry-all-errors --connect-timeout 15 --max-time 75 --output $zip https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18-win32-x86.zip
+          if ($LASTEXITCODE -ne 0) {
+            curl.exe --fail --location --retry 2 --retry-all-errors --connect-timeout 15 --max-time 75 --output $zip https://www.libsdl.org/release/SDL3-3.4.18-win32-x86.zip
+            if ($LASTEXITCODE -ne 0) { throw 'Official SDL3 download failed' }
+          }
+          python tools/input/package_sdl3_x86.py $stage --archive $zip
+          if ($LASTEXITCODE -ne 0) { throw 'SDL3 upstream verification failed' }
+          $dll = Join-Path $stage 'SDL3.dll'
+          "SCORCHED_SDL3_DLL_PATH=$dll" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SCORCHED_SDL3_SHA256=$((Get-FileHash $dll -Algorithm SHA256).Hash.ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build and test Windows x64 launcher with embedded GameFrame
         shell: pwsh
@@ -514,6 +605,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item 'target/x86_64-pc-windows-msvc/release/scorched-planet-fix.exe' dist/ScorchedPlanetFix.exe
           Copy-Item LICENSE dist/LICENSE.txt
+          Copy-Item third_party/SDL3-LICENSE.txt dist/SDL3-LICENSE.txt
           Copy-Item 'third_party/game-frame/LICENSE-APACHE' dist/LICENSE-APACHE.txt
           Copy-Item README.md dist/README.md
           Copy-Item docs/release-notes-v2.0.2.md dist/RELEASE-NOTES.txt
@@ -522,7 +614,7 @@ jobs:
           $hash = (Get-FileHash dist/ScorchedPlanetFix.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  ScorchedPlanetFix.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
           $files = @(Get-ChildItem dist -File)
-          if ($files.Count -ne 7) { throw "Expected 7 files in v2 artifact, got $($files.Count)" }
+          if ($files.Count -ne 8) { throw "Expected 8 files in v2 artifact, got $($files.Count)" }
           if (@(Get-ChildItem dist -File | Where-Object { $_.Extension -in @('.dll','.zip') }).Count -gt 0) {
             throw 'The distributable must have no standalone DLL and no nested ZIP'
           }
@@ -537,7 +629,7 @@ jobs:
           $archive = 'ScorchedPlanetFix-v2.0.2-Windows-x64.zip'
           Compress-Archive -Path dist/* -DestinationPath $archive
           Expand-Archive -Path $archive -DestinationPath dist-verify -Force
-          $expected = @('ScorchedPlanetFix.exe','LICENSE.txt','LICENSE-APACHE.txt','README.md','RELEASE-NOTES.txt','GAMEFRAME-INFO.txt','SHA256SUMS.txt')
+          $expected = @('ScorchedPlanetFix.exe','LICENSE.txt','LICENSE-APACHE.txt','README.md','RELEASE-NOTES.txt','GAMEFRAME-INFO.txt','SHA256SUMS.txt','SDL3-LICENSE.txt')
           $actual = @(Get-ChildItem dist-verify -File)
           if ($actual.Count -ne $expected.Count) { throw "Wrong file count in GameFrame ZIP: $($actual.Count)" }
           foreach ($name in $expected) {
@@ -547,10 +639,11 @@ jobs:
           if ($manifest -cnotmatch '^[0-9a-f]{64}  ScorchedPlanetFix\.exe$') { throw 'Bad SHA256SUMS format' }
           $hash=(Get-FileHash dist-verify/ScorchedPlanetFix.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($manifest.Substring(0,64) -cne $hash) { throw 'GameFrame ZIP checksum mismatch' }
-          Write-Host "Verified GameFrame stable ZIP: 7 files and SHA256=$hash"
+          Write-Host "Verified GameFrame stable ZIP: 8 files and SHA256=$hash"
 
-      # Artifacts already use ZIP internally. Upload 7 flat files, not ZIP-in-ZIP.
+      # Artifacts already use ZIP internally. Upload 8 flat files, not ZIP-in-ZIP.
       - name: Upload verified Windows GameFrame files
+        if: (github.base_ref != 'feature/matrox-vulkan-presentation' && github.base_ref != 'feature/matrox-vulkan-3d-proof') || contains(github.event.pull_request.labels.*.name, 'launcher-test')
         uses: actions/upload-artifact@v6
         with:
           name: ScorchedPlanetFix-v2.0.2-Windows-x64

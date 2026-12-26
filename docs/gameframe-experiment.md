@@ -6,6 +6,18 @@ The x64 launcher embeds a Windows x86 GameFrame Glide-to-OpenGL DLL compiled fro
 
 **Display:** 640×480 original game framebuffer, centered 4:3 scaling in a desktop-sized borderless game window, no display-mode/refresh change, one keyboard/mouse/3D window and 60 FPS cap. On a 1920×1080 logical desktop the rendered image occupies 1440×1080 with two 240-pixel side bars. On Windows, high-DPI scaling can make logical desktop sizes differ from the physical monitor resolution.
 
+**4:3 screen normalization:** The original 3dfx 640×480 framebuffer can contain
+a centered 640×400 picture (40 black lines above and below), notably the
+OPTIONS menu. Present that picture across the entire centered 4:3 viewport
+when the verified game phase is menu, briefing, results or video and the
+expected black borders and inner picture are confirmed. Keep the whole
+framebuffer for flight, unknown phases and frames without this evidence.
+The calibrated menu signature is sampled before the correction, and the
+existing cursor mapping, game buffers and gamma behavior are retained.
+Matrox already scales its native 640×400 image to 4:3. With runtime logging
+enabled, `SCORCHED_ASPECT` records 3dfx padding transitions. Validate the
+menus, videos, mission briefing/results and cursor with a real game run.
+
 **No nGlide compatibility:** external Glide implementations are never loaded, copied from an outside location, or used as fallback. In v2.0.1, if `splanet/glide.dll` differs from the embedded GameFrame, the launcher **moves the existing regular file** to the single fixed `glide.dll.bak` (replacing a previous regular backup), installs its verified DLL, and logs both hashes and backup replacement. This prevents backup proliferation; earlier `.bak` contents are intentionally overwritten. Symlinks/non-regular files are rejected. The published v2.0.0 release instead required manual removal of an unknown DLL. `--verify` always stays read-only.
 
 **Validation history:** GameFrame integration was maintainer-tested on Wine-staging, GE-Proton and native Windows 11 (installation, second launch, Alt+Tab, videos and gameplay). The v2.0.0 release candidate was separately exercised on Windows 11 and Wine-staging 11.17; CI checks the native x86 Glide ABI, launcher tests and distribution packaging.
@@ -116,3 +128,482 @@ would suggest `Sleep`, a blocking object wait, I/O, or another thread.
 Do **not** conclude which exact instruction is at fault without further
 binary-level evidence. `GetThreadTimes` does not stop game threads
 or modify any executable instructions.
+
+## Issue #26: opt-in 3dfx fog isolation
+
+The dark-horizon report does not yet isolate the cause. The supplied December
+22 log (14:09:29) is from Matrox MSI95, not the Glide session; the screenshot
+alone cannot distinguish fog from depth, vertex lighting or the source art.
+
+Use the same 3dfx mission, camera, position and graphics settings for both
+passes, with `[Debug] Log=1` in the fix INI. From the 3dfx installation root:
+
+```bash
+SCORCHED_GLIDE_FOG_TRIAL=observe WINEDEBUG=-all wine ScorchedPlanetFix.exe
+SCORCHED_GLIDE_FOG_TRIAL=off WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+Save the runtime log and screenshot separately each time. The launcher
+inherits the temporary environment variable. The GameFrame shader keeps
+normal fog in `observe` and bypasses fog alone in `off`. The requested Glide
+mode, effective shader mode, color and table range are reported once per
+encountered shader mode as `SCORCHED_FOG_TRIAL`. No state, gamma, depth,
+combiner, game file or Matrox change. Unset the variable to restore normal
+operation. If the dark area is unchanged, inspect depth/clip or iterated
+vertex lighting next; if it changes, investigate fog semantics against a
+reference instead of leaving fog disabled. This is diagnostic only.
+
+### Follow-up: classify the residual black horizon (December 23)
+
+The A/B screenshots show that disabling fog reveals more terrain and
+buildings, but a solid-black distant band remains. The off-mode 3dfx log
+`ScorchedPlanetFix(20261222-142303).log` confirms requested table fog
+(raw mode 2), an effective mode of 0, black fog colour and table values
+7..255. This proves fog contributes to the darkness, not that GameFrame's
+fog is incorrect. The Matrox reference also has dark distant scenery, so
+do not assume that removing black terrain is an authentic correction.
+
+To isolate the remaining dark fragments, start the **3dfx** installation
+with `[Debug] Log=1` and the diagnostic below. It keeps normal fog and the
+original geometry, depth, alpha and chroma operations. The game framebuffer
+is deliberately false-coloured, including any black elements in menus/HUD;
+this is not a proposed appearance or a replacement for the reference art.
+
+```bash
+SCORCHED_GLIDE_HORIZON_TRIAL=classify SCORCHED_GLIDE_FOG_TRIAL=observe WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+- **Green:** nearly black RGB after fog, but brighter before fog.
+- **Yellow:** nearly black RGB before fog, with a dark sampled texture
+  selected as the colour combiner's other source.
+- **Magenta:** nearly black RGB before fog from another source (for example
+  iterated/constant colour, its modulation by a texture, or a combiner).
+- **Cyan:** marks an otherwise black game buffer clear, so a region of cyan
+  may indicate that no opaque scene fragment covered that cleared region.
+- **Remaining black:** not classified; possible blend, LFB/presentation,
+  previously retained buffer data, or other output. The classification is
+  performed before blending; it is not an authoritative pixel provenance map.
+
+If cyan or unexplained dark regions remain, a second diagnostic compares
+against the previous fog-off pass, with depth comparison forced to ALWAYS
+only where depth testing was requested by the game. It intentionally breaks
+occlusion; use only for diagnosis, never as a correction:
+
+```bash
+SCORCHED_GLIDE_HORIZON_TRIAL=depth-always SCORCHED_GLIDE_FOG_TRIAL=off WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+Capture the same starting position before driving. The log contains one
+`SCORCHED_HORIZON_TRIAL` heading and at most 48 distinct fog/depth-related
+state samples (combiner, depth, texture and blend). This instrumentation
+does not alter Matrox, default fog, default depth test, gamma, saves/settings,
+controller layout or the normal 4:3 presentation. Unset the two variables
+(or relaunch normally) to restore the normal renderer. Validate the visual
+result against the reference before considering any production change.
+
+Local verification against the pinned upstream source: both patch stages
+apply exactly; the modified scene GLSL compiles and links in Mesa OpenGL
+4.5 using GLSL 1.30 and 1.50. Offscreen fragment tests confirmed unchanged
+normal bright pixels, green fogged black, yellow texture black, magenta
+other-source black, unchanged alpha and chroma/alpha-test discards.
+Full Windows build and physical game comparison remain pending.
+
+### Test C result and source isolation (December 23)
+
+Maintainer test `ScorchedPlanetFix(20261223-045625).log` and screenshot
+`image(20261223-045621).webp` from Windows build #803 show green terrain and
+buildings with a large magenta band behind the terrain. There is no cyan in
+that band. Fog therefore accounts for some dark terrain, but the band is
+produced by already-dark fragments, not simply the black buffer clear.
+The log contains three distinct fog/depth-related states: all have
+depth_mode=0, depth_func=7, depth_write=false; table fog is requested and
+black. They include a flat local-constant combiner (cc=[1,0,1,2,0],
+texture_used=false, constant=0xFF080808), textured iterated modulation,
+and textured constant modulation. These samples do not associate a specific
+draw with the magenta area. Do not spend a test on forcing depth comparison
+for these depth-disabled draws.
+
+The new source marker is a refinement of the same shader diagnostic:
+
+```bash
+SCORCHED_GLIDE_HORIZON_TRIAL=source SCORCHED_GLIDE_FOG_TRIAL=observe WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+Green, yellow, cyan and residual magenta retain their previous meanings.
+For near-black before-fog pixels, **blue** now identifies FUNC_LOCAL with
+LOCAL_CONSTANT and no inversion (the RGB is directly supplied by the
+game, not a texture/vertex-light calculation). Orange identifies a
+texture modulated by a near-black constant, red a texture modulated by
+a near-black interpolated vertex colour. Bounded state telemetry includes
+distinct dark flat RGB values and logs SCORCHED_HORIZON_FLAT. The proposed
+mode only identifies the source; it does not change ordinary rendering.
+The earlier classify mode is retained. The shader compiled and linked on
+Mesa in both GLSL 1.30 and 1.50; local offscreen tests exercise all added
+colours, including flat RGB(8,8,8) with/without fog, unchanged ordinary
+RGB and alpha, and unchanged alpha/chroma discard. A physical screenshot
+is still needed. If blue confirms a native dark constant, a reference
+renderer comparison (or a deliberately optional enhancement, clearly not
+a compatibility fix) is preferable to silently changing the game's colours.
+
+
+### Test D result and optional atmosphere enhancement (December 23)
+
+Maintainer test `ScorchedPlanetFix(20261223-051200).log` and screenshot
+`image(20261223-051139).webp` from build #804 show the distant band in
+blue, confirming a native flat dark RGB source (rather than a black clear
+or missing geometry in that band). The fog-enabled state matches the
+flat constant RGB(8,8,8) and the two textured modulation states from
+test C. A Voodoo reference has not been established, so this is not
+evidence that the original renderer should render a brighter horizon.
+
+An explicitly optional aesthetic enhancement is now controlled by the
+root INI:
+
+```ini
+[Features]
+; Experimental 3DFX-only distant fog and horizon enhancement
+Enhanced3DFXAtmosphere=0
+```
+
+Set to 1 and restart for the A/B comparison. Use the ordinary launcher
+without either diagnostic variable (false-colour horizon diagnostics
+take precedence over the enhancement). Existing INIs gain the missing
+key on a normal verified launch and preserve existing settings. Both
+editions expose the key, but only the GameFrame launcher passes it on.
+
+The first experimental preset uses a restrained, slightly warm neutral
+haze (RGB 48,35,30) and a squared native table-fog factor. Only matching
+black table-fog world states are affected; fog curves remain monotonic,
+and fully fogged textured surfaces converge to the same colour as the
+matched flat distant band. No gamma, depth, blending, alpha, chroma,
+HUD or LFB presentation changes. The target colour is fixed, chosen for
+the observed starting mission; it is not sampled dynamically from sky
+textures, and other planets need visual validation. Default off.
+
+With `[Debug] Log=1`, the renderer logs `SCORCHED_ATMOSPHERE enabled=1`
+and a bounded first match for `flat_horizon` and `textured_world`. Local
+Mesa OpenGL 4.5 / GLSL 1.30 and 1.50 checks passed, including original
+pixels, full and intermediate fog, flat horizon, non-fog draw, missing
+texture, chroma and alpha-test cases. Rust configuration and world-state
+unit tests are included for Windows CI; physical game testing is pending.
+
+
+### Follow-up: isolate the two enhancements (December 23)
+
+Build #805, signature `83f18ea8`: the first enabled screenshot
+(`image(20261223-053741).webp`) showed a much more natural distant
+horizon. The maintainer subsequently reported vehicle movement blocking
+and animation trails. Logs `ScorchedPlanetFix(20261223-053704).log` and
+`ScorchedPlanetFix(20261223-054629).log` confirmed both matching states,
+with continued game frames and controller sampling and no reported GL
+error. The reference run `ScorchedPlanetFix(20261223-055346).log`
+confirmed `enabled=0`; the maintainer reported neither symptom in that
+run. The association warrants isolation, not a proven shader cause for
+the movement problem.
+
+This build moves the option to its own renderer namespace:
+
+```ini
+[3DFX]
+EnhancedAtmosphere=0
+```
+
+The previous `[Features] Enhanced3DFXAtmosphere` is read and migrated
+without changing the value; a canonical `[3DFX] EnhancedAtmosphere`
+takes precedence. Unrelated features/settings stay untouched.
+
+For both diagnostic launches, set `EnhancedAtmosphere=1` and
+`[Debug] Log=1`. The two flags select **one** unchanged treatment each
+with the same state predicates, fog curve, haze colour and per-draw
+uniform update as build #805. Neither flag bypasses the INI switch.
+Unset earlier fog/source diagnostic variables:
+
+```bash
+env -u SCORCHED_GLIDE_FOG_TRIAL -u SCORCHED_GLIDE_HORIZON_TRIAL SCORCHED_GLIDE_ATMOSPHERE_TRIAL=horizon-only WINEDEBUG=-all wine ScorchedPlanetFix.exe
+env -u SCORCHED_GLIDE_FOG_TRIAL -u SCORCHED_GLIDE_HORIZON_TRIAL SCORCHED_GLIDE_ATMOSPHERE_TRIAL=fog-only WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+With the first, the flat dark horizon receives the haze tint but native
+terrain fog is unchanged. With the second, only textured-world fog is
+modified and the native flat horizon remains dark. The resulting mixed
+appearance is intentional for diagnosis. Log mode must be
+`HorizonOnly` or `FogOnly`, respectively; only the corresponding
+state should match. Check each for vehicle blocking and animation trails
+in the same scene under the same controller settings. Without an explicit
+trial, the old combined behaviour remains selectable but unvalidated;
+keep `EnhancedAtmosphere=0` for normal play. The 3DFX and Matrox
+renderers, input bindings, and 4:3 presentation are otherwise unchanged.
+
+### Test H: isolate stale colour-buffer contents (December 23)
+
+Test F (horizon-only) was rejected: the maintainer reported blocked movement
+and grey bird/building shadows, so the flat-colour predicate is too broad.
+Test G (fog-only, signature `bf11c546`) was also rejected: the supplied
+23-second recording shows persistent explosion rings and debris, frozen
+patches of scene, metallic tile patterns and black gaps. The cockpit still
+updates. Its accompanying log confirms `FogOnly` and the textured-world
+match, no reported GL error, and `clear:0` throughout the sampled mission
+intervals. A native no-clear frame can be legitimate if geometry covers
+it completely; the log alone does not establish a renderer bug or
+a causal connection to the RGB-only atmosphere change.
+
+Test H repeats G with exactly one additional, explicit diagnostic:
+clear the **back colour buffer only** to black before the first drawing
+command per swap while the verified game phase is 2. A native clear
+or earlier drawing command consumes the opportunity; do not erase
+the front buffer, change the depth buffer or alter the shader treatment.
+Use the same INI values as G (`[3DFX] EnhancedAtmosphere=1`,
+`[Debug] Log=1`):
+
+```bash
+env -u SCORCHED_GLIDE_FOG_TRIAL -u SCORCHED_GLIDE_HORIZON_TRIAL SCORCHED_GLIDE_ATMOSPHERE_TRIAL=fog-only SCORCHED_GLIDE_FRAME_CLEAR_TRIAL=color WINEDEBUG=-all wine ScorchedPlanetFix.exe
+```
+
+Look for `SCORCHED_FRAME_CLEAR_TRIAL color_clears=...` in the session log
+and repeat the same mission through the late combat scene. If trails
+become black gaps, old colour pixels were involved but new geometry
+still fails to cover the screen. If trails remain, investigate the
+draw stream/textures instead. If the scene is entirely correct, repeat
+the comparison before treating a forced clear as a fix. Keep atmosphere
+disabled for normal play; clearing without the environment variable
+remains exactly as the game requested. Do not infer a movement/physics
+fix from this visual test. No Matrox or control changes.
+
+## Gameplay performance budget (2026-12-25)
+
+The owner's 3dfx session `1798188664352107300-26728` (launcher
+signature `2.0.2-617ea85f`) confirms New Game no longer has the
+multi-second wait. The original AMD OpenGL presentation is 640x480 to
+1280x960. EnhancedAtmosphere is off. Main menu returns to 58.8 FPS,
+while mission samples (frames 600 through 4400, 100-frame intervals)
+range from 19.7 to 42.6 FPS; the time-weighted rate is about 28.0 FPS.
+The first 19 intervals average 35.4 FPS and the last 20 average 23.4 FPS.
+The asynchronous render thread reports only 6–16% busy time during
+these mission intervals; this is not GPU utilization and does not
+exclude synchronous Glide calls or waiting on the renderer. The two
+outside-swap stalls at frames 2508/2509 also show game-thread CPU time
+near the elapsed wall time. These observations motivate measurement,
+not another speculative timing or physics patch.
+
+With `[Debug] Log=1`, the existing swap timers now additionally
+report `SCORCHED_FRAME_BUDGET` every ~2 seconds (or 240 frames).
+Each interval includes matched completed game-thread swap cycles,
+excluding the first swap without a prior timestamp:
+- `outside_swap_ms`: time between returning from a swap and entering
+  the next; includes game code, other Glide API calls and waits.
+- `inside_swap_ms`: measured swap body, partitioned into `pad_ms`
+  (input tick), `queue_flush_ms` (push/flush), `limiter_ms` (frame cap)
+  and `other_inside_ms` (remaining work, including LFB and movie pump).
+- `game_thread_outside_cpu_ms` / `game_thread_inside_cpu_ms`: CPU
+  time of the calling game thread, measured with the existing Windows
+  thread counters. Report None if any CPU sample is unavailable;
+  CPU counter granularity means small per-frame values are approximate.
+- `frames`, `elapsed_ms`, `fps`: matched interval totals.
+
+No new INI key: this is diagnostic-only under the existing Log setting.
+There are no changes to frame pacing, joystick handling, rendering,
+game executable, or Matrox. Reproduce the same mission for ~2–3 minutes
+with FPSLimit=60 / ShowFPS=1 / Log=1 and send the new renderer log.
+A separate Log=0 repeat with the on-screen FPS can later quantify logging
+overhead if needed. Low render-thread occupancy alone must not be used
+to infer the specific game function causing the regression.
+
+## Gameplay CPU localization: synchronous Glide API sampling (2026-12-25)
+
+The owner's follow-up 3dfx session `1798189415561691800-35204`
+(signature `2.0.2-5e47b11e`) contains 76 complete mission budget
+intervals, 5297 frames in 153.161 seconds (34.6 FPS; range 25.0–44.2).
+Approximately 99.5% of wall time is outside the swap body and the
+calling thread accounts for approximately 99.6% of elapsed CPU time
+(one logical core, subject to Windows thread-counter granularity).
+Average per frame: 28.78ms outside swap, 0.13ms inside swap, 0.083ms
+input tick, 0.006ms measured queue flush and zero measured pacing.
+This establishes a CPU-bound game thread, not a blocking swap or FPS
+cap. It does NOT distinguish native game computation from synchronous
+Glide API work on that same thread.
+
+One specific candidate: the render-thread probe records roughly 60
+LFB images per mission frame. The pinned GameFrame early LFB write
+pointer capture searches the entire logical framebuffer for modified
+marker pixels and clears the staging buffer for each outstanding
+write. If many of these images use this path rather than direct
+rectangle writes, the repeated full-buffer scans may dominate.
+Measure before optimizing; don't change the marker/texture/alpha/
+depth semantics or the original executable.
+
+Under existing `[Debug] Log=1`, the new `SCORCHED_API_BUDGET` line
+samples one complete inter-swap interval in four, on the same thread.
+The other three are retained as an overhead/reference check. A
+guard around each exact pinned exported Glide API (except
+grBufferSwap) measures its outermost inclusive wall time. Nested
+exported calls are not double-counted. The categories are draw, LFB,
+readback, texture, state, query, other. On the sampled intervals only,
+`lfb_capture_us` and `lfb_capture_calls` record actual outstanding
+LFB buffer captures, including marker scan/conversion/clear and queuing;
+`lfb_scan_pixels` counts the logical pixels examined in these captures.
+The capture total is an overlapping subset of `api_us`, not another
+additive API category. Compare sampled and unsampled average outside
+time; compare API time against sampled outside time. No timers run in
+the exported calls when logging is disabled. No debugger, thread
+suspension, executable modification, new user setting, rendering or
+input behavior change. Repeat a 2–3 minute 3dfx mission with Log=1
+and the existing FPS settings.
+
+## Exact SIMD early-LFB marker scan (2026-12-25)
+
+Session `1798190207597976800-4152` (signature `2.0.2-aa0ac95e`):
+133 complete mission intervals, 1848 sampled frames and 5543 unsampled.
+Average sampled outside-swap time 36.52 ms, unsampled 36.26 ms.
+Synchronous APIs 35.35 ms/frame; LFB captures alone 34.92 ms/frame
+(95.6% of sampled outside-swap time), 74.35 captures and 22.84 million
+logical pixels per frame. Draw, texture and state API time is negligible
+in comparison. Mission average 27.42 FPS; this is not a controlled
+comparison with the prior mission.
+
+Use AVX2 or SSE2 (runtime CPU/OS detection) for locating the exact
+unswizzled LFB marker bounds, with the original scalar path on unsupported
+CPUs, swizzled writes or invalid dimensions. 16-bit compares the whole
+word; 32-bit ignores the upper 8 bits exactly as before. Stride padding,
+unaligned data and partial vector tails are handled explicitly. The
+existing RGBA conversion, unwritten-pixel alpha, lower-left origin,
+buffer reset, queue, frame limit and game EXE are unchanged. Matrox
+does not use this wrapper. Unit tests compare exact exclusive bounds
+against the scalar calculation on sparse, dense, empty, edge, padded,
+unaligned, alpha-only and deterministic randomized inputs.
+
+Diagnostic `SCORCHED_LFB_SCAN backend=Avx2|Sse2|Reference` identifies the
+chosen backend. To compare the original scan path within the same build:
+set PowerShell's `$env:SCORCHED_GLIDE_LFB_SCAN = "reference"` before
+launch; remove it with `Remove-Item Env:SCORCHED_GLIDE_LFB_SCAN` for the
+default automatic path. No new INI option. Compare the same mission with
+Log=1, ShowFPS=1, FPSLimit=60, and unchanged other settings. Check the
+HUD/radar, effects, and menus; compare sampled capture time and actual FPS.
+This change does not yet optimize RGBA conversion or buffer clearing.
+
+## Read-only 1.06 ground-motion trace (2026-12-25)
+
+The optimized LFB path restores CPU headroom, but the same build reports
+ground steering/motion and HUD regressions at higher actual frame rates.
+The 50 FPS trial averaged about 49 FPS. Do not equate render throughput
+with simulation correctness or alter the global clock yet.
+
+The two examined 3dfx 1.06 layouts use a shared normalized elapsed-time
+float (approximately 12 times elapsed seconds), a 0x160-byte entity table
+and a distinct player index. The native joystick command handler gates
+axis updates on player state and two other fields. An opt-in read-only
+trace checks the original timer, entity loop, current-player access,
+command gate and command store anchors, and refuses unknown/relocated
+layouts. The original executable and all simulation/rendering paths
+remain unchanged. Matrox is not supported by these anchors.
+
+With [Debug] Log=1 and PowerShell
+`$env:SCORCHED_PHYSICS_PROBE = "1"`, the existing outer game-thread
+boundary records at most one sample per 100 ms of mission gameplay.
+The line includes elapsed wall time, native joystick poll counter and
+last delivered axes/buttons, input mode, player index, normalized time
+step, callback RVA, raw player state/command/gate fields and position/
+orientation components. Floats are reported as lossless IEEE-754 hex;
+raw field offsets are intentionally not given speculative semantics.
+The report's id is the sample sequence; held is the pad ID, pressed
+is the SDL held mask and released is the most recently observed focus
+flag. A matrix=0 marks an unavailable position/orientation read.
+
+Use the same 3dfx 1.06 installation, controller, terrain/slope and
+settings (EnhancedAtmosphere=0, automatic LFB scan) at FPSLimit=30 and
+60. Keep acceleration and one steering direction held for several
+seconds on approach to the slope and during any block, then attempt
+the opposite direction and take off. Include the logs of both sessions,
+noting HUD anomalies. If possible compare keyboard separately after the
+controller trial. End the diagnostic by removing the environment
+variable; no persistent INI setting is introduced.
+
+Local harness checks confirmed both examined language layouts and the
+alternate EN/ES/IT executable, rejection of Matrox and mutated command
+anchors, sample rate limiting and opt-in behavior. Actual Windows/Wine
+runtime behavior is still to be verified.
+
+## Short world-update cadence trial (2026-12-25)
+
+Same build A/B, 1.06, no atmosphere correction. Full level 1 at 30 FPS
+(29.73 measured) passes even on slopes; the 60 FPS run (58.68 measured)
+is abandoned because ground movement, birds and bonus positions are
+abnormal. Normalized ground delta medians 0.4028 vs 0.2039. The bottom
+quartile of observed horizontal speed under held acceleration with fresh
+native polls is 0.473 vs 0.0745 game units/second; native control gates
+remain clear. This is observational (different driving routes).
+The ground integration loop truncates delta * 8.333333 to an integer,
+so at these medians it uses three vs one integration passes. That
+could explain a ground-specific discontinuity, but is not enough to
+explain the other entities or prove the cause.
+
+Trial: opt in with `SCORCHED_PHYSICS_CADENCE=1`. The two verified 3dfx
+layouts have a phase-2 native world dispatch after elapsed-time
+calculation and absolute clock advancement. Coalesce only normalized
+positive steps below 0.25 (approximately 20.83 ms); run the original
+world update once the accumulated step reaches that threshold. At a
+steady 60 FPS this results in approximately 30 world updates per
+second using the original total elapsed time, not a doubled clock or
+a 30 FPS rendering cap. At 30 or 45 FPS ordinarily no coalescing.
+Restore the original frame delta when returning. Do not change the
+native timer, absolute time, menu/video path, existing FPS cap, Glide
+state, atmosphere, input mapping, or disk executable. Bypass replay/
+recording, pause and non-mission paths; discard pending fractional time
+on detected clock reset or phase transition. The patch checks the
+existing physics anchors, exact dispatcher and case-2 table entry,
+callee prologue and native pause guard before changing only the CALL
+displacement in the loaded image. Matrox is excluded. Logging records
+`physics_cadence_installed` and per-second calls, skipped, merged,
+bypassed and max normalized step in IEEE-754 hex. Also keep
+`SCORCHED_PHYSICS_PROBE=1` for direct comparison.
+
+With FPSLimit=60, EnhancedAtmosphere=0 and unchanged native gamepad and
+automatic LFB scan, test 1–2 minutes of the same first mission: ground
+slopes, steering, takeoff/landing, birds, falling bonus objects, HUD
+and mission timer. Stop immediately on regressions. Use
+`Remove-Item Env:SCORCHED_PHYSICS_CADENCE -ErrorAction SilentlyContinue`
+before launching to revert to ordinary simulation. This is a
+diagnostic isolation of simulation cadence, not a final fix: object
+motion may still update at about 30Hz with 60Hz display, and short
+input transitions and HUD behavior must be checked.
+
+### Save-thumbnail correction (3dfx only)
+
+Four user-provided V2 saves contained 4096 identical RGB565 pixels (0x0821)
+in their 64x64 thumbnail at offset 21. The result was also observed at
+30 FPS, with the simulation trial disabled. Both known 1.06 executable
+families are qualified by exact native thumbnail resize callsites and the
+original scaler prologue. The original resize runs first; only the
+observed uniform 0x0821 result in the native 64x64 RGB565 thumbnail buffer
+is eligible for recovery. On the game thread, read the preceding mission
+front buffer using GameFrame's existing synchronous RGB565 readback and
+sample it at 64x64. Reject empty, uniform, non-mission or unexpected
+readbacks. No per-frame readbacks, save format changes, or Matrox
+rendering changes. No rewriting of existing save files.
+The logs report `save_thumbnail_installed`, `save_thumbnail_recovered`,
+or the reason for retaining native output.
+
+Two subsequent V2 saves contained complete RGB565 mission thumbnails. A
+software reinterpretation as ARGB1555 reproduced the observed green and
+transparent image. The unsuccessful render-side texture matching trial was
+removed. The replacement qualifies both 3dfx 1.06 executable families'
+native menu preview-load callers, 16-bit loader branch and save-preview
+blit caller. Convert only the relevant 64x64 tile in the 128x128 16-bit
+menu atlas from RGB565 to opaque ARGB1555. When saving, use the unmodified
+RGB565 source pixelmap to update only the display tile; the original save
+serializer continues to read the source. When loading from disk, the native
+loader writes the unconverted RGB565 words into the tile before conversion.
+Refuse unexpected pointers, dimensions, pitch or non-writable memory; leave
+uniform legacy thumbnails unchanged. Log `save_preview_installed`,
+`save_preview_loaded_1555` or `save_preview_created_1555`, with slot and
+pre/post FNV-1a hashes. No per-frame GPU readbacks or file reads are introduced.
+Matrox does not compile these 3dfx-only hooks.
+
+Validated on Windows with build 1e48b17b (2026-12-25): the two previous
+test saves displayed complete thumbnails, a new save produced its own
+complete thumbnail and the log confirmed matching creation/reload hashes.
+The original uniform thumbnails remain unrecoverable without resaving
+from gameplay. Enable the correction by default; no environment variable
+is required. For diagnostics only, set `SCORCHED_SAVE_THUMBNAIL=0` to
+disable both hooks, or remove that override to restore the default.
+The alternate FR/DE binary was statically qualified; in-game testing of
+that variant and Wine remains outstanding.
