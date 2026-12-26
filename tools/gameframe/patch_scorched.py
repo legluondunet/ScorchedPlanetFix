@@ -103,7 +103,28 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
     else if (uFog == 1) c = mix(c, uFogColor, vColor.a);
     // Keep alpha, chroma and rasterization unchanged. Mark only fragments
     // whose final RGB is nearly black (8/255 or below before presentation).
-    if (uScorchedHorizon != 0 && all(lessThanEqual(c, vec3(8.0 / 255.0)))) {
+    if (uScorchedHorizon == 3 || uScorchedHorizon == 4) {
+        // Only the exact flat RGB(8,8,8) state receives marker 3/4.
+        // Respect all of the existing alpha/chroma tests. The colour bands
+        // reveal whether the horizon and the shadows share fog coordinates.
+        int band;
+        if (uScorchedHorizon == 3) {
+            float f = fogTable(vOow);
+            band = f < 64.0 ? 0 : f < 128.0 ? 1 : f < 192.0 ? 2 :
+                   f < 230.0 ? 3 : f < 250.0 ? 4 : f < 254.5 ? 5 : 6;
+        } else {
+            float w = 1.0 / max(vOow, 1e-9);
+            band = w < 16.0 ? 0 : w < 64.0 ? 1 : w < 256.0 ? 2 :
+                   w < 1024.0 ? 3 : w < 4096.0 ? 4 : w < 16384.0 ? 5 : 6;
+        }
+        if      (band == 0) c = vec3(1.0, 0.0, 0.0); // red
+        else if (band == 1) c = vec3(1.0, 0.5, 0.0); // orange
+        else if (band == 2) c = vec3(1.0, 1.0, 0.0); // yellow
+        else if (band == 3) c = vec3(0.0, 1.0, 0.0); // green
+        else if (band == 4) c = vec3(0.0, 1.0, 1.0); // cyan
+        else if (band == 5) c = vec3(0.0, 0.0, 1.0); // blue
+        else                c = vec3(1.0, 0.0, 1.0); // magenta
+    } else if (uScorchedHorizon != 0 && all(lessThanEqual(c, vec3(8.0 / 255.0)))) {
         if (any(greaterThan(beforeFog, vec3(8.0 / 255.0)))) {
             c = vec3(0.0, 1.0, 0.0); // green: darkened by fog
         } else if (uScorchedHorizon == 2 && uCC.x == 1 && uCC.z == 1 &&
@@ -138,9 +159,15 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
         // variable is read once per process, so normal mode needs no GL call.
         let marker = scorched_horizon_marker(horizon);
         if marker != 0 {
-            (gl.Uniform1i)(p.loc("uScorchedHorizon"), marker);
+            // In the selective trials, reset to zero for every ineligible
+            // state. No false-colour carry-over to terrain, HUD or menus.
+            let selected = scorched_horizon_state_marker(horizon, s, fog);
+            (gl.Uniform1i)(p.loc("uScorchedHorizon"), selected);
+            if selected >= 3 {
+                scorched_horizon_distance_table(s);
+            }
         }
-        if horizon != ScorchedHorizonTrial::Normal {
+        if horizon != ScorchedHorizonTrial::Normal && marker < 3 {
             scorched_horizon_state(s, fog);
         }""")
     replace("render/state.rs",
@@ -155,13 +182,15 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
 
 // Explicit, process-local diagnostics. Neither mode is enabled by default.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ScorchedHorizonTrial { Normal, Classify, Source, DepthAlways }
+enum ScorchedHorizonTrial { Normal, Classify, Source, DepthAlways, FlatFog, FlatW }
 
 fn scorched_horizon_trial_from(value: &str) -> ScorchedHorizonTrial {
     match value {
         "classify" => ScorchedHorizonTrial::Classify,
         "source" => ScorchedHorizonTrial::Source,
         "depth-always" => ScorchedHorizonTrial::DepthAlways,
+        "flat-fog" => ScorchedHorizonTrial::FlatFog,
+        "flat-w" => ScorchedHorizonTrial::FlatW,
         _ => ScorchedHorizonTrial::Normal,
     }
 }
@@ -182,8 +211,26 @@ fn scorched_horizon_marker(trial: ScorchedHorizonTrial) -> i32 {
     match trial {
         ScorchedHorizonTrial::Classify => 1,
         ScorchedHorizonTrial::Source => 2,
+        ScorchedHorizonTrial::FlatFog => 3,
+        ScorchedHorizonTrial::FlatW => 4,
         _ => 0,
     }
+}
+
+fn scorched_horizon_state_marker(trial: ScorchedHorizonTrial, s: &State, fog: i32) -> i32 {
+    let marker = scorched_horizon_marker(trial);
+    if marker >= 3 && scorched_atmosphere_kind(s, fog) != 1 { 0 } else { marker }
+}
+
+// Record the exact native fog table for the marked flat state. At most four
+// distinct tables per process, not per draw or frame.
+fn scorched_horizon_distance_table(s: &State) {
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<Vec<[u8; 64]>>> = OnceLock::new();
+    let mut seen = SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() >= 4 || seen.contains(&s.fog_table) { return; }
+    seen.push(s.fog_table);
+    crate::log::log!("SCORCHED_HORIZON_DISTANCE constant=0x{:08X} table={:?}", s.constant, s.fog_table);
 }
 
 fn scorched_horizon_depth_func(trial: ScorchedHorizonTrial, requested: u32) -> u32 {
@@ -191,7 +238,7 @@ fn scorched_horizon_depth_func(trial: ScorchedHorizonTrial, requested: u32) -> u
 }
 
 fn scorched_horizon_clear(trial: ScorchedHorizonTrial, rgb: [f32; 3]) -> [f32; 3] {
-    if scorched_horizon_marker(trial) != 0 && rgb == [0.0; 3] {
+    if matches!(trial, ScorchedHorizonTrial::Classify | ScorchedHorizonTrial::Source) && rgb == [0.0; 3] {
         [0.0, 1.0, 1.0] // cyan: black game clear colour, not a drawn triangle
     } else { rgb }
 }
@@ -234,11 +281,30 @@ fn scorched_horizon_state(s: &State, effective_fog: i32) {
 mod scorched_horizon_trial_tests {
     use super::*;
     #[test]
+    fn selective_distance_markers_exclude_other_states() {
+        let mut s = State::new(640, 480);
+        for (trial, marker) in [(ScorchedHorizonTrial::FlatFog, 3), (ScorchedHorizonTrial::FlatW, 4)] {
+            s.fog_mode = 2;
+            s.blend = [1, 5, 4, 0];
+            s.alpha_test = [5, 0];
+            s.cc = [1, 0, 1, 2, 0];
+            s.constant = 0xff08_0808;
+            assert_eq!(scorched_horizon_state_marker(trial, &s, 2), marker);
+            assert_eq!(scorched_horizon_state_marker(trial, &s, 0), 0);
+            s.constant = 0xff00_0000;
+            assert_eq!(scorched_horizon_state_marker(trial, &s, 2), 0);
+            s.constant = 0xff08_0808;
+            s.cc = [3, 1, 0, 1, 0];
+            assert_eq!(scorched_horizon_state_marker(trial, &s, 2), 0);
+        }
+    }
+
+    #[test]
     fn horizon_diagnostics_are_independent_and_opt_in() {
-        for value in ["", "0", "1", "invalid", "Classify", "off", "classify", "source", "depth-always"] {
+        for value in ["", "0", "1", "invalid", "Classify", "off", "classify", "source", "depth-always", "flat-fog", "flat-w"] {
             let trial = scorched_horizon_trial_from(value);
             assert_eq!(scorched_horizon_marker(trial), match value {
-                "classify" => 1, "source" => 2, _ => 0
+                "classify" => 1, "source" => 2, "flat-fog" => 3, "flat-w" => 4, _ => 0
             });
             for func in 0..=15 {
                 assert_eq!(scorched_horizon_depth_func(trial, func),
@@ -259,7 +325,7 @@ def apply_atmosphere_patch() -> None:
     replace("render/shaders.rs",
             "uniform int uScorchedHorizon; // diagnostic-only false colours",
             """uniform int uScorchedHorizon; // diagnostic-only false colours
-uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world""")
+uniform int uScorchedAtmosphere; // 0 original, 1/2 legacy, 3/4 selective far fog""")
     replace("render/shaders.rs",
             "    if (uFog == 2) c = mix(c, uFogColor, fogTable(vOow) / 255.0);",
             """    if (uFog == 2) {
@@ -271,6 +337,14 @@ uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world
             c = haze;
         } else if (uScorchedAtmosphere == 2 && uTexFn != 0 && uTexFn != 10) {
             c = mix(c, haze, f * f);
+        } else if (uScorchedAtmosphere == 3 ||
+                   (uScorchedAtmosphere == 4 && uTexFn != 0 && uTexFn != 10)) {
+            // Test I: near shadows <64/255; the far flat band is 230..<250.
+            // Keep native opacity and the exact native RGB below 192/255.
+            // Fade only the fog colour (not the whole object) through the
+            // gap to full warm haze at 230/255; no changes to alpha/depth.
+            float farWeight = smoothstep(192.0 / 255.0, 230.0 / 255.0, f);
+            c = mix(c, mix(uFogColor, haze, farWeight), f);
         } else {
             c = mix(c, uFogColor, f);
         }
@@ -298,7 +372,7 @@ uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world
 // One build can test either treatment by itself; the selected mode is fixed
 // for the entire process to keep the comparison and uniform reset predictable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ScorchedAtmosphereMode { Off, Both, HorizonOnly, FogOnly }
+enum ScorchedAtmosphereMode { Off, Both, HorizonOnly, FogOnly, FarHorizon, FarWorld }
 
 fn scorched_atmosphere_from(value: &str, trial: &str) -> ScorchedAtmosphereMode {
     if value != "1" { return ScorchedAtmosphereMode::Off; }
@@ -306,6 +380,8 @@ fn scorched_atmosphere_from(value: &str, trial: &str) -> ScorchedAtmosphereMode 
         "" | "both" => ScorchedAtmosphereMode::Both,
         "horizon-only" => ScorchedAtmosphereMode::HorizonOnly,
         "fog-only" => ScorchedAtmosphereMode::FogOnly,
+        "far-horizon" => ScorchedAtmosphereMode::FarHorizon,
+        "far-world" => ScorchedAtmosphereMode::FarWorld,
         _ => ScorchedAtmosphereMode::Off,
     }
 }
@@ -326,6 +402,8 @@ fn scorched_atmosphere_filter(mode: ScorchedAtmosphereMode, kind: i32) -> i32 {
     match (mode, kind) {
         (ScorchedAtmosphereMode::Both | ScorchedAtmosphereMode::HorizonOnly, 1) => 1,
         (ScorchedAtmosphereMode::Both | ScorchedAtmosphereMode::FogOnly, 2) => 2,
+        (ScorchedAtmosphereMode::FarHorizon | ScorchedAtmosphereMode::FarWorld, 1) => 3,
+        (ScorchedAtmosphereMode::FarWorld, 2) => 4,
         _ => 0,
     }
 }
@@ -339,7 +417,7 @@ fn scorched_atmosphere_kind(s: &State, effective_fog: i32) -> i32 {
         return 0;
     }
     if s.cc == [1, 0, 1, 2, 0] && s.constant == 0xff08_0808 && !s.uses_texture() {
-        1 // original flat RGB(8,8,8) horizon
+        1 // flat RGB(8,8,8): far horizon and some nearby shadows
     } else if (s.cc == [3, 1, 0, 1, 0] || s.cc == [3, 1, 1, 1, 0]) && s.uses_texture() {
         2 // textured world; shader also checks actual texture binding
     } else { 0 }
@@ -352,7 +430,13 @@ fn scorched_atmosphere_log(kind: i32) {
     let bit = 1u8 << kind;
     if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
         crate::log::log!("SCORCHED_ATMOSPHERE matched={} haze=0x30231E",
-            if kind == 1 { "flat_horizon" } else { "textured_world" });
+            match kind {
+                1 => "flat_horizon",
+                2 => "textured_world",
+                3 => "far_flat fog_ramp=192..230",
+                4 => "far_textured fog_ramp=192..230",
+                _ => "unknown",
+            });
     }
 }
 
@@ -362,7 +446,7 @@ mod scorched_atmosphere_tests {
     #[test]
     fn only_explicit_one_enables_enhancement() {
         for value in ["", "0", "true", "off", "2"] {
-            for trial in ["", "both", "horizon-only", "fog-only", "invalid"] {
+            for trial in ["", "both", "horizon-only", "fog-only", "far-horizon", "far-world", "invalid"] {
                 assert_eq!(scorched_atmosphere_from(value, trial), ScorchedAtmosphereMode::Off);
             }
         }
@@ -371,6 +455,8 @@ mod scorched_atmosphere_tests {
             ("both",ScorchedAtmosphereMode::Both,[0,1,2]),
             ("horizon-only",ScorchedAtmosphereMode::HorizonOnly,[0,1,0]),
             ("fog-only",ScorchedAtmosphereMode::FogOnly,[0,0,2]),
+            ("far-horizon",ScorchedAtmosphereMode::FarHorizon,[0,3,0]),
+            ("far-world",ScorchedAtmosphereMode::FarWorld,[0,3,4]),
             ("invalid",ScorchedAtmosphereMode::Off,[0,0,0]),
         ] {
             assert_eq!(scorched_atmosphere_from("1", trial), mode);
