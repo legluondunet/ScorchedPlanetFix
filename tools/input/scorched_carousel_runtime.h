@@ -159,6 +159,7 @@ static void sc_guide_draw(unsigned force){
 }
 static void __cdecl sc_guide_rebuild(void);
 static unsigned sc_guide_update_available(void){
+    if(!sc_status.joystick_available||!sc_status.pad)return 0;
     char label[SC_CONTROLLER_LABEL_MAX+1];
     unsigned attached=sc_sdl3_controller_label(sc_status.pad,label);
     /* Use the original selector's availability byte: its draw, hit and

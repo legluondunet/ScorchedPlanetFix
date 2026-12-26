@@ -921,6 +921,25 @@ static void test_save_arrows(void){
     assert(sc_save_draw_models(10)==110&&model_draws==14);
     model_fail=3;assert(sc_save_panel_stream_close(21,0)==1&&model_freed==11&&!save_arrow_visible);
     submenu=2;assert(sc_save_panel_stream_close(21,0)==1&&model_opened==3);
+    /* A direct return to the mission destroys the native menu root.
+     * Its child handles are no longer ours to release. On re-entry,
+     * even if the native allocator recycles the same addresses, arrows
+     * must be freshly loaded and positioned rather than reusing cards. */
+    submenu=1;model_fail=0;
+    assert(sc_save_panel_stream_close(21,0)==1&&model_opened==4&&model_freed==14);
+    save_vk.active=save_vk_painted=1;
+    sc_save_forget_models();
+    assert(!save_arrow_models[0]&&!save_arrow_models[1]&&!save_arrow_visible&&
+           !save_vk.active&&!save_vk_painted&&model_freed==14);
+    assert(sc_save_panel_stream_close(21,0)==1&&model_opened==5&&model_freed==17);
+    /* Also cover reconstruction without an intervening outer tick. */
+    save_arrow_models[0]=100u;save_arrow_models[1]=101u;
+    assert(sc_save_panel_stream_close(21,0)==1&&model_opened==6&&model_freed==20);
+    assert(save_arrow_models[0]==32&&save_arrow_models[1]==31&&save_arrow_visible);
+    model_draws=0;
+    assert(sc_save_draw_models(10)==110&&model_draws==3);
+    assert(model_draw_sequence[1]==32&&model_draw_sequence[2]==31);
+    assert(sc_save_panel_release(9)==1&&model_freed==23);
     sc_status=(ScStatusRuntime){0};save_models=(ScSaveModels){0};save_submenu=NULL;
     save_edit=save_slot=save_rotation=save_open=save_close=NULL;
 }
@@ -961,13 +980,46 @@ static void test_save_keyboard(void){
     sc_save_vk_reset();save_vk_installed=0;save_submenu=save_edit=NULL;
     save_models=(ScSaveModels){0};sc_status=(ScStatusRuntime){0};
 }
+static DWORD *hotplug_device;
+static unsigned hotplug_turns;
+static DWORD WINAPI fixture_hotplug_key(DWORD key,DWORD mod,DWORD arg){
+    assert(key==VK_RIGHT&&!mod&&!arg&&*hotplug_device==1);
+    *hotplug_device=0;++hotplug_turns;return 0;
+}
+static void __cdecl fixture_hotplug_init(void){}
+static void test_controls_hotplug(void){
+    DWORD submenu=2,page=0,mode=1,device=1,rotation=0,transition=0,texture=0;
+    unsigned char available=1;
+    const char *language="KEYBOARD";
+    ScSdl3 controller={0};
+    controller.module=(HMODULE)(uintptr_t)1;controller.id=7;
+    hotplug_device=&device;
+    sc_status=(ScStatusRuntime){.font=fixture_guide_font,.init=fixture_hotplug_init,
+        .key=fixture_hotplug_key,.joystick_available=&available,.pad=&controller,
+        .texture=&texture,.submenu=&submenu,.mode=&mode,.page=&page,.device=&device,
+        .rotation_count=&rotation,.transition_count=&transition,.keyboard=&language,.guide_enabled=1};
+    assert(sc_guide_capture_mode()==1&&available&&sc_status.old_mode==1);
+    controller.id=0;rotation=3;
+    sc_guide_sync_devices();
+    assert(!available&&device==1&&hotplug_turns==0);
+    rotation=0;sc_guide_sync_devices();
+    assert(!available&&device==0&&hotplug_turns==1);
+    assert(sc_guide_capture_mode()==0&&sc_status.old_mode==1);
+    controller.id=8;sc_guide_sync_devices();
+    assert(available&&device==0&&hotplug_turns==1);
+    /* Removing the last pad from its detail pages restores keyboard. */
+    page=1;device=1;sc_status.guide_active=sc_status.guide_device=1;
+    controller.id=0;sc_guide_sync_devices();
+    assert(!available&&page==0&&device==0&&!sc_status.guide_active&&hotplug_turns==2);
+    sc_status=(ScStatusRuntime){0};hotplug_device=NULL;
+}
 static void test_keyboard_editor(void){
-    static unsigned char map[SC_K_SIZE];
+    static unsigned char map[SC_K_SIZE],available;
     static DWORD submenu=2,page=1,texture=0,background=0,transition=0,rotation=0,width=640,height=400;
     static const char *language="KEYBOARD";
     assert(sc_key_reset(map)==SC_KEY_OK);
     sc_status=(ScStatusRuntime){.font=fixture_guide_font,.blit=fixture_guide_blit,.mouse=fixture_guide_mouse,
-        .save_keyboard=fixture_save_keyboard,.keymap=map,.menu_width=&width,.menu_height=&height,
+        .save_keyboard=fixture_save_keyboard,.keymap=map,.joystick_available=&available,.menu_width=&width,.menu_height=&height,
         .pad=&pad,.texture=&texture,.background=&background,.submenu=&submenu,.mode=&editor_mode,
         .page=&page,.rotation_count=&rotation,.transition_count=&transition,.keyboard=&language,
         .guide_enabled=1,.guide_active=1,.editor_enabled=1,.old_mode=1};
@@ -1073,6 +1125,7 @@ int main(void){
     test_static_briefing();
     test_save_arrows();
     test_save_keyboard();
+    test_controls_hotplug();
     test_keyboard_editor();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
     return 0;
