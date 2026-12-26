@@ -1378,6 +1378,100 @@ static void sc_cadence_outer(ScPadReport report){
 }
 
 
+/* Separate experiment: preserve each world update and the native elapsed
+ * time. Only the ground integration loop's conversion of delta*8.33333
+ * may promote a count of one to two. The native loop divides and restores
+ * its own delta, preserving total time. Never replace the shared x87
+ * converter or alter any other caller. */
+#define SC_GROUND_THUNK(name,converter,phase,pause,demo,record) \
+    __attribute__((naked,noinline)) static void name(void){ \
+        __asm__ volatile( \
+            "movl $" converter ", %eax\n\t" \
+            "call *%eax\n\t" \
+            "testl %edx, %edx\n\t" \
+            "jne 1f\n\t" \
+            "cmpl $1, %eax\n\t" \
+            "jne 1f\n\t" \
+            "cmpl $2, " phase "\n\t" \
+            "jne 1f\n\t" \
+            "cmpb $0, " pause "\n\t" \
+            "jne 1f\n\t" \
+            "cmpl $0, " demo "\n\t" \
+            "jne 1f\n\t" \
+            "cmpl $0, " record "\n\t" \
+            "jne 1f\n\t" \
+            "incl %eax\n\t" \
+            "1: ret\n\t"); \
+    }
+SC_GROUND_THUNK(sc_ground_steps_en,"0x4a4408","0x537e80","0x53bc70","0x528d34","0x53bc90")
+SC_GROUND_THUNK(sc_ground_steps_fr,"0x4a46b8","0x537eb0","0x53bca0","0x528d64","0x53bcc0")
+#undef SC_GROUND_THUNK
+
+typedef struct {
+    DWORD call,restore,converter;
+    void (*thunk)(void);
+} ScGroundProfile;
+static const ScGroundProfile sc_ground_profiles[]={
+    {0x44e161,0x44ee22,0x4a4408,sc_ground_steps_en},
+    {0x44e421,0x44f0e2,0x4a46b8,sc_ground_steps_fr}
+};
+static unsigned sc_ground_install(const ScPhysicsProfile *phys){
+    if(!phys)return 0;
+    unsigned idx=(unsigned)(phys-sc_phys_profiles);
+    if(idx>=sizeof(sc_ground_profiles)/sizeof(sc_ground_profiles[0]))return 0;
+    const ScGroundProfile *p=&sc_ground_profiles[idx];
+    const ScCadenceProfile *c=&sc_cadence_profiles[idx];
+    const DWORD image=0x400000u,delta=image+phys->delta;
+    unsigned char enter[63],leave[23],helper[39],constant[4],phase[8],pause[8];
+    DWORD flag;
+    if(!sc_phys_read(p->call-34u,enter,sizeof(enter))||
+       !sc_phys_read(p->restore,leave,sizeof(leave))||
+       !sc_phys_read(p->converter,helper,sizeof(helper))||
+       !sc_phys_read(0x4b4ed4u,constant,sizeof(constant))||
+       !sc_phys_read(image+c->dispatch-30u,phase,sizeof(phase))||
+       !sc_phys_read(image+c->pause_site,pause,sizeof(pause))||
+       !sc_phys_read(image+c->demo,&flag,sizeof(flag))||
+       !sc_phys_read(image+c->record,&flag,sizeof(flag)))return 0;
+    /* Confirm the input delta, factor, conversion target, count store,
+     * divide and restore, native converter ABI, phase and pause guards. */
+    if(memcmp(enter,"\xd9\x05",2)||sc_game_u32(enter+2)!=delta||
+       memcmp(enter+6,"\xd8\x0d",2)||sc_game_u32(enter+8)!=0x4b4ed4u||
+       sc_game_u32(constant)!=0x41055555u||
+       memcmp(enter+12,"\x89\x5a\x04\x33\xdb\x8b\x49\x08\x89\x5c\x24\x5c\x89\x4a\x08\x89\x9c\x24\x90\x00\x00\x00\xe8",23)||
+       sc_game_u32(enter+35)!=(DWORD)(p->converter-p->call-5u)||
+       memcmp(enter+39,"\x89\x44\x24\x40\x3b\xc3\x7e\x10\xd9\x05",10)||
+       sc_game_u32(enter+49)!=delta||
+       memcmp(enter+53,"\xda\x74\x24\x40\xd9\x1d",6)||sc_game_u32(enter+59)!=delta||
+       memcmp(leave,"\x83\x7c\x24\x40\x00\x7e\x10\xdb\x44\x24\x40\xd8\x0d",13)||
+       sc_game_u32(leave+13)!=delta||memcmp(leave+17,"\xd9\x1d",2)||sc_game_u32(leave+19)!=delta||
+       memcmp(helper,"\x55\x8b\xec\x83\xc4\xf4\x9b\xd9\x7d\xfe\x9b\x66\x8b\x45\xfe\x80\xcc\x0c\x66\x89\x45\xfc\xd9\x6d\xfc\xdf\x7d\xf4\xd9\x6d\xfe\x8b\x45\xf4\x8b\x55\xf8\xc9\xc3",39)||
+       phase[0]!=0xa1||sc_game_u32(phase+1)!=image+c->phase||memcmp(phase+5,"\x83\xf8\x04",3)||
+       memcmp(pause,"\x38\x1d",2)||sc_game_u32(pause+2)!=image+c->pause||
+       memcmp(pause+6,"\x0f\x84",2))return 0;
+    ScCarouselPlan plan={0};
+    plan.count=1;
+    plan.patch[0].length=4;
+    plan.patch[0].before=sc_game_u32(enter+35);
+    plan.patch[0].after=(DWORD)((uintptr_t)p->thunk-(p->call+5u));
+    return sc_apply_carousel_plan((unsigned char*)(uintptr_t)image,
+        (unsigned char*)(uintptr_t)(p->call+1u),4,&plan);
+}
+static unsigned sc_ground_checked;
+static void sc_ground_outer(ScPadReport report){
+    if(sc_ground_checked)return;
+    sc_ground_checked=1;
+    wchar_t trial[4]={0},cadence[4]={0};
+    if(GetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",trial,4)!=1u||trial[0]!=L'1')return;
+    if(GetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",cadence,4)==1u&&cadence[0]==L'1'){
+        if(report)report("ground_substeps_conflict",0,0,0,0);
+        return;
+    }
+    unsigned result=sc_ground_install(sc_phys_bind());
+    if(report)report(result==1u||result==3u?"ground_substeps_installed":"ground_substeps_unsupported",
+                     result,0,0,0);
+}
+
+
 /* Only the two native save-thumbnail resize callers, never the generic
  * scaler or save serializer. Qualify both complete callsites first. */
 typedef DWORD (WINAPI *ScThumbnailResize)(DWORD,DWORD);
@@ -1897,6 +1991,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         if(phase>0u&&phase<5u)sc_save_forget_models();
     }
     #ifndef SCORCHED_NO_PHYSICS_PROBE
+    sc_ground_outer(report);
     sc_cadence_outer(report);
     sc_physics_probe(report);
     #endif
