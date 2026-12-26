@@ -671,3 +671,50 @@ and linked on Mesa with GLSL 1.30 and 1.50; 17 synthetic fragment
 checks passed (both seven-band palettes, two default-output samples and
 the previous source marker). Windows CI and physical screenshots are
 needed to validate the complete integration.
+
+### Test I result / tests K and L: selective far-fog enhancement
+
+December 26 Windows playtest (`ScorchedPlanetFix(20261226-113031).log`,
+FlatFog, EnhancedAtmosphere=0): the horizon band was cyan (fog 230..<250),
+while visible nearby building shadows and some bird fragments were red
+(fog <64). The native table was the same black fog profile, starting at
+7 and saturating at 255. The screenshots establish separation for those
+particular positions, not all distant shadows or other levels. Typical
+in-game telemetry stayed near 59 FPS; no timing changes are involved.
+
+Retain the original fog opacity and blend towards the previous warm
+haze RGB(48,35,30) only for high-opacity fog: exact original colour up to
+192/255, smooth transition from 192 to 230/255, full haze fog colour
+at 230/255 and above. This is a proposed optional visual enhancement,
+not a demonstrated Glide accuracy fix. It preserves the native texture
+contribution and does not change alpha, depth, clears, geometry, gamma,
+input, or game timing. Nearby flat shadows in the measured red band
+are untouched; distant shadows may blend into the same haze naturally.
+The same previously observed three world-state predicates constrain the
+correction; other draws stay native. No default setting changes.
+
+For the coherent far-horizon + textured-world comparison (test K),
+with `[3DFX] EnhancedAtmosphere=1` and `[Debug] Log=1`:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+.\ScorchedPlanetFix.exe
+```
+
+Look for mode=FarWorld and matched=far_flat / far_textured.
+Check the starting horizon, approach a building (including its shadow),
+watch birds, and drive and fire for several minutes. Compare against
+EnhancedAtmosphere=0. If the combination appears problematic, test L
+uses the same ramp on flat geometry alone, with
+`$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-horizon"`.
+This isolates far flat geometry while keeping textured-world fog native;
+a visible seam is possible. It is not expected to improve all dark hills.
+The earlier modes are retained for diagnostic comparison, not validated
+as defaults. Restore EnhancedAtmosphere=0 when done.
+
+Local verification: exact pinned source patch anchors, Python syntax, scene
+shader compile/link in GLSL 1.30 and 1.50, the prior 17 synthetic fragment
+checks and 53 additional selective fog checks (bit-identical nearby output,
+transition and endpoint colours, texture contribution, alpha/chroma,
+fog-free and texture-disabled paths). Physical K/L results remain pending.

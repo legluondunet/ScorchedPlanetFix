@@ -325,7 +325,7 @@ def apply_atmosphere_patch() -> None:
     replace("render/shaders.rs",
             "uniform int uScorchedHorizon; // diagnostic-only false colours",
             """uniform int uScorchedHorizon; // diagnostic-only false colours
-uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world""")
+uniform int uScorchedAtmosphere; // 0 original, 1/2 legacy, 3/4 selective far fog""")
     replace("render/shaders.rs",
             "    if (uFog == 2) c = mix(c, uFogColor, fogTable(vOow) / 255.0);",
             """    if (uFog == 2) {
@@ -337,6 +337,14 @@ uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world
             c = haze;
         } else if (uScorchedAtmosphere == 2 && uTexFn != 0 && uTexFn != 10) {
             c = mix(c, haze, f * f);
+        } else if (uScorchedAtmosphere == 3 ||
+                   (uScorchedAtmosphere == 4 && uTexFn != 0 && uTexFn != 10)) {
+            // Test I: near shadows <64/255; the far flat band is 230..<250.
+            // Keep native opacity and the exact native RGB below 192/255.
+            // Fade only the fog colour (not the whole object) through the
+            // gap to full warm haze at 230/255; no changes to alpha/depth.
+            float farWeight = smoothstep(192.0 / 255.0, 230.0 / 255.0, f);
+            c = mix(c, mix(uFogColor, haze, farWeight), f);
         } else {
             c = mix(c, uFogColor, f);
         }
@@ -364,7 +372,7 @@ uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world
 // One build can test either treatment by itself; the selected mode is fixed
 // for the entire process to keep the comparison and uniform reset predictable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ScorchedAtmosphereMode { Off, Both, HorizonOnly, FogOnly }
+enum ScorchedAtmosphereMode { Off, Both, HorizonOnly, FogOnly, FarHorizon, FarWorld }
 
 fn scorched_atmosphere_from(value: &str, trial: &str) -> ScorchedAtmosphereMode {
     if value != "1" { return ScorchedAtmosphereMode::Off; }
@@ -372,6 +380,8 @@ fn scorched_atmosphere_from(value: &str, trial: &str) -> ScorchedAtmosphereMode 
         "" | "both" => ScorchedAtmosphereMode::Both,
         "horizon-only" => ScorchedAtmosphereMode::HorizonOnly,
         "fog-only" => ScorchedAtmosphereMode::FogOnly,
+        "far-horizon" => ScorchedAtmosphereMode::FarHorizon,
+        "far-world" => ScorchedAtmosphereMode::FarWorld,
         _ => ScorchedAtmosphereMode::Off,
     }
 }
@@ -392,6 +402,8 @@ fn scorched_atmosphere_filter(mode: ScorchedAtmosphereMode, kind: i32) -> i32 {
     match (mode, kind) {
         (ScorchedAtmosphereMode::Both | ScorchedAtmosphereMode::HorizonOnly, 1) => 1,
         (ScorchedAtmosphereMode::Both | ScorchedAtmosphereMode::FogOnly, 2) => 2,
+        (ScorchedAtmosphereMode::FarHorizon | ScorchedAtmosphereMode::FarWorld, 1) => 3,
+        (ScorchedAtmosphereMode::FarWorld, 2) => 4,
         _ => 0,
     }
 }
@@ -405,7 +417,7 @@ fn scorched_atmosphere_kind(s: &State, effective_fog: i32) -> i32 {
         return 0;
     }
     if s.cc == [1, 0, 1, 2, 0] && s.constant == 0xff08_0808 && !s.uses_texture() {
-        1 // original flat RGB(8,8,8) horizon
+        1 // flat RGB(8,8,8): far horizon and some nearby shadows
     } else if (s.cc == [3, 1, 0, 1, 0] || s.cc == [3, 1, 1, 1, 0]) && s.uses_texture() {
         2 // textured world; shader also checks actual texture binding
     } else { 0 }
@@ -418,7 +430,13 @@ fn scorched_atmosphere_log(kind: i32) {
     let bit = 1u8 << kind;
     if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
         crate::log::log!("SCORCHED_ATMOSPHERE matched={} haze=0x30231E",
-            if kind == 1 { "flat_horizon" } else { "textured_world" });
+            match kind {
+                1 => "flat_horizon",
+                2 => "textured_world",
+                3 => "far_flat fog_ramp=192..230",
+                4 => "far_textured fog_ramp=192..230",
+                _ => "unknown",
+            });
     }
 }
 
@@ -428,7 +446,7 @@ mod scorched_atmosphere_tests {
     #[test]
     fn only_explicit_one_enables_enhancement() {
         for value in ["", "0", "true", "off", "2"] {
-            for trial in ["", "both", "horizon-only", "fog-only", "invalid"] {
+            for trial in ["", "both", "horizon-only", "fog-only", "far-horizon", "far-world", "invalid"] {
                 assert_eq!(scorched_atmosphere_from(value, trial), ScorchedAtmosphereMode::Off);
             }
         }
@@ -437,6 +455,8 @@ mod scorched_atmosphere_tests {
             ("both",ScorchedAtmosphereMode::Both,[0,1,2]),
             ("horizon-only",ScorchedAtmosphereMode::HorizonOnly,[0,1,0]),
             ("fog-only",ScorchedAtmosphereMode::FogOnly,[0,0,2]),
+            ("far-horizon",ScorchedAtmosphereMode::FarHorizon,[0,3,0]),
+            ("far-world",ScorchedAtmosphereMode::FarWorld,[0,3,4]),
             ("invalid",ScorchedAtmosphereMode::Off,[0,0,0]),
         ] {
             assert_eq!(scorched_atmosphere_from("1", trial), mode);
