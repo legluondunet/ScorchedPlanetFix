@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 # Use the directly reviewable, hash-locked C source committed to the repo.
 $source = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.c")).Path
-$expectedSourceHash = "aaca5988f77701a44a28a2fe6232fd89b8703191642fad62a14647afafcd2e02"
+$expectedSourceHash = "229763ac8874cdce94f8bf42e3295f0531c27f5c47e530f9e7a495f1653ccc23"
 $sourceHash = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($sourceHash -cne $expectedSourceHash) { throw "MSI95 source checksum mismatch: $sourceHash" }
 $waveHeaderHash = (Get-FileHash (Join-Path $sourceRoot "msi_gpu_batch.h") -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -63,29 +63,57 @@ $shadowObj = Join-Path $build "msi_vk_shadow_bridge.obj"
 & clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector "-I$vkRoot/include" -c (Join-Path $sourceRoot "msi_vk_shadow_bridge.c") -o $shadowObj
 if ($LASTEXITCODE -ne 0) { throw "Vulkan shadow x86 compilation failed" }
 
+$inputRoot = Join-Path $projectRoot "tools/input"
+if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "a38a3c13d7ee09f1ccf09a0a5340e3a9360191b0b557f0eb97ad388c521e20d0") { throw "SDL3 input source checksum mismatch: scorched_sdl3.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_sdl3.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "4c662f651c561f52f517a7484723e77bba58deaaeb3040a35fc5add00bf35a4b") { throw "SDL3 input source checksum mismatch: scorched_sdl3.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "5686f60cbc8b8ab3fd27d3017eb0e4724dd97a4df3ed22f05cd78a7ed08bf9e5") { throw "SDL3 input source checksum mismatch: scorched_pad.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.c") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "ffb57c32673928648f08f4aaa4a9e87cb42ad9d5513fe62d9c37b2aa35cd4906") { throw "SDL3 input source checksum mismatch: scorched_pad_session.c" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pad_session.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "c01aa64442b87ec7481746e11d29d94a584837d781b20b34a6cad513c0e26944") { throw "SDL3 input source checksum mismatch: scorched_pad_session.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "1fd851cca8236a794eb6acbe634cb6cf2219e3b6a4d34e8cb5fd8330165b9397") { throw "SDL3 WinMM source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_legacy_joy.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9f7433ae567c6649804024444983ca1b16978bfef3c486d5e72c6793f96a0413") { throw "SDL3 legacy joystick source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_native_winmm.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "6be01c042d5d82a3ce8cfe3b7ed558a21131aed1985b401baeab011962f0341f") { throw "SDL3 native WinMM dispatch source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_winmm_binding.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "40a2f9c83382354d823364fdb89937919814b179b0ec3e8cfdbaf6ad93670da3") { throw "SDL3 WinMM binding source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_layout.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "2cb11c57cf843be27fa528f3832f92bd7b24228fe82166a11ddf4550b82b6e83") { throw "SDL3 active layout source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_pointer.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "bdba2fd219072b107983db0b5df6eb4937218133f08ed1e842beb38a1e9d27ae") { throw "SDL3 pointer viewport source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_save_nav.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "9db482972331d3e5f4f10ce19ed2295677457d5d9f2f05f7d7c9ab23401342a4") { throw "Save carousel navigation source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_menu_version.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "61334839271a1740999197094f28ac902731b9ec9e63bb817815e1538c5c3497") { throw "Menu version source checksum mismatch" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "6bed68ee34b2e1153ca544012ddb291f5fae40e0459733cea76705ad7bf6c6be") { throw "Controls carousel source checksum mismatch: scorched_carousel.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_carousel_runtime.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "dff70b63b21ed140374d9a9c8bf19ee5df80b8cd8a2f08d15733a00f32d38e78") { throw "Controls carousel source checksum mismatch: scorched_carousel_runtime.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_controls_status.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "72f67946b6875ba86d4b0308eb260628674b873e4a2dfb23cce32ed77342e037") { throw "Controls status source checksum mismatch: scorched_controls_status.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_controller_label.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "724a7be9e62648262f41753928f64feb5bb57ababae9e09d1970890f4057256a") { throw "Controls status source checksum mismatch: scorched_controller_label.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_control_guide.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "ff92196ba886fd4a6be86328ba4d5d1401d0f92ce06ec366d480b251d59d425c") { throw "Controls guide source checksum mismatch: scorched_control_guide.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_guide_sites.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "db3f785fc5d5b3da6e4dd7a5ffa92791a3512209c337352dd5c7fb3e50c1b999") { throw "Controls guide source checksum mismatch: scorched_guide_sites.h" }
+if ((Get-FileHash (Join-Path $inputRoot "scorched_keyboard.h") -Algorithm SHA256).Hash.ToLowerInvariant() -cne "2eac928419ff82cabfa312a6bd13389252d7ff320e817ebd9ae41e620242b1ab") { throw "Keyboard editor source checksum mismatch: scorched_keyboard.h" }
+$padObj = Join-Path $build "scorched_sdl3.obj"
+$padSessionObj = Join-Path $build "scorched_pad_session.obj"
+& clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -c (Join-Path $inputRoot "scorched_sdl3.c") -o $padObj
+if ($LASTEXITCODE -ne 0) { throw "SDL3 x86 adapter compilation failed" }
+& clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-builtin -fno-stack-protector -D_WIN32_WINNT=0x0602 -DSCORCHED_NO_PHYSICS_PROBE -c (Join-Path $inputRoot "scorched_pad_session.c") -o $padSessionObj
+if ($LASTEXITCODE -ne 0) { throw "SDL3 x86 session compilation failed" }
+
 $def = (Resolve-Path (Join-Path $sourceRoot "msi95_probe.def")).Path
 $dll = Join-Path $build "msi95.dll"
 $arguments = @(
     "/DLL", "/MACHINE:X86", "/NODEFAULTLIB", "/ENTRY:DllMain@12",
-    "/OUT:$dll", "/DEF:$def", $obj, $vkObj, $shadowObj,
+    "/OUT:$dll", "/DEF:$def", $obj, $vkObj, $shadowObj, $padObj, $padSessionObj,
     (Join-Path $build "kernel32.lib"),
     (Join-Path $build "user32.lib"),
     (Join-Path $build "gdi32.lib")
 )
 $apiAliases = @(
-    "CreateFileA@28", "GetTickCount@0", "QueryPerformanceCounter@4",
+    "CreateFileA@28", "GetTickCount@0", "GetTickCount64@0", "GetEnvironmentVariableW@12", "GetForegroundWindow@0", "PostMessageA@16", "QueryPerformanceCounter@4",
     "QueryPerformanceFrequency@4", "Sleep@4", "GetEnvironmentVariableA@12",
     "GetModuleHandleA@4", "GetProcAddress@8", "LoadLibraryExW@12", "FreeLibrary@4", "GetModuleHandleW@4", "IsWindow@4", "IsIconic@4",
     "WriteFile@20", "CloseHandle@4", "GetModuleFileNameA@12",
     "GetFileAttributesA@4", "GetLastError@0",
     "VirtualAlloc@16", "VirtualFree@12", "AddVectoredExceptionHandler@8",
     "CreateFileMappingA@24", "MapViewOfFile@20", "UnmapViewOfFile@4", "GetCurrentThreadId@0",
-    "VirtualQuery@12", "RegisterClassA@4", "CreateWindowExA@48",
+    "GetCurrentProcess@0", "FlushInstructionCache@12", "VirtualQuery@12", "VirtualProtect@16", "GetModuleHandleExW@12", "RegisterClassA@4", "CreateWindowExA@48",
     "ShowWindow@8", "UpdateWindow@4", "LoadImageA@24", "SendMessageA@16",
     "PeekMessageA@20",
     "TranslateMessage@4", "DispatchMessageA@4", "DefWindowProcA@16",
     "CallWindowProcA@20", "GetDC@4", "ReleaseDC@8",
-    "GetClientRect@8", "AdjustWindowRect@12", "GetSystemMetrics@4",
+    "GetClientRect@8", "GetCursorPos@4", "SetCursorPos@8", "ScreenToClient@8", "ClientToScreen@8", "GetAsyncKeyState@4", "MapVirtualKeyA@8", "AdjustWindowRect@12", "GetSystemMetrics@4",
     "DestroyWindow@4", "BeginPaint@8", "EndPaint@8",
     "StretchDIBits@52", "PatBlt@24", "SetStretchBltMode@8", "SetBrushOrgEx@16"
 )

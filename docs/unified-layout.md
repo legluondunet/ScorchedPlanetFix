@@ -21,12 +21,14 @@ ScorchedPlanetFix/
     splanetw.exe.bak             [Matrox original backup]
     msi95.dll                    [Matrox clean-room driver only]
     splanet.ini                  [the game's original native INI]
+    SDL3.dll                     [gamepad development branch; both editions]
     ...                          [game resources, video, saves]
   state/
     ScorchedPlanetFix.install-receipt.txt
   docs/
     README.md
     LICENSE
+    SDL3-LICENSE.txt             [gamepad development branch]
     ScorchedPlanetFix.ini.example
     build-info.txt
 ```
@@ -40,7 +42,9 @@ are distributed in the launcher.
 
 Both renderers are embedded in ScorchedPlanetFix.exe. The active renderer
 DLL must be next to the game's executable for native Windows/Wine DLL
-resolution. No extra `third_party/` or `dlls/` directory is required.
+resolution. The gamepad development branch also embeds the verified x86 SDL3 DLL
+and provisions it as `game/SDL3.dll`, with its license under `docs/`. No extra
+`third_party/` or `dlls/` directory is required; `state/` remains for receipts.
 
 ## Settings
 

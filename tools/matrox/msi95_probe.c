@@ -17,6 +17,9 @@ int _fltused = 0; /* MSVC x86 floating-point support marker; no CRT */
 #include "msi_gpu_deferred_finish.h"
 #include "msi_gpu_bypass.h"
 #include "msi_gpu_pilot_storage.h"
+#include "../input/scorched_pad_session.h"
+#include "../input/scorched_pointer.h"
+#include "../input/scorched_menu_version.h"
 typedef unsigned char BYTE;
 typedef unsigned short WORD;
 typedef unsigned int DWORD;
@@ -1275,6 +1278,59 @@ static void vk_report(const char *message,int code){
 static void vk_stop(void){
     matrox_vk_close();g_vk_active=0;
 }
+static unsigned pad_menu_evidence(void);
+static ScVersionVisibility g_version_visibility;
+static char g_version_label[SC_VERSION_MAX+1];
+static WORD g_version_frame[640u*400u];
+static int g_fps_enabled;
+static unsigned g_fps_started,g_fps_frames,g_fps_value,g_fps_valid;
+static DWORD g_fps_since;
+/* Use successful final presentations, never WM_PAINT repaint calls or the cap.
+ * Unsigned tick deltas also handle GetTickCount wraparound. */
+static void fps_presented(DWORD now){
+    if(!g_fps_started){g_fps_started=1;g_fps_since=now;return;}
+    if(g_fps_frames<1000000u)++g_fps_frames;
+    DWORD ms=now-g_fps_since;
+    if(ms>=1000u){
+        /* Round and clamp the display; the real cap/simulation are unchanged. */
+        unsigned value=(g_fps_frames*1000u+ms/2u)/ms;
+        g_fps_value=value>999u?999u:value;
+        g_fps_valid=1;g_fps_frames=0;g_fps_since=now;
+    }
+}
+static void fps_paint(WORD *pixels){
+    char label[8]="FPS ---";
+    if(g_fps_valid){
+        unsigned n=g_fps_value;
+        label[4]=n>=100u?(char)('0'+n/100u):' ';
+        label[5]=n>=10u?(char)('0'+(n/10u)%10u):' ';
+        label[6]=(char)('0'+n%10u);
+    }
+    /* 46x11 black plaque and 5x7 pale gold glyphs, top left of 4:3 image. */
+    for(unsigned y=4u;y<15u;y++)
+        for(unsigned x=6u;x<52u;x++)pixels[y*640u+x]=0;
+    for(unsigned i=0;i<7u;i++){
+        const unsigned char *rows=sc_version_glyph(label[i]);
+        for(unsigned y=0;y<7u;y++)for(unsigned x=0;x<5u;x++)
+            if(rows[y]&(1u<<(4u-x)))
+                pixels[(6u+y)*640u+8u+i*6u+x]=SC_VERSION_RGB565;
+    }
+}
+static const WORD *version_pixels(void){
+    if(!g_initialized||!g_color||g_info.msiColor.BytesPerPixel!=2||
+       g_info.msiColor.Pitch!=1280||g_info.msiColor.MemSize!=512000||
+       (!g_version_label[0]&&!g_fps_enabled))return (const WORD*)g_color;
+    unsigned phase=sc_pad_session_visual_phase();
+    unsigned previous=g_version_visibility.visible;
+    unsigned icons=(phase==0u||phase==5u)?pad_menu_evidence():0;
+    unsigned visible=g_version_label[0]?sc_version_visible(&g_version_visibility,phase,icons):0;
+    if(visible!=previous)logtext(visible?"MENU_VERSION visible=1":"MENU_VERSION visible=0");
+    if(!visible&&!g_fps_enabled)return (const WORD*)g_color;
+    msi_gpu_native_copy((BYTE*)g_version_frame,(const BYTE*)g_color);
+    if(visible)sc_version_paint(g_version_frame,g_version_label);
+    if(g_fps_enabled)fps_paint(g_version_frame);
+    return g_version_frame;
+}
 static void preview_blit(HDC dc){
     if(!g_initialized || !g_color || !dc || !g_info.msiColor.pMem)return;
     if(g_info.msiColor.BytesPerPixel!=2 || g_info.msiColor.Pitch<=0)return;
@@ -1287,12 +1343,11 @@ static void preview_blit(HDC dc){
     if(cw<=0||ch<=0)return;
     /* The original 640x400 Matrox framebuffer uses non-square source pixels.
      * Present at the CRT-correct 4:3 display aspect, not raw 8:5 sample ratio.
-     * Only the GDI presentation rectangle changes: original game framebuffer,
-     * vertices and OEM Win32 input/callbacks are untouched. */
-    int dstw=cw,dsth=(cw*3)/4;
-    if(dsth>ch){dsth=ch;dstw=(ch*4)/3;}
+     * The same image rectangle is used for input mapping. The framebuffer
+     * and original OEM rendering coordinates remain untouched. */
+    ScPointerViewport viewport=sc_pointer_viewport(cw,ch);
+    int dstw=viewport.w,dsth=viewport.h,dx=viewport.x,dy=viewport.y;
     if(dstw<1 || dsth<1)return;
-    int dx=(cw-dstw)/2,dy=(ch-dsth)/2;
     /* Clear pillar/letterbox bars in windowed and borderless preview. */
     if(dx>0){PatBlt(dc,0,0,dx,ch,BLACKNESS);PatBlt(dc,dx+dstw,0,cw-dx-dstw,ch,BLACKNESS);}
     if(dy>0){PatBlt(dc,dx,0,dstw,dy,BLACKNESS);PatBlt(dc,dx,dy+dsth,dstw,ch-dy-dsth,BLACKNESS);}
@@ -1315,9 +1370,10 @@ static void preview_blit(HDC dc){
     bi.bmi.biSizeImage=(DWORD)(w*h*2u);
     bi.masks[0]=0xF800u;bi.masks[1]=0x07E0u;bi.masks[2]=0x001Fu;
     /* Only presentation: never write to g_color, change MSI geometry,
-     * mouse mapping, native dimensions or F12 diagnostic layers.
+     * native dimensions or F12 diagnostic layers.
      * Restore borrowed DC state even on error; retry the original blit
      * if the platform rejects the optional HALFTONE operation. */
+    const WORD *pixels=version_pixels();
     int result=0;
     int scaled=dstw!=(int)w || dsth!=(int)h;
     int smooth=g_presentation_smooth_enabled && !g_presentation_smooth_failed && scaled;
@@ -1326,7 +1382,7 @@ static void preview_blit(HDC dc){
         POINT oldorigin;
         if(oldmode){
             if(SetBrushOrgEx(dc,0,0,&oldorigin)){
-                result=StretchDIBits(dc,dx,dy,dstw,dsth,0,0,(int)w,(int)h,g_color,&bi,DIB_RGB_COLORS,SRCCOPY);
+                result=StretchDIBits(dc,dx,dy,dstw,dsth,0,0,(int)w,(int)h,pixels,&bi,DIB_RGB_COLORS,SRCCOPY);
                 SetBrushOrgEx(dc,oldorigin.x,oldorigin.y,NULL);
             }
             SetStretchBltMode(dc,oldmode);
@@ -1342,7 +1398,7 @@ static void preview_blit(HDC dc){
         }
     }
     if(!smooth || g_presentation_smooth_failed)
-        result=StretchDIBits(dc,dx,dy,dstw,dsth,0,0,(int)w,(int)h,g_color,&bi,DIB_RGB_COLORS,SRCCOPY);
+        result=StretchDIBits(dc,dx,dy,dstw,dsth,0,0,(int)w,(int)h,pixels,&bi,DIB_RGB_COLORS,SRCCOPY);
     if(result==0 || (unsigned)result==GDI_ERROR){
         g_preview_failures++;
         if(g_preview_failures<=3)logtext("PREVIEW_GDI StretchDIBits FAILED");
@@ -1515,6 +1571,18 @@ static LRESULT __stdcall preview_window_proc(HWND hwnd,UINT msg,WPARAM wparam,LP
         }
     }
     if(g_guest_window_proc){
+        /* Verified OEM callback normalizes X using the client width but Y
+         * around 200 with a fixed 1/200 multiplier. Map actual client mouse
+         * moves AND clicks into that mixed coordinate convention. Applies
+         * equally to physical mice and pad-generated mouse messages. */
+        if((msg==WM_MOUSEMOVE||msg==WM_LBUTTONDOWN||msg==WM_LBUTTONUP||
+            msg==WM_RBUTTONDOWN||msg==WM_RBUTTONUP)&&game_global_probe_supported()){
+            RECT rc;
+            if(GetClientRect(hwnd,&rc)){
+                int x=(short)((unsigned)lparam&0xffffu),y=(short)(((unsigned)lparam>>16)&0xffffu);
+                lparam=(LPARAM)sc_pointer_oem_coords(x,y,rc.right-rc.left,rc.bottom-rc.top);
+            }
+        }
         LRESULT result;
         sample_game_global_50dcd0("pre_callback");
         g_guest_messages++;
@@ -1597,6 +1665,41 @@ static void preview_open(void){
       buf[n]=0;logtext(buf);
     }
 }
+static void pad_report(const char *kind,unsigned id,unsigned held,unsigned pressed,unsigned released){
+    char buf[192];DWORD n=0;
+    putstr(buf,&n,"SDL3_PAD mode=observe event=");putstr(buf,&n,kind);
+    putstr(buf,&n," id=");putunsigned(buf,&n,id);
+    putstr(buf,&n," held=");puthex(buf,&n,held);
+    putstr(buf,&n," pressed=");puthex(buf,&n,pressed);
+    putstr(buf,&n," released=");puthex(buf,&n,released);
+    buf[n]=0;logtext(buf);
+}
+/* Port the existing 3dfx root-menu color anchors to the native RGB565
+ * 640x400 framebuffer. Same normalized positions, conservative two-icon
+ * entry; no classification from draw counts or frame rate. */
+static unsigned pad_menu_color(unsigned x,unsigned y,unsigned kind){
+    const WORD *pixels=(const WORD*)g_color;
+    unsigned hits=0;
+    for(unsigned dy=0;dy<5u;dy++)for(unsigned dx=0;dx<6u;dx++){
+        unsigned c=pixels[(y+dy)*640u+x+dx];
+        unsigned r=((c>>11)&31u)*255u/31u,g=((c>>5)&63u)*255u/63u,b=(c&31u)*255u/31u;
+        if(kind==0u?(r>140u&&g>75u&&b<80u):
+           kind==1u?(b>85u&&b*5u>r*6u&&g>15u):
+                     (r>165u&&g>150u&&b>130u))++hits;
+    }
+    return hits;
+}
+static unsigned pad_menu_evidence(void){
+    if(!g_color||g_info.msiColor.BytesPerPixel!=2||
+       g_info.msiColor.Pitch!=1280||g_info.msiColor.MemSize!=512000)return 0;
+    unsigned title=pad_menu_color(186,52,0),globe=pad_menu_color(553,160,1);
+    unsigned new_game=pad_menu_color(60,158,2),quit=pad_menu_color(553,301,2);
+    if(g_frames%120u==0){
+        lognum("PAD_MENU_RGB565 title_hits=",title,"globe_hits=",globe);
+        lognum("PAD_MENU_RGB565 new_hits=",new_game,"quit_hits=",quit);
+    }
+    return title>=5u?(unsigned)((globe>=3u)+(new_game>=3u)+(quit>=3u)):0u;
+}
 static void preview_present(void){
     if(!g_preview)return;
     DWORD preview_tick=GetTickCount();
@@ -1623,6 +1726,12 @@ static void preview_present(void){
         }
     }
     if(!g_preview)return;
+    /* SDL3 sample and queue Start/Escape only at the outer boundary.
+     * Never enter the original callback synchronously from rendering. */
+    if(g_endframe_depth==1u&&g_guest_callback_depth==0u&&!g_shutdown_started){
+        sc_pad_session_menu_evidence(pad_menu_evidence(),pad_report);
+        sc_pad_session_outer_tick(g_preview,pad_report);
+    }
     /* Initialize lazily on the rendering thread, after window creation and
      * outside the guest message callback. Never draw GDI into a live Vulkan
      * swapchain. Failed initialization or presentation keeps native game
@@ -1636,9 +1745,10 @@ static void preview_present(void){
             else vk_report("initialization failed; active=software",status);
         }else logtext("PREVIEW_VULKAN unsupported native framebuffer; active=software");
     }
+    unsigned presented_before=g_preview_presented;
     if(g_vk_active){
         DWORD t=GetTickCount();
-        int status=matrox_vk_present((const WORD*)g_color,(DWORD)g_info.msiColor.Pitch);
+        int status=matrox_vk_present(version_pixels(),(DWORD)g_info.msiColor.Pitch);
         g_vk_ms+=GetTickCount()-t;
         if(status==0){g_vk_frames++;g_preview_presented++;g_vk_retry_streak=0;}
         else if(status==2){g_vk_skipped++;}
@@ -1651,6 +1761,7 @@ static void preview_present(void){
         HDC dc=GetDC(g_preview);
         if(dc){preview_blit(dc);ReleaseDC(g_preview,dc);}
     }
+    if(g_fps_enabled&&g_preview_presented!=presented_before)fps_presented(GetTickCount());
     g_preview_ms += GetTickCount()-preview_tick;
     if(g_frames==5||g_frames==60||g_frames==240||g_frames%600==0){
         lognum("PREVIEW_PRESENT frames=",g_frames,"successful_blits=",g_preview_presented);
@@ -1662,6 +1773,7 @@ static void preview_present(void){
     }
 }
 static void clean(void){
+    sc_pad_session_stop(pad_report);
     gpu_capture_release();
     gpu_pilot_storage_destroy();
     vk_stop();
@@ -3043,6 +3155,13 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
       buf[n]=0;logtext(buf);
     }
     if(g_initialized)clean();
+    g_version_visibility=(ScVersionVisibility){0};
+    g_fps_started=g_fps_frames=g_fps_value=g_fps_valid=0;g_fps_since=0;
+    {char setting[8]={0};DWORD n=GetEnvironmentVariableA("SCORCHED_SHOW_FPS",setting,sizeof(setting));
+     g_fps_enabled=n==1u&&setting[0]=='1';}
+    g_version_label[0]=0;
+    {DWORD n=GetEnvironmentVariableA("SCORCHED_FIX_SIGNATURE",g_version_label,sizeof(g_version_label));
+     if(!n||n>=sizeof(g_version_label))g_version_label[0]=0;}
     g_boot_tick=GetTickCount();
     g_raster_ms=g_preview_ms=g_state_ms=0;
     g_last_triangle_tick=g_boot_tick;
@@ -3268,6 +3387,7 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     }
     logtext("msiInit OK: allocated RAM framebuffer, Z buffer, texture cache");
     preview_open();
+    sc_pad_session_begin_game(g_preview,pad_report);
     return &g_info;
 }
 BOOL __cdecl msiExit(void){
