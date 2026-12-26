@@ -477,6 +477,113 @@ static unsigned sc_save_vk_bind_scans(unsigned char *base,DWORD size,unsigned i)
     save_vk_language=language;save_vk_scans=table;
     return 1;
 }
+/* The original decoder is indexed by game language, not by the active
+ * system keyboard. Windows/Wine already supply the correct logical VK in
+ * WM_KEYDOWN/UP, including posted gamepad/virtual keyboard events.
+ * Keep the original scan semantics for navigation, modifiers and keypad.
+ * All decoder calls come from WndProc or its filtered PeekMessage loop.
+ * Offsets below are from the CALL return address to the original wParam
+ * (MSG.wParam for the polling loop). Qualify all callsites atomically. */
+typedef struct { DWORD call,offset; const char *anchor; } ScNativeKeyCall;
+typedef struct { DWORD decoder; unsigned count; ScNativeKeyCall call[7]; } ScNativeKeyProfile;
+static const ScNativeKeyProfile sc_native_key_profiles[]={
+    {0x479390,3u,{
+        {0x434581,0x68,"\x8b\x74\x24\x64\x8b\xc6\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc6\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x0a\x4e\x04\x00"},
+        {0x4345bc,0x68,"\x8b\x74\x24\x64\x8b\xc6\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc6\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\xcf\x4d\x04\x00"},
+        {0x43504e,0x18,"\x0c\x75\xe5\x8b\x44\x24\x14\x25\x00\x00\xff\x00\xc1\xe8\x10\xf6\x44\x24\x17\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x3d\x43\x04\x00"}
+    }},
+    {0x479640,3u,{
+        {0x434811,0x68,"\x8b\x74\x24\x64\x8b\xc6\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc6\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x2a\x4e\x04\x00"},
+        {0x43484c,0x68,"\x8b\x74\x24\x64\x8b\xc6\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc6\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\xef\x4d\x04\x00"},
+        {0x4352de,0x18,"\x0c\x75\xe5\x8b\x44\x24\x14\x25\x00\x00\xff\x00\xc1\xe8\x10\xf6\x44\x24\x17\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x5d\x43\x04\x00"}
+    }},
+    {0x47a180,7u,{
+        {0x416e31,0x38,"\x00\x00\x8b\xc7\x81\xe3\x00\x00\x00\x01\xc7\x86\x34\x0f\x52\x00\x00\x01\x00\x00\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x4a\x33\x06\x00"},
+        {0x416ea5,0x40,"\x80\x74\x05\xbe\x04\x00\x00\x00\x6a\x11\xff\xd5\xf6\xc4\x80\x74\x03\x83\xce\x08\xa1\xec\x92\x69\x00\x50\x56\x57\xe8\xd6\x32\x06\x00"},
+        {0x416f1d,0x38,"\x00\x00\x8b\xc6\x81\xe3\x00\x00\x00\x01\xc7\x87\x34\x0f\x52\x00\x01\x01\x00\x00\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x5e\x32\x06\x00"},
+        {0x416f91,0x40,"\x80\x74\x05\xbf\x04\x00\x00\x00\x6a\x11\xff\xd5\xf6\xc4\x80\x74\x03\x83\xcf\x08\xa1\xec\x92\x69\x00\x50\x57\x56\xe8\xea\x31\x06\x00"},
+        {0x417921,0x38,"\x8b\x5c\x24\x34\x8b\xc3\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc3\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x5a\x28\x06\x00"},
+        {0x4179e0,0x40,"\x80\x74\x05\xbf\x04\x00\x00\x00\x6a\x11\xff\xd5\xf6\xc4\x80\x74\x03\x83\xcf\x08\xa1\xec\x92\x69\x00\x50\x57\x56\xe8\x9b\x27\x06\x00"},
+        {0x418fa5,0x18,"\x24\x14\x8b\x4c\x24\x14\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc1\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\xd6\x11\x06\x00"}
+    }}
+};
+static const ScNativeKeyProfile *sc_native_key_profile;
+static short (WINAPI *sc_native_key_original)(unsigned);
+static unsigned sc_native_key_checked,sc_native_key_installed;
+static unsigned sc_native_message_key(unsigned key){
+    return (key>='A'&&key<='Z')||(key>='0'&&key<='9')||
+           (key>=0xbau&&key<=0xc0u)||(key>=0xdbu&&key<=0xdeu)||key==0xe2u;
+}
+static short sc_native_key_value(unsigned scan,unsigned key){
+    if(sc_native_message_key(key))return (short)key;
+    return sc_native_key_original(scan);
+}
+/* x86 stdcall: keep the original single scan argument and stack cleanup.
+ * The compiler must materialize the current frame for the frame builtin.
+ * Verify its saved return address before inspecting the audited game
+ * caller frame; on an unexpected caller retain the original decoder. */
+static __attribute__((noinline)) short WINAPI sc_native_key_decode(unsigned scan){
+    uintptr_t frame=(uintptr_t)__builtin_frame_address(0);
+    uintptr_t ret=(uintptr_t)__builtin_return_address(0);
+    const ScNativeKeyProfile *p=sc_native_key_profile;
+    if(p&&frame&&*(const volatile uintptr_t*)(frame+sizeof(uintptr_t))==ret){
+        for(unsigned i=0;i<p->count;i++)if(ret==p->call[i].call+5u){
+            unsigned key=*(const volatile DWORD*)(frame+sizeof(uintptr_t)+p->call[i].offset);
+            return sc_native_key_value(scan,key);
+        }
+    }
+    return sc_native_key_original(scan);
+}
+static void sc_native_key_install(ScPadReport report){
+    if(sc_native_key_checked)return;
+    sc_native_key_checked=1;
+    unsigned char *base=(unsigned char*)GetModuleHandleW(NULL);
+    if((uintptr_t)base!=0x400000u)return;
+    IMAGE_DOS_HEADER *dos=sc_game_range(base,4096,0,sizeof(*dos));
+    if(!dos||dos->e_magic!=IMAGE_DOS_SIGNATURE||dos->e_lfanew<64||
+       dos->e_lfanew>4096-(LONG)sizeof(IMAGE_NT_HEADERS32))return;
+    IMAGE_NT_HEADERS32 *nt=sc_game_range(base,4096,(DWORD)dos->e_lfanew,sizeof(*nt));
+    if(!nt||nt->Signature!=IMAGE_NT_SIGNATURE||nt->FileHeader.Machine!=IMAGE_FILE_MACHINE_I386||
+       nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC)return;
+    DWORD size=nt->OptionalHeader.SizeOfImage;
+    if(size<4096||size>32u*1024u*1024u)return;
+    for(unsigned i=0;i<sizeof(sc_native_key_profiles)/sizeof(sc_native_key_profiles[0]);i++){
+        const ScNativeKeyProfile *p=sc_native_key_profiles+i;
+        if(!sc_save_vk_bind_scans(base,size,i))continue;
+        ScCarouselPlan plan={0};
+        unsigned valid=1;
+        for(unsigned j=0;j<p->count;j++){
+            const ScNativeKeyCall *c=p->call+j;
+            unsigned char *b=sc_game_range(base,size,c->call-0x400000u-28u,33u);
+            if(!b){valid=0;break;}
+            for(unsigned k=0;k<33u;k++)if(b[k]!=(unsigned char)c->anchor[k]){
+                valid=0;break;
+            }
+            if(!valid)break;
+            uint32_t before=sc_carousel_read(b+29,4);
+            if(c->call+5u+before!=p->decoder){valid=0;break;}
+            plan.patch[plan.count++]=(ScCarouselPatch){
+                c->call-0x400000u+1u,4u,before,
+                (DWORD)(uintptr_t)sc_native_key_decode-(c->call+5u)};
+        }
+        if(!valid)continue;
+        HMODULE self=NULL;
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                              (LPCWSTR)(uintptr_t)sc_native_key_decode,&self))break;
+        sc_native_key_original=(short (WINAPI *)(unsigned))(uintptr_t)p->decoder;
+        sc_native_key_profile=p;
+        unsigned result=sc_apply_carousel_plan(base,base,size,&plan);
+        sc_native_key_installed=result==1u||result==3u;
+        if(sc_native_key_installed){
+            sc_guide_bind_host_layout();
+            if(report)report("keyboard_host_layout_installed",i,p->count,result,0);
+            return;
+        }
+        sc_native_key_profile=NULL;sc_native_key_original=NULL;
+        break;
+    }
+    if(report)report("keyboard_host_layout_unavailable",0,0,0,0);
+}
 static void sc_save_vk_install(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
     if(i>=sizeof(save_vk_sites)/sizeof(save_vk_sites[0])||!sc_status.blit||
        !sc_status.background||!sc_status.font||!sc_status.key||!sc_status.keyboard)return;
@@ -1202,6 +1309,7 @@ void sc_pad_session_begin(ScPadReport report){
         note(report,"ready",0,edges);
 }
 void sc_pad_session_begin_early(ScPadReport report){
+    sc_native_key_install(report);
     wchar_t enabled[4]={0};
     DWORD n=GetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",enabled,4);
     if(n==1u&&enabled[0]==L'1'){
@@ -1400,9 +1508,15 @@ static BOOL queue_action(HWND hwnd,unsigned action,UINT key,DWORD scan,const cha
         unsigned mapped=sc_key_find(sc_status.keymap,action);
         if(!mapped){note(report,"action_key_unbound",action,(ScPadEdges){0});return FALSE;}
         if(mapped!=key){
-            UINT sc=MapVirtualKeyA(mapped,4u); /* MAPVK_VK_TO_VSC_EX */
-            if(!sc)return FALSE;
-            scan=((sc&0xffu)<<16)|((sc&0xff00u)==0xe000u?0x01000000u:0);
+            if(sc_native_key_installed&&sc_native_message_key(mapped)){
+                /* The native decoder now consumes this exact posted VK.
+                 * Do not depend on the presence of that key on the host. */
+                scan=0;
+            }else{
+                UINT sc=MapVirtualKeyA(mapped,4u); /* MAPVK_VK_TO_VSC_EX */
+                if(!sc)return FALSE;
+                scan=((sc&0xffu)<<16)|((sc&0xff00u)==0xe000u?0x01000000u:0);
+            }
             key=mapped;
         }
     }
@@ -1424,6 +1538,7 @@ static void weapon_step(HWND hwnd,unsigned extra,ScPadReport report){
 void sc_pad_session_outer_tick(void *window,ScPadReport report){
     HWND hwnd=(HWND)window;
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    sc_native_key_install(report);
     controls_menu_probe(report);
     sc_pad_session_tick(window,report);
     /* A direct save/load or return to the mission can bypass the

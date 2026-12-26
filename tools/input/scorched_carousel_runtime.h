@@ -32,6 +32,37 @@ typedef struct {
     char guide_name[SC_CONTROLLER_LABEL_MAX+1];
 } ScStatusRuntime;
 static ScStatusRuntime sc_status;
+/* Resolve the host layout APIs dynamically so the minimal Matrox
+ * import library and older environments retain their native fallback. */
+static HKL (WINAPI *sc_host_keyboard_layout)(DWORD);
+static UINT (WINAPI *sc_host_map_key)(UINT,UINT,HKL);
+static HKL sc_host_guide_layout;
+static void sc_guide_bind_host_layout(void){
+    HMODULE user=GetModuleHandleW(L"user32.dll");
+    if(!user)return;
+    sc_host_keyboard_layout=(HKL (WINAPI *)(DWORD))(uintptr_t)GetProcAddress(user,"GetKeyboardLayout");
+    sc_host_map_key=(UINT (WINAPI *)(UINT,UINT,HKL))(uintptr_t)GetProcAddress(user,"MapVirtualKeyExW");
+}
+/* Use the actual host punctuation label when the native font can render
+ * it. For accented/dead or otherwise unrenderable glyphs show a compact
+ * Unicode value rather than the incorrect US punctuation label. */
+static const char *sc_guide_host_key_name(unsigned key,unsigned lang,char out[8],HKL layout){
+    if(layout&&sc_host_map_key&&((key>=0xbau&&key<=0xc0u)||
+       (key>=0xdbu&&key<=0xdeu)||key==0xe2u)){
+        unsigned c=sc_host_map_key(key,2u,layout)&0xffffu; /* MAPVK_VK_TO_CHAR */
+        if(c>=33u&&c<=126u){out[0]=(char)c;out[1]=0;return out;}
+        const char *hex="0123456789ABCDEF";
+        if(c){
+            out[0]='U';out[1]='+';
+            for(unsigned i=0;i<4;i++)out[2+i]=hex[(c>>(12u-4u*i))&15u];
+            out[6]=0;
+        }else{
+            out[0]='K';out[1]='E';out[2]='Y';out[3]=hex[(key>>4)&15u];out[4]=hex[key&15u];out[5]=0;
+        }
+        return out;
+    }
+    return sc_guide_key_name(key,lang,out);
+}
 static unsigned sc_status_is_root(void){
     return sc_status.submenu&&*sc_status.submenu==2u&&*sc_status.page==0u;
 }
@@ -109,6 +140,8 @@ static void sc_guide_draw(unsigned force){
         const char *s="XBOX LAYOUT";unsigned i=0;for(;s[i];i++)name[i]=s[i];name[i]=0;
     }
     unsigned changed=type!=sc_status.guide_type;
+    HKL host_layout=!device&&sc_host_keyboard_layout?sc_host_keyboard_layout(0):NULL;
+    if(host_layout!=sc_host_guide_layout){sc_host_guide_layout=host_layout;changed=1;}
     for(unsigned i=0;i<=SC_CONTROLLER_LABEL_MAX;i++){
         if(name[i]!=sc_status.guide_name[i])changed=1;
         sc_status.guide_name[i]=name[i];
@@ -135,7 +168,7 @@ static void sc_guide_draw(unsigned force){
         if(can_edit&&r->action==SC_K_RESET&&lang==SC_LANG_FR)key="RAZ";
         if(can_edit&&r->action!=SC_K_RESET){
             unsigned vk=sc_key_find(sc_status.keymap,r->action);
-            key=sc_guide_key_name(vk,lang,keyname);
+            key=sc_guide_host_key_name(vk,lang,keyname,host_layout);
             unsigned k=0;
             /* Shift doubles as turbo; its row follows the same binding.
              * The turret modifier combines with the assigned directions. */

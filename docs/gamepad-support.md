@@ -543,7 +543,7 @@ table, not the physical layout of the host keyboard. Selecting Z, W, A,
 Q, M or any other displayed character inserts that character regardless
 of both the game's language and the host keyboard's layout. The table
 lookup is signature-checked for all three supported executable layouts
-before enabling the virtual editor; the physical keyboard path is unchanged.
+before enabling the virtual editor. The international keyboard correction below also accepts the logical key of posted messages.
 The native save/restore function handles all file IO and thumbnails.
 The virtual keyboard hooks are installed only after exact callsite and
 target verification for the EN/ES/IT and FR/DE Glide and Matrox layouts.
@@ -580,3 +580,35 @@ been reused by a save card. Normal panel close still releases the patch's
 live arrow clumps explicitly. The virtual keyboard overlay state is also
 reset between menu generations. The 20261226-081841 journal confirms matching
 created and loaded thumbnail hashes for slot 4; the capture/1555 fix is unchanged.
+
+
+## International physical keyboard layouts
+
+The game previously translated scan codes using its selected language,
+independently of the Windows/Wine keyboard layout. On the qualified
+Glide EN/ES/IT 1.06, Glide FR/DE and Matrox executables the shared input
+session now consumes the logical virtual key supplied by the operating
+system for letters, digits and punctuation. It preserves native scan
+handling for arrows, modifiers, navigation, function keys and keypad
+keys. No setting, game-language change or controller is required. The
+existing saved key-to-action table stays intact; the controls editor
+continues to store logical keys. Changing layout changes physical key
+positions rather than the saved bindings. The guide resolves editable
+punctuation names through the current OS layout, with a compact Unicode
+codepoint label when the original font cannot display the glyph.
+
+The virtual save keyboard and supplemental controller actions post
+logical keys; the previously qualified native-language scan mapping
+remains the fallback when the new decoder is unavailable. The original
+save-name character set (A–Z, 0–9 and space) is unchanged; this is not
+Unicode/IME text-entry support or an extension of the original font.
+
+Diagnostic: `keyboard_host_layout_installed` (profile, qualified callsite
+count, patch status), or `keyboard_host_layout_unavailable` (native
+behavior retained). The installer validates the decoder and all original
+call instructions before applying a process-local, atomic patch. Test
+keyboard operation without a controller, with different OS/game
+languages, rebind/persist a letter and punctuation, and confirm the
+on-screen save keyboard and controller controls are unchanged. Test
+AZERTY/QWERTY/QWERTZ on real hosts before marking runtime validation
+complete.

@@ -964,6 +964,62 @@ static void WINAPI fixture_vk_blit(DWORD source,DWORD dest,int a,int b,int c,int
     assert((b==0&&h==84)||(b==92&&h==36));
     ++vk_clears;
 }
+static short WINAPI fixture_native_scan(unsigned scan){
+    return scan==0x2cu?'W':(short)scan;
+}
+static ScNativeKeyProfile fixture_key_profile;
+/* Exercise the actual x86 wrapper on a synthetic, audited MSG stack.
+ * The CALL's return address and wParam slot have the same relation as
+ * the native polling loops. Original stdcall must clean exactly 4 bytes. */
+static __attribute__((noinline)) short fixture_decode_layout(unsigned key){
+    unsigned result;
+    __asm__ volatile(
+        "leal 1f-5, %%eax\n\t"
+        "movl %%eax, (%[where])\n\t"
+        "subl $24, %%esp\n\t"
+        "movl %[key], 16(%%esp)\n\t"
+        "pushl $0x2c\n\t"
+        "call *%[decoder]\n\t"
+        "1: addl $24, %%esp\n\t"
+        : "=&a"(result)
+        : [where]"r"(&fixture_key_profile.call[0].call),
+          [key]"r"(key),[decoder]"r"(sc_native_key_decode)
+        : "ecx","edx","cc","memory");
+    return (short)result;
+}
+static UINT WINAPI fixture_host_punctuation(UINT key,UINT type,HKL hkl){
+    assert(type==2u&&hkl==(HKL)(uintptr_t)1);
+    if(key==0xdbu)return '^';
+    if(key==0xddu)return 0x00e9u;
+    return 0;
+}
+static void test_international_keyboard(void){
+    sc_native_key_original=fixture_native_scan;
+    fixture_key_profile.count=1;
+    fixture_key_profile.call[0].offset=0x18;
+    sc_native_key_profile=&fixture_key_profile;
+    /* French/German logical VK takes precedence over the same legacy
+     * physical scan. A pad/virtual editor posts the same logical VK. */
+    assert(fixture_decode_layout('Z')=='Z');
+    assert(fixture_decode_layout('Y')=='Y');
+    assert(fixture_decode_layout('A')=='A');
+    assert(fixture_decode_layout('Q')=='Q');
+    assert(fixture_decode_layout('0')=='0');
+    assert(fixture_decode_layout(0xe2u)==0xe2);
+    /* Preserve legacy modifiers/navigation and unknown caller behavior. */
+    assert(fixture_decode_layout(VK_CONTROL)=='W');
+    assert(fixture_decode_layout(VK_LEFT)=='W');
+    assert(sc_native_key_value(0x9du,VK_CONTROL)==0x9d);
+    assert(sc_native_key_decode(0x2cu)=='W');
+    sc_native_key_profile=NULL;sc_native_key_original=NULL;
+    char label[8];HKL layout=(HKL)(uintptr_t)1;
+    sc_host_map_key=fixture_host_punctuation;
+    assert(lstrcmpA(sc_guide_host_key_name(0xdbu,0,label,layout),"^")==0);
+    assert(lstrcmpA(sc_guide_host_key_name(0xddu,0,label,layout),"U+00E9")==0);
+    assert(lstrcmpA(sc_guide_host_key_name(0xe2u,0,label,layout),"KEYE2")==0);
+    assert(lstrcmpA(sc_guide_host_key_name('Z',0,label,layout),"Z")==0);
+    sc_host_map_key=NULL;
+}
 static void test_save_keyboard(void){
     /* fixture_mapvk rejects any virtual-keyboard host layout lookup.
      * Exercise both queued key messages for the AZERTY-sensitive keys
@@ -1162,6 +1218,7 @@ int main(void){
     test_static_briefing();
     test_save_arrows();
     test_save_keyboard();
+    test_international_keyboard();
     test_controls_hotplug();
     test_keyboard_editor();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");
