@@ -538,6 +538,10 @@ limit. Without a controller, the original editor is unchanged.
 
 Input must return to neutral after opening, focus loss or controller
 change, so the click that opens the editor cannot insert a letter.
+Virtual controller keys use the game's fixed US set-1 scan codes,
+rather than the physical layout of the host keyboard: selecting Z, W, A,
+Q, M or any other displayed character inserts that character even on an
+AZERTY host. The physical keyboard path is unchanged.
 The native save/restore function handles all file IO and thumbnails.
 The virtual keyboard hooks are installed only after exact callsite and
 target verification for the EN/ES/IT and FR/DE Glide and Matrox layouts.

@@ -14,6 +14,7 @@ static unsigned escape_down,escape_up,extra_down,extra_up,pointer_moves,pointer_
 static unsigned hatch_down,turn_down,target_down,lock_down,map_down,drop_down;
 static unsigned weapon_down,last_weapon,item_next,item_prev;
 static unsigned save_left,save_right,save_key_up;
+static unsigned vk_expected_key,vk_expected_scan,vk_down,vk_up;
 static DWORD fixture_now=100;
 static DWORD fixture_tick(void){return fixture_now;}
 static POINT fixture_cursor={100,100};
@@ -27,6 +28,15 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
     assert(h==fixture_window()&&foreground&&!minimized);
     if(msg==WM_LBUTTONDOWN){assert(key==MK_LBUTTON);++pointer_down;return TRUE;}
     if(msg==WM_LBUTTONUP){assert(!key);++pointer_up;return TRUE;}
+    if(vk_expected_key){
+        assert(key==vk_expected_key);
+        if(msg==WM_KEYDOWN){
+            assert((DWORD)flags==((vk_expected_scan<<16)|1u));++vk_down;
+        }else{
+            assert(msg==WM_KEYUP&&(DWORD)flags==((vk_expected_scan<<16)|0xC0000001u));++vk_up;
+        }
+        return TRUE;
+    }
     if(key==VK_LEFT||key==VK_RIGHT){
         DWORD expected=(key==VK_LEFT?0x014B0000u:0x014D0000u);
         if(msg==WM_KEYDOWN){
@@ -955,6 +965,19 @@ static void WINAPI fixture_vk_blit(DWORD source,DWORD dest,int a,int b,int c,int
     ++vk_clears;
 }
 static void test_save_keyboard(void){
+    /* fixture_mapvk rejects any virtual-keyboard host layout lookup.
+     * Exercise both queued key messages for the AZERTY-sensitive keys
+     * as well as a digit and the four native editor commands. */
+    static const unsigned keys[]={'Z','W','A','Q','M','0','9',32,8,13,27};
+    static const unsigned scans[]={0x2c,0x11,0x1e,0x10,0x32,0x0b,0x0a,0x39,0x0e,0x1c,0x01};
+    foreground=1;minimized=0;
+    for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++){
+        vk_expected_key=keys[i];vk_expected_scan=scans[i];
+        assert(queue_save_key(fixture_window(),keys[i],NULL));
+    }
+    vk_expected_key=0;
+    assert(vk_down==sizeof(keys)/sizeof(keys[0])&&vk_up==vk_down);
+    assert(!queue_save_key(fixture_window(),0,NULL));
     DWORD submenu=1,edit=1,width=640,height=480,background=0;
     const char *language="KEYBOARD";
     save_submenu=&submenu;save_edit=&edit;save_vk_installed=1;

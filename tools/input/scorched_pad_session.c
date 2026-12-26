@@ -1356,6 +1356,12 @@ static BOOL queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadRepor
     }
     return down&&up;
 }
+/* Preserve native asynchronous menu dispatch, but use the game's
+ * fixed US scan codes instead of the host keyboard's physical layout. */
+static BOOL queue_save_key(HWND hwnd,unsigned key,ScPadReport report){
+    unsigned scan=sc_save_vk_scan(key);
+    return scan?queue_key(hwnd,key,scan<<16,"save_keyboard_key_queued",report):FALSE;
+}
 /* Resolve supplemental actions through the live native key table. The
  * WinMM steering, fire and acceleration bindings remain independent. */
 static BOOL queue_action(HWND hwnd,unsigned action,UINT key,DWORD scan,const char *event,ScPadReport report){
@@ -1427,10 +1433,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
             unsigned owns_edges=hwnd==escape_window&&pad.id==escape_owner;
             unsigned key=sc_save_vk_step(&save_vk,pad.state.rx,pad.state.ry,pad.state.physical,
                                          owns_edges?extra:0u,owns_edges?escape:0u,GetTickCount());
-            if(key){
-                UINT scan=MapVirtualKeyA(key,0u);
-                if(scan)queue_key(hwnd,key,scan<<16,"save_keyboard_key_queued",report);
-            }
+            if(key)queue_save_key(hwnd,key,report);
             return;
         }
         if(save_panel){

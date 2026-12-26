@@ -74,7 +74,19 @@ int main(void){
     assert(sc_save_vk_hit(0,(86.0f-64.0f)/120.0f,640,480)==-1);
     assert(sc_save_vk_hit(-.3375f,-.5f,640,480)==SC_VK_CANCEL);
     assert(sc_save_vk_hit(0,0,800,600)==-1);
-    puts("SCORCHED_SAVE_KEYBOARD_PASS entry, navigation, repeat, keys, hit targets");
+    /* Independent row-based US set-1 expectations, including all
+     * AZERTY/QWERTY differences and non-character editing operations. */
+    const char *rows[]={"1234567890","QWERTYUIOP","ASDFGHJKL","ZXCVBNM"};
+    const unsigned starts[]={0x02,0x10,0x1e,0x2c};
+    for(unsigned r=0;r<4;r++)
+        for(unsigned c=0;rows[r][c];c++)
+            assert(sc_save_vk_scan((unsigned)rows[r][c])==starts[r]+c);
+    assert(sc_save_vk_scan(sc_save_vk_key(SC_VK_SPACE))==0x39);
+    assert(sc_save_vk_scan(sc_save_vk_key(SC_VK_DELETE))==0x0e);
+    assert(sc_save_vk_scan(sc_save_vk_key(SC_VK_OK))==0x1c);
+    assert(sc_save_vk_scan(sc_save_vk_key(SC_VK_CANCEL))==0x01);
+    assert(sc_save_vk_scan(0)==0&&sc_save_vk_scan('z')==0&&sc_save_vk_scan(0xff)==0);
+    puts("SCORCHED_SAVE_KEYBOARD_PASS entry, navigation, repeat, keys, hit targets, layout-independent scan codes");
     puts("SCORCHED_SAVE_NAV_PASS neutral, busy animation, repeat, reversal, wrap, focus, centered name, arrows");
     return 0;
 }
