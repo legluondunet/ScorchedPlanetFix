@@ -74,18 +74,30 @@ int main(void){
     assert(sc_save_vk_hit(0,(86.0f-64.0f)/120.0f,640,480)==-1);
     assert(sc_save_vk_hit(-.3375f,-.5f,640,480)==SC_VK_CANCEL);
     assert(sc_save_vk_hit(0,0,800,600)==-1);
-    /* Independent row-based US set-1 expectations, including all
-     * AZERTY/QWERTY differences and non-character editing operations. */
-    const char *rows[]={"1234567890","QWERTYUIOP","ASDFGHJKL","ZXCVBNM"};
+    /* Model native English, French and German tables independently
+     * of the host keyboard layout, testing the reverse lookup. */
+    const char *rows[][4]={
+        {"1234567890","QWERTYUIOP","ASDFGHJKL","ZXCVBNM"},
+        {"1234567890","AZERTYUIOP","QSDFGHJKLM","WXCVBN"},
+        {"1234567890","QWERTZUIOP","ASDFGHJKL","YXCVBNM"}
+    };
     const unsigned starts[]={0x02,0x10,0x1e,0x2c};
-    for(unsigned r=0;r<4;r++)
-        for(unsigned c=0;rows[r][c];c++)
-            assert(sc_save_vk_scan((unsigned)rows[r][c])==starts[r]+c);
-    assert(sc_save_vk_scan(sc_save_vk_key(SC_VK_SPACE))==0x39);
-    assert(sc_save_vk_scan(sc_save_vk_key(SC_VK_DELETE))==0x0e);
-    assert(sc_save_vk_scan(sc_save_vk_key(SC_VK_OK))==0x1c);
-    assert(sc_save_vk_scan(sc_save_vk_key(SC_VK_CANCEL))==0x01);
-    assert(sc_save_vk_scan(0)==0&&sc_save_vk_scan('z')==0&&sc_save_vk_scan(0xff)==0);
+    for(unsigned language=0;language<3;language++){
+        uint16_t table[256]={0};
+        for(unsigned r=0;r<4;r++)
+            for(unsigned c=0;rows[language][r][c];c++)
+                table[starts[r]+c]=(uint16_t)rows[language][r][c];
+        table[0x39]=32;table[0x0e]=8;table[0x1c]=13;table[1]=27;
+        for(unsigned i=0;i<SC_VK_COUNT;i++){
+            unsigned key=sc_save_vk_key(i),scan=sc_save_vk_scan(table,key);
+            assert(scan>0&&scan<128&&table[scan]==key);
+        }
+        assert(sc_save_vk_scan(table,'Z')==(language==0?0x2c:language==1?0x11:0x15));
+        assert(sc_save_vk_scan(table,'W')==(language==1?0x2c:0x11));
+        assert(sc_save_vk_scan(table,'M')==(language==1?0x27:0x32));
+        assert(sc_save_vk_scan(table,0)==0&&sc_save_vk_scan(table,'z')==0&&
+               sc_save_vk_scan(table,0xff)==0&&sc_save_vk_scan(NULL,'A')==0);
+    }
     puts("SCORCHED_SAVE_KEYBOARD_PASS entry, navigation, repeat, keys, hit targets, layout-independent scan codes");
     puts("SCORCHED_SAVE_NAV_PASS neutral, busy animation, repeat, reversal, wrap, focus, centered name, arrows");
     return 0;

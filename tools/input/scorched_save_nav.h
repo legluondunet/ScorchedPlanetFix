@@ -69,23 +69,16 @@ static inline unsigned sc_save_vk_key(unsigned i){
     default:return 0;
     }
 }
-/* The native name editor receives US set-1 physical scan codes. The
- * virtual keyboard selects literal characters, not physical keys on the
- * user's current OS layout. Never translate these with MapVirtualKey. */
-static inline unsigned sc_save_vk_scan(unsigned key){
-    static const unsigned char letters[26]={
-        0x1e,0x30,0x2e,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,
-        0x31,0x18,0x19,0x10,0x13,0x1f,0x14,0x16,0x2f,0x11,0x2d,0x15,0x2c
-    };
-    if(key>='A'&&key<='Z')return letters[key-'A'];
-    if(key>='0'&&key<='9')return key=='0'?0x0bu:key-'0'+1u;
-    switch(key){
-    case 32u:return 0x39u;
-    case 8u:return 0x0eu;
-    case 13u:return 0x1cu;
-    case 27u:return 0x01u;
-    default:return 0;
-    }
+/* Reverse the live native language's physical scan-code table.
+ * Virtual keyboard keys denote literal characters independent of both
+ * the host keyboard and the current game language. Only ordinary set-1
+ * scans are needed for the name editor's alphanumerics and commands. */
+static inline unsigned sc_save_vk_scan(const uint16_t *table,unsigned key){
+    if(!table||!((key>='A'&&key<='Z')||(key>='0'&&key<='9')||
+                 key==32u||key==8u||key==13u||key==27u))return 0;
+    for(unsigned scan=1;scan<128u;scan++)
+        if(table[scan]==key)return scan;
+    return 0;
 }
 static inline void sc_save_vk_move(ScSaveKeyboard *k,int d){
     unsigned row=k->selected<36u?k->selected/6u:6u;

@@ -160,6 +160,8 @@ static unsigned save_menu_checked,save_menu_active,save_menu_last_slot=8u,save_m
 static ScSaveNav save_nav,controls_nav;
 static ScSaveKeyboard save_vk;
 static unsigned save_vk_installed,save_vk_painted,save_vk_last_selection;
+static const volatile DWORD *save_vk_language;
+static const uint16_t *save_vk_scans;
 static int save_vk_last_type;
 static const volatile DWORD *save_submenu;
 static ScStatusFont save_name_font;
@@ -452,9 +454,36 @@ static const ScSaveVkSite save_vk_sites[]={
         }
     }
 };
+/* Validate the exact native scan-to-key lookup in all three supported
+ * executables. It indexes six 256-word rows (language 1..5 active).
+ * Read the selected row when queuing a key, not at installation time. */
+static unsigned sc_save_vk_bind_scans(unsigned char *base,DWORD size,unsigned i){
+    static const struct { ScSaveAnchor lookup; DWORD language,table; } sites[]={
+        {{0x479390,26u,"\x8b\x0d\xb0\x3e\x51\x00\x8b\x44\x24\x04\xc1\xe1\x08\x03\xc8\x66\x8b\x04\x4d\xe8\x9b\x4b\x00\xc2\x04\x00"},0x513eb0,0x4b9be8},
+        {{0x479640,26u,"\x8b\x0d\xe0\x3e\x51\x00\x8b\x44\x24\x04\xc1\xe1\x08\x03\xc8\x66\x8b\x04\x4d\xe0\x9b\x4b\x00\xc2\x04\x00"},0x513ee0,0x4b9be0},
+        {{0x47a180,26u,"\x8b\x0d\xa8\x4c\x51\x00\x8b\x44\x24\x04\xc1\xe1\x08\x03\xc8\x66\x8b\x04\x4d\xb8\xab\x4b\x00\xc2\x04\x00"},0x514ca8,0x4babb8}
+    };
+    if(i>=sizeof(sites)/sizeof(sites[0]))return 0;
+    const ScSaveAnchor *a=&sites[i].lookup;
+    const unsigned char *p=sc_game_range(base,size,a->address-0x400000u,a->size);
+    if(!p)return 0;
+    for(unsigned j=0;j<a->size;j++)if(p[j]!=(unsigned char)a->bytes[j])return 0;
+    const volatile DWORD *language=sc_game_range(base,size,sites[i].language-0x400000u,4);
+    const uint16_t *table=sc_game_range(base,size,sites[i].table-0x400000u,6u*256u*sizeof(uint16_t));
+    if(!language||!table)return 0;
+    for(unsigned row=1;row<=5;row++)
+        for(unsigned key=0;key<SC_VK_COUNT;key++)
+            if(!sc_save_vk_scan(table+256u*row,sc_save_vk_key(key)))return 0;
+    save_vk_language=language;save_vk_scans=table;
+    return 1;
+}
 static void sc_save_vk_install(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
     if(i>=sizeof(save_vk_sites)/sizeof(save_vk_sites[0])||!sc_status.blit||
        !sc_status.background||!sc_status.font||!sc_status.key||!sc_status.keyboard)return;
+    if(!sc_save_vk_bind_scans(base,size,i)){
+        if(report)report("save_keyboard_layout_unavailable",i,0,0,0);
+        return;
+    }
     const ScSaveVkSite *s=save_vk_sites+i;
     const ScSaveAnchor *groups[]={s->draw,s->font,s->blit};
     const unsigned counts[]={9,2,2};
@@ -1357,9 +1386,11 @@ static BOOL queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadRepor
     return down&&up;
 }
 /* Preserve native asynchronous menu dispatch, but use the game's
- * fixed US scan codes instead of the host keyboard's physical layout. */
+ * current language table instead of the host keyboard's layout. */
 static BOOL queue_save_key(HWND hwnd,unsigned key,ScPadReport report){
-    unsigned scan=sc_save_vk_scan(key);
+    unsigned language=save_vk_language?*save_vk_language:0;
+    if(!save_vk_scans||language<1u||language>5u)return FALSE;
+    unsigned scan=sc_save_vk_scan(save_vk_scans+language*256u,key);
     return scan?queue_key(hwnd,key,scan<<16,"save_keyboard_key_queued",report):FALSE;
 }
 /* Resolve supplemental actions through the live native key table. The
@@ -1751,7 +1782,7 @@ void sc_pad_session_stop(ScPadReport report){
     save_edit=save_slot=save_rotation=save_open=save_close=NULL;
     save_menu_checked=save_menu_active=save_menu_reports=0;save_menu_last_slot=8u;save_nav=controls_nav=(ScSaveNav){0};
     save_submenu=NULL;save_arrow_visible=0;
-    sc_save_vk_reset();save_vk_installed=0;
+    sc_save_vk_reset();save_vk_installed=0;save_vk_language=NULL;save_vk_scans=NULL;
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;

@@ -970,14 +970,28 @@ static void test_save_keyboard(void){
      * as well as a digit and the four native editor commands. */
     static const unsigned keys[]={'Z','W','A','Q','M','0','9',32,8,13,27};
     static const unsigned scans[]={0x2c,0x11,0x1e,0x10,0x32,0x0b,0x0a,0x39,0x0e,0x1c,0x01};
+    static uint16_t native_scans[6][256];
+    DWORD language_id=1;
     foreground=1;minimized=0;
+    save_vk_scans=&native_scans[0][0];save_vk_language=&language_id;
+    for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)
+        native_scans[1][scans[i]]=(uint16_t)keys[i];
     for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++){
         vk_expected_key=keys[i];vk_expected_scan=scans[i];
         assert(queue_save_key(fixture_window(),keys[i],NULL));
     }
+    /* Change the game's language while keeping the same OS fixture. */
+    native_scans[2][0x11]='Z';native_scans[2][0x2c]='W';
+    language_id=2;
+    vk_expected_key='Z';vk_expected_scan=0x11;
+    assert(queue_save_key(fixture_window(),'Z',NULL));
+    vk_expected_key='W';vk_expected_scan=0x2c;
+    assert(queue_save_key(fixture_window(),'W',NULL));
     vk_expected_key=0;
-    assert(vk_down==sizeof(keys)/sizeof(keys[0])&&vk_up==vk_down);
+    assert(vk_down==sizeof(keys)/sizeof(keys[0])+2u&&vk_up==vk_down);
     assert(!queue_save_key(fixture_window(),0,NULL));
+    language_id=6;assert(!queue_save_key(fixture_window(),'Z',NULL));
+    save_vk_scans=NULL;save_vk_language=NULL;
     DWORD submenu=1,edit=1,width=640,height=480,background=0;
     const char *language="KEYBOARD";
     save_submenu=&submenu;save_edit=&edit;save_vk_installed=1;
