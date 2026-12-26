@@ -169,6 +169,155 @@ static unsigned save_arrow_visible;
 static ScPadReport save_arrow_report;
 static unsigned sc_save_menu_ready(void);
 
+/* Move only the verified selected save to a numbered recovery filename.
+ * Dynamic Unicode Win32 calls work with Wine and the minimal Matrox DLL
+ * imports. No original save is overwritten, including previous backups. */
+typedef struct {
+    DWORD (WINAPI *module_name)(HMODULE,LPWSTR,DWORD);
+    DWORD (WINAPI *attributes)(LPCWSTR);
+    HANDLE (WINAPI *open)(LPCWSTR,DWORD,DWORD,LPSECURITY_ATTRIBUTES,DWORD,DWORD,HANDLE);
+    BOOL (WINAPI *read)(HANDLE,LPVOID,DWORD,LPDWORD,LPOVERLAPPED);
+    BOOL (WINAPI *move)(LPCWSTR,LPCWSTR);
+} ScSaveFileApi;
+static ScSaveFileApi save_file;
+static unsigned save_delete_enabled,save_delete_slot=8u,save_delete_valid,save_delete_pending,save_delete_failed;
+static char save_delete_label[16];
+static void sc_save_delete_reset(void){
+    save_delete_slot=8u;save_delete_valid=save_delete_pending=save_delete_failed=0;
+}
+static unsigned sc_save_delete_api(void){
+    if(save_file.move&&save_file.module_name&&save_file.attributes&&save_file.open&&save_file.read)return 1;
+    HMODULE kernel=GetModuleHandleW(L"kernel32.dll");
+    if(!kernel)return 0;
+    save_file.module_name=(DWORD (WINAPI *)(HMODULE,LPWSTR,DWORD))(uintptr_t)GetProcAddress(kernel,"GetModuleFileNameW");
+    save_file.attributes=(DWORD (WINAPI *)(LPCWSTR))(uintptr_t)GetProcAddress(kernel,"GetFileAttributesW");
+    save_file.open=(HANDLE (WINAPI *)(LPCWSTR,DWORD,DWORD,LPSECURITY_ATTRIBUTES,DWORD,DWORD,HANDLE))(uintptr_t)GetProcAddress(kernel,"CreateFileW");
+    save_file.read=(BOOL (WINAPI *)(HANDLE,LPVOID,DWORD,LPDWORD,LPOVERLAPPED))(uintptr_t)GetProcAddress(kernel,"ReadFile");
+    save_file.move=(BOOL (WINAPI *)(LPCWSTR,LPCWSTR))(uintptr_t)GetProcAddress(kernel,"MoveFileW");
+    return save_file.move&&save_file.module_name&&save_file.attributes&&save_file.open&&save_file.read;
+}
+static unsigned sc_save_delete_path(unsigned slot,wchar_t path[MAX_PATH]){
+    if(slot>=8u||!sc_save_delete_api())return 0;
+    DWORD n=save_file.module_name(NULL,path,MAX_PATH);
+    if(!n||n>=MAX_PATH)return 0;
+    while(n&&path[n-1]!=L'\\'&&path[n-1]!=L'/')--n;
+    if(!n||n+8u+14u>=MAX_PATH)return 0;
+    const wchar_t suffix[]=L"sp00.sav";
+    for(unsigned i=0;i<9u;i++)path[n+i]=suffix[i];
+    path[n+3u]=(wchar_t)(L'0'+slot);
+    return 1;
+}
+static unsigned sc_save_delete_check(const wchar_t *path,const char label[16]){
+    DWORD attrs=save_file.attributes(path);
+    if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))return 0;
+    HANDLE file=save_file.open(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL,NULL);
+    if(file==INVALID_HANDLE_VALUE)return 0;
+    unsigned char header[21];
+    DWORD read=0;
+    unsigned ok=save_file.read(file,header,sizeof(header),&read,NULL)&&read==sizeof(header)&&
+                sc_save_delete_header(header,label);
+    CloseHandle(file);
+    return ok;
+}
+static unsigned sc_save_delete_move(const wchar_t *path,const char label[16]){
+    if(!sc_save_delete_check(path,label))return 0;
+    wchar_t backup[MAX_PATH];
+    unsigned n=0;
+    while(n<MAX_PATH-1u&&path[n]){backup[n]=path[n];++n;}
+    if(n+14u>=MAX_PATH)return 0;
+    const wchar_t suffix[]=L".deleted-0000";
+    for(unsigned i=0;i<14u;i++)backup[n+i]=suffix[i];
+    for(unsigned k=1u;k<=9999u;k++){
+        unsigned v=k;
+        for(unsigned j=0;j<4u;j++){backup[n+12u-j]=(wchar_t)(L'0'+v%10u);v/=10u;}
+        if(save_file.move(path,backup))return 1;
+        DWORD error=GetLastError();
+        if(error!=ERROR_ALREADY_EXISTS&&error!=ERROR_FILE_EXISTS)return 0;
+    }
+    return 0;
+}
+static unsigned sc_save_delete_context(void){
+    return save_delete_enabled&&save_submenu&&*save_submenu==1u&&save_edit&&!*save_edit&&
+           save_slot&&save_rotation&&save_open&&save_close&&sc_save_menu_ready();
+}
+static void sc_save_delete_observe(const char *text){
+    if(!sc_save_delete_context()){sc_save_delete_reset();return;}
+    char name[16]={0};
+    unsigned slot=*save_slot;
+    if(!sc_save_delete_name(slot,text,name)){sc_save_delete_reset();return;}
+    unsigned same=slot==save_delete_slot;
+    for(unsigned i=0;i<16u&&same;i++)if(name[i]!=save_delete_label[i])same=0;
+    if(same)return;
+    sc_save_delete_reset();save_delete_slot=slot;
+    for(unsigned i=0;i<16u;i++)save_delete_label[i]=name[i];
+    wchar_t path[MAX_PATH];
+    save_delete_valid=sc_save_delete_path(slot,path)&&sc_save_delete_check(path,name);
+}
+static unsigned sc_save_delete_request(void){
+    if(!sc_save_delete_context()||!save_delete_valid||save_delete_slot!=*save_slot)return 0;
+    save_delete_pending=1;save_delete_failed=0;
+    if(save_arrow_report)save_arrow_report("save_delete_requested",save_delete_slot,0,0,0);
+    return 1;
+}
+static void sc_save_delete_finish(unsigned confirm){
+    if(!save_delete_pending)return;
+    unsigned slot=save_delete_slot;
+    save_delete_pending=0;
+    if(!confirm){
+        if(save_arrow_report)save_arrow_report("save_delete_cancelled",slot,0,0,0);
+        return;
+    }
+    wchar_t path[MAX_PATH];
+    if(!sc_save_delete_context()||slot!=*save_slot||
+       !sc_save_delete_path(slot,path)||!sc_save_delete_move(path,save_delete_label)){
+        save_delete_failed=1;
+        if(save_arrow_report)save_arrow_report("save_delete_failed",slot,GetLastError(),0,0);
+        return;
+    }
+    if(save_arrow_report)save_arrow_report("save_delete_recoverable",slot,0,0,0);
+    sc_save_delete_reset();
+    /* The original panel caches save names, textures and models. Close
+     * via its own handler; reopening reconstructs the now-empty slot. */
+    sc_status.key(VK_ESCAPE,0,0);
+}
+static unsigned sc_save_delete_key(DWORD key){
+    if(!save_delete_enabled||!save_submenu||*save_submenu!=1u||!save_edit||*save_edit)return 0;
+    if(save_delete_pending){
+        if(key==VK_RETURN)sc_save_delete_finish(1);
+        else if(key==VK_ESCAPE)sc_save_delete_finish(0);
+        return 1;
+    }
+    if(key==VK_DELETE){(void)sc_save_delete_request();return 1;}
+    return 0;
+}
+/* The legacy scan table does not assign VK_DELETE at all, so consume
+ * that logical Windows key in the original message pump before decoding.
+ * Only PM_REMOVE can trigger the request; ignore auto-repeat and release.
+ * Enter/Escape still follow the native menu keyboard callback. */
+static void sc_save_delete_message(MSG *msg,UINT flags){
+    if(!msg||!(flags&PM_REMOVE)||msg->wParam!=VK_DELETE||
+       (msg->message!=WM_KEYDOWN&&msg->message!=WM_KEYUP)||
+       !save_delete_enabled||!save_submenu||*save_submenu!=1u||!save_edit||*save_edit)return;
+    if(msg->message==WM_KEYDOWN&&!((DWORD)msg->lParam&0x40000000u)&&!save_delete_pending)
+        (void)sc_save_delete_request();
+    msg->message=WM_NULL;msg->wParam=0;msg->lParam=0;
+}
+static void sc_save_delete_draw(const char *text,DWORD texture){
+    if(!save_delete_enabled||!sc_status.blit||!sc_status.background||!sc_status.font||!sc_status.keyboard)return;
+    sc_save_delete_observe(text);
+    /* Clear only the unused central strip, not GO, save or the preview. */
+    sc_status.blit(*sc_status.background,texture,32,112,32,112,64,16,0);
+    if(!save_delete_valid)return;
+    unsigned fr=sc_status_lang()==SC_LANG_FR;
+    if(save_delete_pending){
+        sc_status_center(fr?"EFFACER?":"DELETE?",texture,112);
+        save_name_font(fr?"OUI":"YES",texture,35,120,1);
+        save_name_font(fr?"NON":"NO",texture,69,120,1);
+    }else{
+        sc_status_center(save_delete_failed?(fr?"ECHEC":"FAILED"):(fr?"EFFACER":"DELETE"),texture,116);
+    }
+}
 /* The controls screen loads its two original arrow clumps from the
  * installed title geometry archive. Reuse those same assets, not a font
  * glyph or a new texture. Keep lifetime local to the save panel. */
@@ -250,7 +399,7 @@ static void sc_save_forget_models(void){
         save_arrow_report("save_native_arrows_invalidated",0,0,0,0);
     save_arrow_models[0]=save_arrow_models[1]=0;
     save_arrow_visible=save_arrow_draw_reported=0;
-    sc_save_vk_reset();
+    sc_save_vk_reset();sc_save_delete_reset();
 }
 static void sc_save_release_models(void){
     save_arrow_visible=0;
@@ -327,7 +476,7 @@ static DWORD WINAPI sc_save_panel_stream_close(DWORD stream,DWORD arg){
     return result;
 }
 static DWORD WINAPI sc_save_panel_release(DWORD clump){
-    sc_save_vk_reset();
+    sc_save_vk_reset();sc_save_delete_reset();
     sc_save_release_models();
     return save_models.release(clump);
 }
@@ -355,7 +504,8 @@ static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,
     if(save_submenu&&*save_submenu==1u&&save_edit&&x==8&&y==84&&style==1u){
         sc_save_vk_paint(texture);
         unsigned visible=!*save_edit;
-        if(visible)x=sc_save_name_x(text);
+        if(visible){x=sc_save_name_x(text);sc_save_delete_draw(text,texture);}
+        else sc_save_delete_reset();
         if(visible!=save_arrow_visible&&save_arrow_models[0]&&save_arrow_models[1]){
             if(!sc_save_position_models(visible))sc_save_release_models();
         }
@@ -363,6 +513,15 @@ static void WINAPI sc_save_name_draw(const char *text,DWORD texture,int x,int y,
     save_name_font(text,texture,x,y,style);
 }
 static unsigned sc_save_arrow_mouse(float x,float y){
+    if(sc_save_delete_pending){
+        int hit=sc_save_delete_hit(x,y,*sc_status.menu_width,*sc_status.menu_height,1);
+        if(hit)sc_save_delete_finish(hit>0);
+        return 1;
+    }
+    if(sc_save_delete_context()&&save_delete_valid&&
+       sc_save_delete_hit(x,y,*sc_status.menu_width,*sc_status.menu_height,0)){
+        (void)sc_save_delete_request();return 1;
+    }
     if(sc_save_vk_active()){
         int selection=sc_save_vk_hit(x,y,*sc_status.menu_width,*sc_status.menu_height);
         if(selection>=0){
@@ -477,66 +636,48 @@ static unsigned sc_save_vk_bind_scans(unsigned char *base,DWORD size,unsigned i)
     save_vk_language=language;save_vk_scans=table;
     return 1;
 }
-/* The original decoder is indexed by game language, not by the active
- * system keyboard. Windows/Wine already supply the correct logical VK in
- * WM_KEYDOWN/UP, including posted gamepad/virtual keyboard events.
- * Keep the original scan semantics for navigation, modifiers and keypad.
- * All decoder calls come from WndProc or its filtered PeekMessage loop.
- * Offsets below are from the CALL return address to the original wParam
- * (MSG.wParam for the polling loop). Qualify all callsites atomically. */
-typedef struct { DWORD call,offset; const char *anchor; } ScNativeKeyCall;
-typedef struct { DWORD decoder; unsigned count; ScNativeKeyCall call[7]; } ScNativeKeyProfile;
-static const ScNativeKeyProfile sc_native_key_profiles[]={
-    {0x479390,3u,{
-        {0x434581,0x68,"\x8b\x74\x24\x64\x8b\xc6\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc6\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x0a\x4e\x04\x00"},
-        {0x4345bc,0x68,"\x8b\x74\x24\x64\x8b\xc6\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc6\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\xcf\x4d\x04\x00"},
-        {0x43504e,0x18,"\x0c\x75\xe5\x8b\x44\x24\x14\x25\x00\x00\xff\x00\xc1\xe8\x10\xf6\x44\x24\x17\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x3d\x43\x04\x00"}
-    }},
-    {0x479640,3u,{
-        {0x434811,0x68,"\x8b\x74\x24\x64\x8b\xc6\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc6\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x2a\x4e\x04\x00"},
-        {0x43484c,0x68,"\x8b\x74\x24\x64\x8b\xc6\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc6\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\xef\x4d\x04\x00"},
-        {0x4352de,0x18,"\x0c\x75\xe5\x8b\x44\x24\x14\x25\x00\x00\xff\x00\xc1\xe8\x10\xf6\x44\x24\x17\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x5d\x43\x04\x00"}
-    }},
-    {0x47a180,7u,{
-        {0x416e31,0x38,"\x00\x00\x8b\xc7\x81\xe3\x00\x00\x00\x01\xc7\x86\x34\x0f\x52\x00\x00\x01\x00\x00\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x4a\x33\x06\x00"},
-        {0x416ea5,0x40,"\x80\x74\x05\xbe\x04\x00\x00\x00\x6a\x11\xff\xd5\xf6\xc4\x80\x74\x03\x83\xce\x08\xa1\xec\x92\x69\x00\x50\x56\x57\xe8\xd6\x32\x06\x00"},
-        {0x416f1d,0x38,"\x00\x00\x8b\xc6\x81\xe3\x00\x00\x00\x01\xc7\x87\x34\x0f\x52\x00\x01\x01\x00\x00\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x5e\x32\x06\x00"},
-        {0x416f91,0x40,"\x80\x74\x05\xbf\x04\x00\x00\x00\x6a\x11\xff\xd5\xf6\xc4\x80\x74\x03\x83\xcf\x08\xa1\xec\x92\x69\x00\x50\x57\x56\xe8\xea\x31\x06\x00"},
-        {0x417921,0x38,"\x8b\x5c\x24\x34\x8b\xc3\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc3\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\x5a\x28\x06\x00"},
-        {0x4179e0,0x40,"\x80\x74\x05\xbf\x04\x00\x00\x00\x6a\x11\xff\xd5\xf6\xc4\x80\x74\x03\x83\xcf\x08\xa1\xec\x92\x69\x00\x50\x57\x56\xe8\x9b\x27\x06\x00"},
-        {0x418fa5,0x18,"\x24\x14\x8b\x4c\x24\x14\x25\x00\x00\xff\x00\xc1\xe8\x10\xf7\xc1\x00\x00\x00\x01\x74\x05\x0d\x80\x00\x00\x00\x50\xe8\xd6\x11\x06\x00"}
-    }}
-};
-static const ScNativeKeyProfile *sc_native_key_profile;
-static short (WINAPI *sc_native_key_original)(unsigned);
-static unsigned sc_native_key_checked,sc_native_key_installed;
+/* Normalize queued keyboard messages before the original decoder sees
+ * them. The qualified game table converts a Windows logical VK back to
+ * the scan that the game's selected language expects. Both WndProc and
+ * the native filtered PeekMessage loop consume these same messages.
+ * Keep extended, keypad, modifier and navigation scans intact. */
+static unsigned sc_native_key_installed,sc_native_key_retry,sc_native_key_observed;
+static ScPadReport sc_native_input_report;
 static unsigned sc_native_message_key(unsigned key){
     return (key>='A'&&key<='Z')||(key>='0'&&key<='9')||
            (key>=0xbau&&key<=0xc0u)||(key>=0xdbu&&key<=0xdeu)||key==0xe2u;
 }
-static short sc_native_key_value(unsigned scan,unsigned key){
-    if(sc_native_message_key(key))return (short)key;
-    return sc_native_key_original(scan);
+static unsigned sc_native_scan_for(unsigned key){
+    unsigned language=save_vk_language?*save_vk_language:0;
+    if(!save_vk_scans||language<1u||language>5u||!sc_native_message_key(key))return 0;
+    const uint16_t *row=save_vk_scans+language*256u;
+    /* Do not convert a main keyboard key into a keypad/extended scan. */
+    for(unsigned scan=1;scan<128u;scan++)
+        if(row[scan]==key)return scan;
+    return 0;
 }
-/* x86 stdcall: keep the original single scan argument and stack cleanup.
- * The compiler must materialize the current frame for the frame builtin.
- * Verify its saved return address before inspecting the audited game
- * caller frame; on an unexpected caller retain the original decoder. */
-static __attribute__((noinline)) short WINAPI sc_native_key_decode(unsigned scan){
-    uintptr_t frame=(uintptr_t)__builtin_frame_address(0);
-    uintptr_t ret=(uintptr_t)__builtin_return_address(0);
-    const ScNativeKeyProfile *p=sc_native_key_profile;
-    if(p&&frame&&*(const volatile uintptr_t*)(frame+sizeof(uintptr_t))==ret){
-        for(unsigned i=0;i<p->count;i++)if(ret==p->call[i].call+5u){
-            unsigned key=*(const volatile DWORD*)(frame+sizeof(uintptr_t)+p->call[i].offset);
-            return sc_native_key_value(scan,key);
+static void sc_native_normalize_message(MSG *msg){
+    if(!msg||(msg->message!=WM_KEYDOWN&&msg->message!=WM_KEYUP&&
+       msg->message!=WM_SYSKEYDOWN&&msg->message!=WM_SYSKEYUP))return;
+    DWORD lp=(DWORD)msg->lParam;
+    if(lp&0x01000000u)return;
+    unsigned scan=sc_native_scan_for((unsigned)msg->wParam);
+    if(scan){
+        msg->lParam=(LPARAM)((lp&~0x00ff0000u)|(scan<<16));
+        if((DWORD)msg->lParam!=lp&&!sc_native_key_observed&&sc_native_input_report){
+            sc_native_key_observed=1;
+            sc_native_input_report("keyboard_host_message_normalized",0,0,0,0);
         }
     }
-    return sc_native_key_original(scan);
 }
+static void sc_bind_briefing_peek(unsigned char *exe,ScPadReport report);
 static void sc_native_key_install(ScPadReport report){
-    if(sc_native_key_checked)return;
-    sc_native_key_checked=1;
+    if(sc_native_key_installed)return;
+    /* Init can occur before the executable's data pages are ready.
+     * Retry at the first positively identified root menu, not every frame. */
+    if(sc_native_key_retry&&sc_pad_session_visual_phase()!=0u)return;
+    if(sc_native_key_retry>=2u)return;
+    ++sc_native_key_retry;
     unsigned char *base=(unsigned char*)GetModuleHandleW(NULL);
     if((uintptr_t)base!=0x400000u)return;
     IMAGE_DOS_HEADER *dos=sc_game_range(base,4096,0,sizeof(*dos));
@@ -547,42 +688,17 @@ static void sc_native_key_install(ScPadReport report){
        nt->OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR32_MAGIC)return;
     DWORD size=nt->OptionalHeader.SizeOfImage;
     if(size<4096||size>32u*1024u*1024u)return;
-    for(unsigned i=0;i<sizeof(sc_native_key_profiles)/sizeof(sc_native_key_profiles[0]);i++){
-        const ScNativeKeyProfile *p=sc_native_key_profiles+i;
-        if(!sc_save_vk_bind_scans(base,size,i))continue;
-        ScCarouselPlan plan={0};
-        unsigned valid=1;
-        for(unsigned j=0;j<p->count;j++){
-            const ScNativeKeyCall *c=p->call+j;
-            unsigned char *b=sc_game_range(base,size,c->call-0x400000u-28u,33u);
-            if(!b){valid=0;break;}
-            for(unsigned k=0;k<33u;k++)if(b[k]!=(unsigned char)c->anchor[k]){
-                valid=0;break;
-            }
-            if(!valid)break;
-            uint32_t before=sc_carousel_read(b+29,4);
-            if(c->call+5u+before!=p->decoder){valid=0;break;}
-            plan.patch[plan.count++]=(ScCarouselPatch){
-                c->call-0x400000u+1u,4u,before,
-                (DWORD)(uintptr_t)sc_native_key_decode-(c->call+5u)};
-        }
-        if(!valid)continue;
-        HMODULE self=NULL;
-        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
-                              (LPCWSTR)(uintptr_t)sc_native_key_decode,&self))break;
-        sc_native_key_original=(short (WINAPI *)(unsigned))(uintptr_t)p->decoder;
-        sc_native_key_profile=p;
-        unsigned result=sc_apply_carousel_plan(base,base,size,&plan);
-        sc_native_key_installed=result==1u||result==3u;
-        if(sc_native_key_installed){
+    for(unsigned i=0;i<3u;i++)if(sc_save_vk_bind_scans(base,size,i)){
+        sc_bind_briefing_peek(base,report);
+        if(briefing_peek_installed){
+            sc_native_key_installed=1;sc_native_input_report=report;
             sc_guide_bind_host_layout();
-            if(report)report("keyboard_host_layout_installed",i,p->count,result,0);
+            if(report)report("keyboard_host_message_installed",i,sc_native_key_retry,0,0);
             return;
         }
-        sc_native_key_profile=NULL;sc_native_key_original=NULL;
         break;
     }
-    if(report)report("keyboard_host_layout_unavailable",0,0,0,0);
+    if(report)report("keyboard_host_message_waiting",sc_native_key_retry,0,0,0);
 }
 static void sc_save_vk_install(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
     if(i>=sizeof(save_vk_sites)/sizeof(save_vk_sites[0])||!sc_status.blit||
@@ -590,6 +706,13 @@ static void sc_save_vk_install(unsigned char *base,DWORD size,unsigned i,ScPadRe
     if(!sc_save_vk_bind_scans(base,size,i)){
         if(report)report("save_keyboard_layout_unavailable",i,0,0,0);
         return;
+    }
+    if(!sc_native_key_installed){
+        sc_bind_briefing_peek(base,report);
+        if(briefing_peek_installed){
+            sc_native_key_installed=1;sc_native_input_report=report;sc_guide_bind_host_layout();
+            if(report)report("keyboard_host_message_installed",i,3,0,0);
+        }
     }
     const ScSaveVkSite *s=save_vk_sites+i;
     const ScSaveAnchor *groups[]={s->draw,s->font,s->blit};
@@ -680,6 +803,11 @@ static void sc_save_install_arrows(unsigned char *base,DWORD size,unsigned i,ScP
     unsigned installed=sc_apply_carousel_plan(base,base,size,&plan);
     if(installed==1u||installed==3u){
         sc_status.save_arrow_mouse=sc_save_arrow_mouse;
+        if(sc_status.guide_enabled&&sc_status.menu_width&&sc_status.menu_height&&sc_status.mouse&&sc_save_delete_api()){
+            sc_status.save_panel_key=sc_save_delete_key;
+            save_delete_enabled=1;
+        }
+        if(report)report(save_delete_enabled?"save_delete_installed":"save_delete_unavailable",i,0,0,0);
         if(report)report("save_native_arrows_installed",i,installed,0,0);
         sc_save_vk_install(base,size,i,report);
     }
@@ -1412,6 +1540,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
             context_flight()?sc_layout_gameplay(&layout,&pad.state,edges.pressed):0;
         if(context_back())actions|=edges.pressed&SP_EAST;
         if(sc_save_vk_active()&&context_menu())actions|=edges.pressed&(SP_WEST|SP_NORTH|SP_LB);
+        else if(context_menu()&&sc_save_delete_context())actions|=edges.pressed&SP_WEST;
         if((edges.pressed&SP_START)||actions){
             if(edges.pressed&SP_START)escape_pending=1;
             extra_pending|=actions;
@@ -1508,10 +1637,9 @@ static BOOL queue_action(HWND hwnd,unsigned action,UINT key,DWORD scan,const cha
         unsigned mapped=sc_key_find(sc_status.keymap,action);
         if(!mapped){note(report,"action_key_unbound",action,(ScPadEdges){0});return FALSE;}
         if(mapped!=key){
-            if(sc_native_key_installed&&sc_native_message_key(mapped)){
-                /* The native decoder now consumes this exact posted VK.
-                 * Do not depend on the presence of that key on the host. */
-                scan=0;
+            unsigned native_scan=sc_native_key_installed?sc_native_scan_for(mapped):0;
+            if(native_scan){
+                scan=native_scan<<16;
             }else{
                 UINT sc=MapVirtualKeyA(mapped,4u); /* MAPVK_VK_TO_VSC_EX */
                 if(!sc)return FALSE;
@@ -1559,6 +1687,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     unsigned escape=escape_pending,extra=extra_pending;
     escape_pending=extra_pending=0;
     unsigned save_panel=sc_save_menu_context(report);
+    if(!save_submenu||*save_submenu!=1u||!save_edit||*save_edit!=0u)sc_save_delete_reset();
     if(!save_panel||!save_edit||*save_edit!=1u){
         if(save_vk.active&&report)report("save_keyboard_leave",0,0,0,0);
         save_vk=(ScSaveKeyboard){0};
@@ -1581,6 +1710,18 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
                                          owns_edges?extra:0u,owns_edges?escape:0u,GetTickCount());
             if(key)queue_save_key(hwnd,key,report);
             return;
+        }
+        if(save_panel&&save_delete_pending){
+            save_nav=controls_nav=(ScSaveNav){0};
+            if(hwnd==escape_window&&pad.id==escape_owner){
+                if(escape||(extra&SP_EAST))sc_save_delete_finish(0);
+                else if(extra&SP_SOUTH)
+                    queue_key(hwnd,VK_RETURN,0x001C0000u,"save_delete_confirm_queued",report);
+            }
+            return;
+        }
+        if(save_panel&&(extra&SP_WEST)&&!escape&&hwnd==escape_window&&pad.id==escape_owner){
+            (void)sc_save_delete_request();return;
         }
         if(save_panel){
             /* Keep the left stick exclusively on the mouse pointer. */
@@ -1778,13 +1919,18 @@ static BOOL WINAPI sc_bound_peek(LPMSG msg,HWND window,UINT min,UINT max,UINT fl
             }
         }
     }
-    return briefing_peek_original(msg,window,min,max,flags);
+    BOOL found=briefing_peek_original(msg,window,min,max,flags);
+    if(found){
+        sc_save_delete_message(msg,flags);
+        if(sc_native_key_installed)sc_native_normalize_message(msg);
+    }
+    return found;
 }
 static void sc_bind_briefing_peek(unsigned char *exe,ScPadReport report){
     static const char *const names[1]={"PeekMessageA"};
     HMODULE user=GetModuleHandleW(L"user32.dll");
-    if(!engine_state||!user||briefing_peek_installed||
-       !sc_find_game_imports(exe,"user32.dll",names,1,briefing_peek.slot)){
+    if(briefing_peek_installed)return;
+    if(!user||!sc_find_game_imports(exe,"user32.dll",names,1,briefing_peek.slot)){
         note(report,"briefing_pump_unavailable",0,(ScPadEdges){0});return;
     }
     briefing_peek.original[0]=(DWORD)(uintptr_t)GetProcAddress(user,names[0]);
@@ -1793,7 +1939,9 @@ static void sc_bind_briefing_peek(unsigned char *exe,ScPadReport report){
     }
     briefing_peek_original=(BOOL (WINAPI *)(LPMSG,HWND,UINT,UINT,UINT))(uintptr_t)briefing_peek.original[0];
     briefing_peek.replacement[0]=(DWORD)(uintptr_t)sc_bound_peek;
-    if(!sc_change_game_slots(&briefing_peek,1,1)){
+    HMODULE self=NULL;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+        (LPCWSTR)(uintptr_t)sc_bound_peek,&self)||!sc_change_game_slots(&briefing_peek,1,1)){
         note(report,"briefing_pump_install_failed",0,(ScPadEdges){0});return;
     }
     briefing_peek_installed=1;
@@ -1842,7 +1990,10 @@ void sc_pad_session_begin_game(void *window,ScPadReport report){
     note(report,engine_control_mode?"engine_control_mode_bound":"engine_control_mode_unavailable",
          engine_control_mode?(unsigned)((uintptr_t)engine_control_mode-(uintptr_t)exe):0,(ScPadEdges){0});
     note(report,"native_binding_installed",3,(ScPadEdges){0});
-    if(engine_state)sc_bind_briefing_peek((unsigned char*)exe,report);
+    if(engine_state){
+        sc_bind_briefing_peek((unsigned char*)exe,report);
+        if(briefing_peek_installed)note(report,"briefing_pump_ready",1,(ScPadEdges){0});
+    }
 }
 static void sc_stop_game_binding(ScPadReport report){
     binding_live=0;
@@ -1850,7 +2001,7 @@ static void sc_stop_game_binding(ScPadReport report){
     unsigned restore_failed=0;
     if(briefing_peek_installed){
         if(sc_change_game_slots(&briefing_peek,1,0)){
-            briefing_peek_installed=0;
+            briefing_peek_installed=0;sc_native_key_installed=0;
             note(report,"briefing_pump_restored",1,(ScPadEdges){0});
         }else{
             restore_failed=1;
@@ -1898,6 +2049,8 @@ void sc_pad_session_stop(ScPadReport report){
     save_menu_checked=save_menu_active=save_menu_reports=0;save_menu_last_slot=8u;save_nav=controls_nav=(ScSaveNav){0};
     save_submenu=NULL;save_arrow_visible=0;
     sc_save_vk_reset();save_vk_installed=0;save_vk_language=NULL;save_vk_scans=NULL;
+    sc_save_delete_reset();save_delete_enabled=0;sc_status.save_panel_key=NULL;
+    sc_native_key_retry=sc_native_key_installed=sc_native_key_observed=0;sc_native_input_report=NULL;
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
     layout=(ScLayoutState){0};layout_owner=0;layout_window=NULL;
     weapon_index=SC_LAYOUT_WEAPON_COUNT;

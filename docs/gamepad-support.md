@@ -584,31 +584,49 @@ created and loaded thumbnail hashes for slot 4; the capture/1555 fix is unchange
 
 ## International physical keyboard layouts
 
-The game previously translated scan codes using its selected language,
-independently of the Windows/Wine keyboard layout. On the qualified
-Glide EN/ES/IT 1.06, Glide FR/DE and Matrox executables the shared input
-session now consumes the logical virtual key supplied by the operating
-system for letters, digits and punctuation. It preserves native scan
-handling for arrows, modifiers, navigation, function keys and keypad
-keys. No setting, game-language change or controller is required. The
-existing saved key-to-action table stays intact; the controls editor
-continues to store logical keys. Changing layout changes physical key
-positions rather than the saved bindings. The guide resolves editable
-punctuation names through the current OS layout, with a compact Unicode
-codepoint label when the original font cannot display the glyph.
+Scorched Planet originally translates keyboard scan codes through the
+selected game language, independently of the Windows/Wine keyboard layout.
+The initial callsite patch was refused on the maintainer's 1.06 build
+(log 20261226-092659); the virtual keyboard was already validated.
+Instead normalize queued key messages at the game's existing PeekMessageA
+import, using the qualified native language table in reverse. This covers
+letters, digits and punctuation represented by the native table, regardless
+of the host keyboard's physical layout (including AZERTY/QWERTY/QWERTZ).
+Preserve the extended bit, modifiers, navigation, function keys, keypad,
+repeat/release flags and native fallback for keys not represented in that
+table. Install independently of SDL/controller discovery; retry at the
+root menu and after the save-keyboard table has been qualified. The existing
+briefing pump shares the hook and still only polls SDL in phase 1.
+No machine-wide keyboard hook, game-language change, or new setting.
+The virtual save keyboard retains its tested native scan lookup. The
+original save-name character set is unchanged (not Unicode/IME input).
 
-The virtual save keyboard and supplemental controller actions post
-logical keys; the previously qualified native-language scan mapping
-remains the fallback when the new decoder is unavailable. The original
-save-name character set (A–Z, 0–9 and space) is unchanged; this is not
-Unicode/IME text-entry support or an extension of the original font.
+Diagnostic: `keyboard_host_message_installed` (profile, attempt),
+`keyboard_host_message_waiting` (qualification not yet successful).
+Test W/Z, A/Q and Y/Z via physical and virtual keyboards, both with and
+without a connected pad; test gameplay keys and keyboard re-binding.
+Real AZERTY/QWERTY/QWERTZ confirmation is still required.
 
-Diagnostic: `keyboard_host_layout_installed` (profile, qualified callsite
-count, patch status), or `keyboard_host_layout_unavailable` (native
-behavior retained). The installer validates the decoder and all original
-call instructions before applying a process-local, atomic patch. Test
-keyboard operation without a controller, with different OS/game
-languages, rebind/persist a letter and punctuation, and confirm the
-on-screen save keyboard and controller controls are unchanged. Test
-AZERTY/QWERTY/QWERTZ on real hosts before marking runtime validation
-complete.
+## Recoverable save deletion
+
+In a recognized idle save/load carousel, a saved slot displays DELETE
+(French EFFACER). Click it, press Delete on the physical keyboard, or
+Square/X on the controller. A confirmation replaces the delete label;
+YES/NO are clickable, Cross/A or Enter confirms, Circle/B or Escape cancels.
+Opening confirmation cannot change slots, load a game or overwrite a save.
+The name must match the selected slot's native file header (0x56,
+16-byte name following the four-byte field). The file is moved to
+`spNN.sav.deleted-0001` (incrementing the number on collision) alongside
+the game executable. No other slot or existing recovery file is changed.
+Missing, invalid or mismatched files cannot be deleted. After success
+the native panel closes to its parent; reopening it reconstructs the
+carousel and should display the deleted slot as empty, avoiding stale
+native graphics or dangling preview models. To recover a save, quit the
+game, move any new save from that slot somewhere safe first, and rename
+the recovery file back to `spNN.sav`. This is a recoverable deletion,
+not permanent erasure. No existing save format or installer changes.
+
+Diagnostics: `save_delete_installed`, `save_delete_requested`,
+`save_delete_cancelled`, `save_delete_recoverable`, `save_delete_failed`.
+Verify on both renderers, including empty slots, cancel, repeated
+deletion, reopening, restoration and other saved thumbnails.

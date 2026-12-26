@@ -964,29 +964,6 @@ static void WINAPI fixture_vk_blit(DWORD source,DWORD dest,int a,int b,int c,int
     assert((b==0&&h==84)||(b==92&&h==36));
     ++vk_clears;
 }
-static short WINAPI fixture_native_scan(unsigned scan){
-    return scan==0x2cu?'W':(short)scan;
-}
-static ScNativeKeyProfile fixture_key_profile;
-/* Exercise the actual x86 wrapper on a synthetic, audited MSG stack.
- * The CALL's return address and wParam slot have the same relation as
- * the native polling loops. Original stdcall must clean exactly 4 bytes. */
-static __attribute__((noinline)) short fixture_decode_layout(unsigned key){
-    unsigned result;
-    __asm__ volatile(
-        "leal 1f-5, %%eax\n\t"
-        "movl %%eax, (%[where])\n\t"
-        "subl $24, %%esp\n\t"
-        "movl %[key], 16(%%esp)\n\t"
-        "pushl $0x2c\n\t"
-        "call *%[decoder]\n\t"
-        "1: addl $24, %%esp\n\t"
-        : "=&a"(result)
-        : [where]"r"(&fixture_key_profile.call[0].call),
-          [key]"r"(key),[decoder]"r"(sc_native_key_decode)
-        : "ecx","edx","cc","memory");
-    return (short)result;
-}
 static UINT WINAPI fixture_host_punctuation(UINT key,UINT type,HKL hkl){
     assert(type==2u&&hkl==(HKL)(uintptr_t)1);
     if(key==0xdbu)return '^';
@@ -994,24 +971,33 @@ static UINT WINAPI fixture_host_punctuation(UINT key,UINT type,HKL hkl){
     return 0;
 }
 static void test_international_keyboard(void){
-    sc_native_key_original=fixture_native_scan;
-    fixture_key_profile.count=1;
-    fixture_key_profile.call[0].offset=0x18;
-    sc_native_key_profile=&fixture_key_profile;
-    /* French/German logical VK takes precedence over the same legacy
-     * physical scan. A pad/virtual editor posts the same logical VK. */
-    assert(fixture_decode_layout('Z')=='Z');
-    assert(fixture_decode_layout('Y')=='Y');
-    assert(fixture_decode_layout('A')=='A');
-    assert(fixture_decode_layout('Q')=='Q');
-    assert(fixture_decode_layout('0')=='0');
-    assert(fixture_decode_layout(0xe2u)==0xe2);
-    /* Preserve legacy modifiers/navigation and unknown caller behavior. */
-    assert(fixture_decode_layout(VK_CONTROL)=='W');
-    assert(fixture_decode_layout(VK_LEFT)=='W');
-    assert(sc_native_key_value(0x9du,VK_CONTROL)==0x9d);
-    assert(sc_native_key_decode(0x2cu)=='W');
-    sc_native_key_profile=NULL;sc_native_key_original=NULL;
+    uint16_t scans[6][256]={{0}};
+    DWORD lang=1;
+    scans[1][0x2c]='Z';scans[1][0x11]='W';scans[1][0x15]='Y';
+    scans[1][0x10]='Q';scans[1][0x1e]='A';scans[1][0x0b]='0';
+    scans[1][0x56]=0xe2;
+    save_vk_language=&lang;save_vk_scans=&scans[0][0];
+    MSG msg={0};msg.message=WM_KEYDOWN;msg.wParam='Z';msg.lParam=0x00110001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x002c0001u);
+    msg.message=WM_KEYUP;msg.wParam='W';msg.lParam=0xc02c0001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0xc0110001u);
+    msg.message=WM_KEYDOWN;msg.wParam='Q';msg.lParam=0x001e0001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x00100001u);
+    msg.wParam='Y';msg.lParam=0x002c0001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x00150001u);
+    msg.wParam='0';msg.lParam=0x000b0001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x000b0001u);
+    msg.wParam=0xe2;msg.lParam=0x00020001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x00560001u);
+    msg.wParam=VK_LEFT;msg.lParam=0x014b0001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x014b0001u);
+    msg.wParam=VK_NUMPAD0;msg.lParam=0x00520001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x00520001u);
+    msg.wParam='Z';msg.lParam=0x012c0001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x012c0001u);
+    msg.message=WM_CHAR;msg.lParam=0x00110001u;
+    sc_native_normalize_message(&msg);assert((DWORD)msg.lParam==0x00110001u);
+    save_vk_language=NULL;save_vk_scans=NULL;
     char label[8];HKL layout=(HKL)(uintptr_t)1;
     sc_host_map_key=fixture_host_punctuation;
     assert(lstrcmpA(sc_guide_host_key_name(0xdbu,0,label,layout),"^")==0);
@@ -1019,6 +1005,54 @@ static void test_international_keyboard(void){
     assert(lstrcmpA(sc_guide_host_key_name(0xe2u,0,label,layout),"KEYE2")==0);
     assert(lstrcmpA(sc_guide_host_key_name('Z',0,label,layout),"Z")==0);
     sc_host_map_key=NULL;
+}
+/* Use temporary fixture files, not user data. Check failure on a
+ * different save name and collision-free retention of previous backups. */
+static void test_save_delete_keys(void){
+    DWORD submenu=1,edit=0,slot=3,rotation=0,opening=0,closing=0;
+    save_submenu=&submenu;save_edit=&edit;save_slot=&slot;save_rotation=&rotation;
+    save_open=&opening;save_close=&closing;
+    save_delete_enabled=1;save_delete_valid=1;save_delete_slot=3;
+    MSG msg={0};msg.message=WM_KEYDOWN;msg.wParam=VK_DELETE;msg.lParam=0x01530001;
+    sc_save_delete_message(&msg,PM_NOREMOVE);
+    assert(msg.message==WM_KEYDOWN&&!save_delete_pending);
+    sc_save_delete_message(&msg,PM_REMOVE);
+    assert(msg.message==WM_NULL&&save_delete_pending);
+    assert(sc_save_delete_key(VK_LEFT)&&save_delete_pending);
+    assert(sc_save_delete_key(VK_ESCAPE)&&!save_delete_pending);
+    msg.message=WM_KEYDOWN;msg.wParam=VK_DELETE;msg.lParam=0x41530001;
+    sc_save_delete_message(&msg,PM_REMOVE);
+    assert(msg.message==WM_NULL&&!save_delete_pending);
+    edit=1;msg.message=WM_KEYDOWN;msg.wParam=VK_DELETE;msg.lParam=0x01530001;
+    sc_save_delete_message(&msg,PM_REMOVE);
+    assert(msg.message==WM_KEYDOWN&&!save_delete_pending);
+    sc_save_delete_reset();save_delete_enabled=0;
+    save_submenu=save_edit=save_slot=save_rotation=save_open=save_close=NULL;
+}
+static void test_save_delete_files(void){
+    wchar_t folder[MAX_PATH],path[MAX_PATH],backup1[MAX_PATH],backup2[MAX_PATH];
+    assert(GetTempPathW(MAX_PATH,folder)>0);
+    assert(GetTempFileNameW(folder,L"spd",0,path));
+    assert(sc_save_delete_api());
+    assert(lstrlenW(path)+14<MAX_PATH);
+    lstrcpyW(backup1,path);lstrcatW(backup1,L".deleted-0001");
+    lstrcpyW(backup2,path);lstrcatW(backup2,L".deleted-0002");
+    const unsigned char header[21]={0x56,2,0,0,0,'T','E','S','T',0};
+    const char name[16]="TEST",wrong[16]="OTHER";
+    for(unsigned i=0;i<2;i++){
+        HANDLE f=CreateFileW(path,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+        assert(f!=INVALID_HANDLE_VALUE);
+        DWORD written=0;
+        assert(WriteFile(f,header,sizeof(header),&written,NULL)&&written==sizeof(header));
+        CloseHandle(f);
+        assert(!sc_save_delete_move(path,wrong));
+        assert(sc_save_delete_check(path,name));
+        assert(sc_save_delete_move(path,name));
+        assert(GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES);
+        assert(sc_save_delete_check(backup1,name));
+    }
+    assert(sc_save_delete_check(backup2,name));
+    assert(DeleteFileW(backup1)&&DeleteFileW(backup2));
 }
 static void test_save_keyboard(void){
     /* fixture_mapvk rejects any virtual-keyboard host layout lookup.
@@ -1219,6 +1253,8 @@ int main(void){
     test_save_arrows();
     test_save_keyboard();
     test_international_keyboard();
+    test_save_delete_keys();
+    test_save_delete_files();
     test_controls_hotplug();
     test_keyboard_editor();
     puts("SCORCHED_NATIVE_SESSION_FIXTURE_PASS");

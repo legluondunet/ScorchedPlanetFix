@@ -98,6 +98,22 @@ int main(void){
         assert(sc_save_vk_scan(table,0)==0&&sc_save_vk_scan(table,'z')==0&&
                sc_save_vk_scan(table,0xff)==0&&sc_save_vk_scan(NULL,'A')==0);
     }
+    char name[16]={0};unsigned char header[21]={0x56,2,0,0,0,'T','E','S','T',0};
+    assert(sc_save_delete_name(3,"4:TEST",name)&&sc_save_delete_header(header,name));
+    assert(!sc_save_delete_name(2,"4:TEST",name));
+    assert(!sc_save_delete_name(8,"9:TEST",name));
+    assert(!sc_save_delete_name(3,"4:",name));
+    assert(!sc_save_delete_name(3,"4:1234567890123456",name));
+    assert(sc_save_delete_name(3,"4:TEST",name));
+    header[0]=0;assert(!sc_save_delete_header(header,name));header[0]=0x56;
+    header[5]='X';assert(!sc_save_delete_header(header,name));header[5]='T';
+    assert(sc_save_delete_header(header,name));
+    assert(sc_save_delete_hit(0,(118.0f-64)/120,640,480,0)==1);
+    assert(sc_save_delete_hit(-.1f,(124.0f-64)/120,640,480,1)==1);
+    assert(sc_save_delete_hit(.1f,(124.0f-64)/120,640,480,1)==-1);
+    assert(sc_save_delete_hit(0,(114.0f-64)/120,640,480,1)==0);
+    assert(sc_save_delete_hit(.35f,(124.0f-64)/120,640,480,1)==0);
+    puts("SCORCHED_SAVE_DELETE_PASS slot/name qualification, header validation, confirmation hit areas");
     puts("SCORCHED_SAVE_KEYBOARD_PASS entry, navigation, repeat, keys, hit targets, layout-independent scan codes");
     puts("SCORCHED_SAVE_NAV_PASS neutral, busy animation, repeat, reversal, wrap, focus, centered name, arrows");
     return 0;

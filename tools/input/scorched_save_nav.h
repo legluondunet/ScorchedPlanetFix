@@ -50,6 +50,37 @@ static inline int sc_save_arrow_hit(float x,float y,unsigned w,unsigned h){
     if(tx>=115.0f&&tx<127.0f)return 1;
     return 0;
 }
+/* The native panel displays 1-based labels, but files are numbered 0..7.
+ * The save header starts with 0x56, a four-byte field and a 16-byte name.
+ * Require an exact displayed-name match before offering disk deletion. */
+static inline unsigned sc_save_delete_name(unsigned slot,const char *label,char name[16]){
+    if(slot>=8u||!label||label[0]!=(char)('1'+slot)||label[1]!=':')return 0;
+    unsigned n=0;
+    while(n<16u&&label[n+2u]){name[n]=label[n+2u];++n;}
+    if(!n||n>=16u)return 0;
+    while(n<16u)name[n++]=0;
+    return 1;
+}
+static inline unsigned sc_save_delete_header(const unsigned char header[21],const char name[16]){
+    if(header[0]!=0x56u||!name[0])return 0;
+    for(unsigned n=0;n<16u;n++){
+        if(header[n+5u]!=(unsigned char)name[n])return 0;
+        if(!name[n])return 1;
+    }
+    return 0;
+}
+/* Hit test the central, otherwise unused strip beneath the name/GO row.
+ * During confirmation, YES and NO have separate targets. */
+static inline int sc_save_delete_hit(float x,float y,unsigned w,unsigned h,unsigned pending){
+    if((w!=320u&&w!=640u)||(h!=200u&&h!=400u&&h!=480u)||
+       !(x>=-1.0f&&x<=1.0f&&y>=-1.0f&&y<=1.0f))return 0;
+    unsigned scale=w/320u;
+    float tx=64.0f+x*(float)w/(2.0f*scale),ty=64.0f+y*(float)h/(2.0f*scale);
+    if(pending&&tx>=0.0f&&tx<20.0f&&ty>=0.0f&&ty<14.0f)return -1;
+    if(ty<(pending?120.0f:113.0f)||ty>=128.0f||tx<32.0f||tx>=96.0f)return 0;
+    if(!pending)return 1;
+    return tx<64.0f?1:-1;
+}
 /* Six rows of alphanumerics, then four editing commands. Native save
  * input is still responsible for length, character filtering and IO. */
 enum { SC_VK_SPACE=36, SC_VK_DELETE, SC_VK_OK, SC_VK_CANCEL, SC_VK_COUNT };

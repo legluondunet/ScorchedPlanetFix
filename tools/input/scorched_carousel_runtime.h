@@ -18,6 +18,7 @@ typedef struct {
     ScGuideKey key;
     ScGuideMouse mouse;
     unsigned (*save_arrow_mouse)(float,float);
+    unsigned (*save_panel_key)(DWORD);
     ScKeyboardSave save_keyboard;
     volatile unsigned char *keymap,*joystick_available;
     const volatile DWORD *menu_width,*menu_height;
@@ -276,6 +277,7 @@ static DWORD WINAPI sc_guide_mouse(float x,float y,DWORD arg,DWORD arg2){
     return sc_status.mouse(x,y,arg,arg2);
 }
 static DWORD WINAPI sc_guide_key(DWORD key,DWORD modifiers,DWORD arg){
+    if(sc_status.save_panel_key&&sc_status.save_panel_key(key))return 0;
     if(sc_status.guide_enabled&&(sc_status_is_root()||sc_guide_is_active())){
         sc_guide_update_available();
         /* Only the front mouse hit opens the reference. Capture keys
