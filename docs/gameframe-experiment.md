@@ -607,3 +607,67 @@ is required. For diagnostics only, set `SCORCHED_SAVE_THUMBNAIL=0` to
 disable both hooks, or remove that override to restore the default.
 The alternate FR/DE binary was statically qualified; in-game testing of
 that variant and Wine remains outstanding.
+
+### Tests I/J: distinguish flat horizon geometry from local shadows
+
+The controller/save work and the later timing corrections have been validated
+independently. Do not mix those changes with another aesthetic atmosphere
+trial. The previous flat RGB(8,8,8) state predicate also matched shadows, so
+changing its constant colour is not safe. The Glide 2.4 reference (grFogTable
+and guFogTableIndexToW) agrees with GameFrame's table-index knot positions and
+fog blend; this does not establish hardware-exact interpolation or prove a
+compatibility fault. Reference:
+https://www.bitsavers.org/components/3dfx/Glide_Reference_Manual_2.4_199707.pdf
+
+With the normal 60 FPS settings, `[3DFX] EnhancedAtmosphere=0` and
+`[Debug] Log=1`, test from the 3DFX installation in PowerShell:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_HORIZON_TRIAL = "flat-fog"
+.\ScorchedPlanetFix.exe
+```
+
+Save one screenshot at the opening of mission 1 and one near a clearly
+visible bird/building shadow. If useful, repeat from the same positions with
+`$env:SCORCHED_GLIDE_HORIZON_TRIAL = "flat-w"`. The first test labels the
+actual fog-table opacity; the second labels the eye-space W derived from
+the same reciprocal-W input used by the GameFrame shader.
+
+| Debug colour | Flat-fog (0–255) | Flat-w |
+| --- | --- | --- |
+| Red | <64 | <16 |
+| Orange | 64–<128 | 16–<64 |
+| Yellow | 128–<192 | 64–<256 |
+| Green | 192–<230 | 256–<1024 |
+| Cyan | 230–<250 | 1024–<4096 |
+| Blue | 250–<254.5 | 4096–<16384 |
+| Magenta | >=254.5 | >=16384 |
+
+Only the exact previously matched flat black-table-fog constant state
+receives a marker. Restoring the uniform to zero for every other state
+prevents it leaking into textured terrain, other effects or UI. Neither
+mode changes clears, alpha/chroma tests, depth state, geometry, movement,
+timing or the ordinary/default atmosphere. The colours are diagnostics,
+not a proposed appearance or a proof of geometric provenance. Some
+shadows may use other state, so an uncoloured shadow is not a measurement.
+The log contains `SCORCHED_HORIZON_TRIAL mode=FlatFog` / `FlatW` and up to
+four distinct `SCORCHED_HORIZON_DISTANCE` native fog tables.
+
+Restore ordinary output:
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL -ErrorAction SilentlyContinue
+```
+
+If the horizon and shadows occupy distinct fog/distance ranges, an
+optional selective enhancement can subsequently be tested at the measured
+boundary. If they overlap, use native draw provenance or a reference
+capture instead of tuning an arbitrary colour/depth cutoff. No production
+change should be enabled from this test alone.
+
+Local verification on the exact pinned GameFrame files: all four relevant
+patch stages applied, Python syntax passed, actual scene shaders compiled
+and linked on Mesa with GLSL 1.30 and 1.50; 17 synthetic fragment
+checks passed (both seven-band palettes, two default-output samples and
+the previous source marker). Windows CI and physical screenshots are
+needed to validate the complete integration.
