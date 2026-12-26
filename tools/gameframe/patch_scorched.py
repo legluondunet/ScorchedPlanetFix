@@ -502,6 +502,141 @@ mod scorched_atmosphere_tests {
 """)
 
 
+def apply_shadow_trial_patch() -> None:
+    # First shadow A/B: reuse the native flat projection. The measured near
+    # fog band is a candidate, not established caster identity (bird bodies
+    # can share it). Never recolour the horizon or change depth/order/timing.
+    replace("render/shaders.rs",
+            "uniform int uScorchedAtmosphere; // 0 original, 1/2 legacy, 3/4 selective far fog",
+            """uniform int uScorchedAtmosphere; // 0 original, 1/2 legacy, 3/4 selective far fog
+uniform int uScorchedShadowTrial; // 0 native, 1 isolate, 2 attenuate native alpha""")
+    replace("render/shaders.rs",
+            "    oColor = vec4(c, a);",
+            """    // The existing source-alpha blend already composites with the
+    // terrain. Change opacity only after the native alpha/chroma tests;
+    // leave the far fog colour, texture, depth and all other draws intact.
+    if (uScorchedShadowTrial != 0 && uFog == 2 && uTexFn == 10) {
+        float shadowFog = fogTable(vOow);
+        if (uScorchedShadowTrial == 1 && shadowFog < 64.0) discard;
+        if (uScorchedShadowTrial == 2 && shadowFog < 128.0) {
+            float nativeWeight = smoothstep(64.0, 128.0, shadowFog);
+            a *= mix(96.0 / 255.0, 1.0, nativeWeight);
+        }
+    }
+    oColor = vec4(c, a);""")
+    replace("render/shaders.rs",
+            '"uFogColor", "uScorchedHorizon", "uScorchedAtmosphere",',
+            '"uFogColor", "uScorchedHorizon", "uScorchedAtmosphere", "uScorchedShadowTrial",')
+    # Update at batch submission, not only dirty state transitions: a
+    # mission/menu transition or triangle/line switch may reuse the state.
+    replace("render/mod.rs",
+            "            (gl.DrawArrays)(self.prim, 0, n as i32);",
+            """            let trial = state::scorched_shadow_trial();
+            if trial != 0 {
+                let marker = state::scorched_shadow_marker(
+                    trial, &self.state, crate::scorched_pad::visual_phase(),
+                    self.prim == TRIANGLES, g.frame.front);
+                (gl.Uniform1i)(g.programs.scene.loc("uScorchedShadowTrial"), marker);
+                state::scorched_shadow_log(marker);
+            }
+            (gl.DrawArrays)(self.prim, 0, n as i32);""")
+    with (ROOT / "render/state.rs").open("a", encoding="utf-8") as out:
+        out.write(r"""
+
+// Diagnostic only. Do not expose a production setting until shadow
+// provenance (including birds, buildings and other levels) is established.
+fn scorched_shadow_from(value: &str) -> i32 {
+    match value {
+        "hide-near" => 1,
+        "alpha-near" => 2,
+        _ => 0,
+    }
+}
+
+pub(super) fn scorched_shadow_trial() -> i32 {
+    static TRIAL: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *TRIAL.get_or_init(|| {
+        let trial = scorched_shadow_from(
+            &std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").unwrap_or_default());
+        if trial != 0 {
+            crate::log::log!("SCORCHED_SHADOW_TRIAL mode={} scope=mission-back-triangles",
+                if trial == 1 { "hide-near" } else { "alpha-near" });
+        }
+        trial
+    })
+}
+
+fn scorched_shadow_candidate(trial: i32, s: &State, phase: u32,
+                            triangles: bool, front: bool) -> i32 {
+    if matches!(trial, 1 | 2) && phase == 2 && triangles && !front &&
+        s.color_mask.0 && scorched_atmosphere_kind(s, 2) == 1 {
+        trial
+    } else { 0 }
+}
+
+pub(super) fn scorched_shadow_marker(trial: i32, s: &State, phase: u32,
+                                    triangles: bool, front: bool) -> i32 {
+    if scorched_horizon_trial() != ScorchedHorizonTrial::Normal ||
+        scorched_fog_trial(s, 2) != 2 {
+        return 0;
+    }
+    scorched_shadow_candidate(trial, s, phase, triangles, front)
+}
+
+pub(super) fn scorched_shadow_log(marker: i32) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    if marker != 0 && !SEEN.swap(true, Ordering::Relaxed) {
+        crate::log::log!("SCORCHED_SHADOW_TRIAL matched=flat-candidate mode={} fog_hide_lt=64 fog_alpha_ramp=64..128 peak_alpha_scale=96/255",
+            if marker == 1 { "hide-near" } else { "alpha-near" });
+    }
+}
+
+#[cfg(test)]
+mod scorched_shadow_tests {
+    use super::*;
+    #[test]
+    fn disabled_unless_explicit_and_never_touches_other_states() {
+        for value in ["", "0", "1", "on", "soft", "invalid"] {
+            assert_eq!(scorched_shadow_from(value), 0);
+        }
+        assert_eq!(scorched_shadow_from("hide-near"), 1);
+        assert_eq!(scorched_shadow_from("alpha-near"), 2);
+        let mut s = State::new(640, 480);
+        s.fog_mode = 2;
+        s.blend = [1, 5, 4, 0];
+        s.alpha_test = [5, 0];
+        s.cc = [1, 0, 1, 2, 0];
+        s.constant = 0xff08_0808;
+        for trial in [1, 2] {
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), trial);
+            assert_eq!(scorched_shadow_candidate(0, &s, 2, true, false), 0);
+            for phase in [0, 1, 3, 4, 5] {
+                assert_eq!(scorched_shadow_candidate(trial, &s, phase, true, false), 0);
+            }
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, false, false), 0);
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, true), 0);
+            s.cc = [3, 1, 1, 1, 0];
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.cc = [1, 0, 1, 2, 0];
+            s.depth_mask = true;
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.depth_mask = false;
+            s.color_mask.0 = false;
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.color_mask.0 = true;
+            s.constant = 0xff00_0000;
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.constant = 0xff08_0808;
+            s.fog_mode = 0;
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.fog_mode = 2;
+        }
+    }
+}
+""")
+
+
 def apply_frame_clear_trial_patch() -> None:
     # Test H: isolate stale colour-buffer pixels. Scorched normally requests
     # no explicit clear during missions; leave that behaviour as the default.
@@ -622,6 +757,7 @@ def main() -> None:
     apply_fog_trial_patch()
     apply_horizon_trial_patch()
     apply_atmosphere_patch()
+    apply_shadow_trial_patch()
     apply_frame_clear_trial_patch()
     # Keep GameFrame's existing GLIDE_LOG output file and write a shared
     # session identifier as soon as the DLL initializes, even if rendering
