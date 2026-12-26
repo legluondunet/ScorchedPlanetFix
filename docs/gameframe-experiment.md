@@ -608,7 +608,7 @@ disable both hooks, or remove that override to restore the default.
 The alternate FR/DE binary was statically qualified; in-game testing of
 that variant and Wine remains outstanding.
 
-## Ground-only substep trial (2026-12-26)
+## Ground-only substep correction (2026-12-26)
 
 Test N at FPSLimit=60 with EnhancedAtmosphere=0 and the short world-update
 cadence trial passed the ground movement test, but presented approximately
@@ -619,7 +619,7 @@ of dispatch calls per second, so it is not a suitable permanent solution.
 Test O isolates the native ground integrator. Its positive substep count
 is calculated by truncating the normalized delta multiplied by 8.333333.
 Typical observed counts are 3 at 30 FPS, 2 at 48 FPS and 1 at 60 FPS.
-When the count is exactly one, the opt-in hook returns two instead, only
+When the count is exactly one, the hook returns two instead, only
 in an ordinary phase-2 mission outside pause/demo/recording. The existing
 native integrator divides the delta by the count and restores it after
 the loop; the world update, clock, render cadence, and other callers of
@@ -630,11 +630,24 @@ sequences and original converter ABI must qualify before the Call
 displacement is changed in memory. Unknown layouts fail closed. Matrox
 does not compile the hook.
 
-Use `SCORCHED_GROUND_SUBSTEPS=1`, remove
-`SCORCHED_PHYSICS_CADENCE`, retain `SCORCHED_PHYSICS_PROBE=1`,
-enable logs, keep FPSLimit=60 and EnhancedAtmosphere=0. The log must
-contain `ground_substeps_installed`; a conflict or unsupported layout
-will be logged rather than stacking the two experiments. Compare
-ground steering and steep slopes, aircraft, birds, falling bonus
-objects, mission timer and FPS. This is not a validated fix or a
-general decoupling of all entity physics.
+Validated on Windows by the user with build beb42f26 (test O, 2026-12-26):
+the first continuous mission ran for 465.8 seconds and entered the native
+end-of-mission phase. Across 259 mission frame-budget intervals, the
+median was 58.7 FPS, compared with 48.0 for test N. The lower quartile
+of horizontal ground speed with acceleration held and fresh native
+input polls was 0.4604 game units/s, close to the 30 FPS reference
+(0.4730) and substantially better than the uncorrected 60 FPS run
+(0.0744). Routes are not identical; this is observational. The user
+validated vehicle mobility, bird speed and graphics. The native
+elapsed-time calculation and exact qualified callsite are unchanged.
+
+Enable this correction by default on the two recognized 3dfx 1.06
+families. No user setting or diagnostic logging is required.
+For diagnosis, `SCORCHED_GROUND_SUBSTEPS=0` disables the correction.
+The older `SCORCHED_PHYSICS_CADENCE=1` remains an explicit diagnostic
+and suppresses the default correction to avoid stacking the hooks.
+Remove both overrides for normal play. The fog/horizon correction is
+independent and remains disabled by default. Matrox is unchanged.
+The FR/DE layout was statically qualified; in-game FR/DE and Wine
+validation remains outstanding. The default 60 FPS path is validated,
+not an assertion that all simulation is independent of every FPS cap.

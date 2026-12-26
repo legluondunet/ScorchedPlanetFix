@@ -1378,7 +1378,7 @@ static void sc_cadence_outer(ScPadReport report){
 }
 
 
-/* Separate experiment: preserve each world update and the native elapsed
+/* Validated 3dfx ground fix: preserve each world update and the native elapsed
  * time. Only the ground integration loop's conversion of delta*8.33333
  * may promote a count of one to two. The native loop divides and restores
  * its own delta, preserving total time. Never replace the shared x87
@@ -1456,13 +1456,27 @@ static unsigned sc_ground_install(const ScPhysicsProfile *phys){
     return sc_apply_carousel_plan((unsigned char*)(uintptr_t)image,
         (unsigned char*)(uintptr_t)(p->call+1u),4,&plan);
 }
+/* Keep the old world-dispatch coalescer available only as an explicit
+ * diagnostic. Never combine it with the validated default substep fix. */
+typedef enum {SC_GROUND_DISABLED,SC_GROUND_DEFAULT,SC_GROUND_CADENCE} ScGroundPolicy;
+static ScGroundPolicy sc_ground_policy(void){
+    wchar_t trial[4]={0},cadence[4]={0};
+    if(GetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",trial,4)==1u&&trial[0]==L'0')
+        return SC_GROUND_DISABLED;
+    if(GetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",cadence,4)==1u&&cadence[0]==L'1')
+        return SC_GROUND_CADENCE;
+    return SC_GROUND_DEFAULT;
+}
 static unsigned sc_ground_checked;
 static void sc_ground_outer(ScPadReport report){
     if(sc_ground_checked)return;
     sc_ground_checked=1;
-    wchar_t trial[4]={0},cadence[4]={0};
-    if(GetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",trial,4)!=1u||trial[0]!=L'1')return;
-    if(GetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",cadence,4)==1u&&cadence[0]==L'1'){
+    ScGroundPolicy policy=sc_ground_policy();
+    if(policy==SC_GROUND_DISABLED){
+        if(report)report("ground_substeps_disabled",0,0,0,0);
+        return;
+    }
+    if(policy==SC_GROUND_CADENCE){
         if(report)report("ground_substeps_conflict",0,0,0,0);
         return;
     }
