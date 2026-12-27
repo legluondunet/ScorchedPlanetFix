@@ -1127,3 +1127,50 @@ $env:SCORCHED_PHYSICS_PROBE = "1"
 Compare mission-window FPS (especially near broad overlapping shadows),
 shadow seams, occlusion, vehicle climbing/turning and birds. No
 automatic change in quality or FPS limit. Do not merge until validated.
+
+### Test Z: exact dirty-page LFB acceleration
+
+Y's single-pass GL 4.5 compositing was active for all logged shadow
+runs, but mission average was 56.98 FPS (minimum two-second window
+43.8, seven windows below 50). X measured 57.85 FPS (minimum 44.2).
+These are separate runs, not controlled identical scenery. In Y's
+3,738 sampled mission frames the synchronous Glide APIs averaged
+11.61 ms/frame, of which early-LFB captures alone averaged 8.55 ms
+(101.5 captures/frame, about 31.18 million logical pixel positions).
+The slow windows also show additional draw-side CPU time, not
+limiter waiting. Prior AVX2 scanning was already active.
+
+Z adds an opt-in Windows MEM_WRITE_WATCH staging allocation. The
+game has the same stable writable pointer, size, stride and marker.
+GetWriteWatch locates the actual written pages; only the affected
+rows in unswizzled captures are passed through the exact existing
+SIMD marker scan. The existing pixel decoding, alpha, origin,
+image construction, command order, and capture boundaries are
+unchanged. Only touched pages within the original clear prefix
+need resetting to the marker. Pages outside the prefix are retained
+for later resolution or mode changes. Swizzled/reference scans
+retain the old full-scan path; invalid tracking or API failure
+disables tracking and falls back to the full scan/reset. No
+address-dependent guess about where the HUD is drawn.
+
+Windows tests exercise the actual write-watch allocation, query,
+reset, out-of-prefix retention, 16/32-bit bounds and plain fallback.
+The `SCORCHED_LFB_WRITEWATCH` counters report the actual dirty-page
+extent; `lfb_scan_pixels` is the old logical full-frame accounting,
+not the number of pixel positions actually scanned in this mode.
+Windows and Wine performance/compatibility remain to be verified
+on real gameplay; no automatic reduction in render resolution or
+shadow quality, and no FPS limiter, VSync or physics change.
+
+Use Y's INI and same shadow configuration for comparison:
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-fast"
+$env:SCORCHED_GLIDE_LFB_WRITEWATCH = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+For the matching baseline, remove SCORCHED_GLIDE_LFB_WRITEWATCH
+and restart without changing other settings. Check the HUD, radar,
+effects, save thumbnails and the same large-shadow gameplay area.
+Do not merge until validated.

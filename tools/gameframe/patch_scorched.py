@@ -1871,6 +1871,7 @@ fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
             """image_scanned(l, w, h,
                 crate::scorched_lfb_scan::scan16(buf, STRIDE, w as usize, h as usize, mark16),
                 |x, y| Some(buf[y * STRIDE + x] as u32).filter(|v| *v != mark16 as u32))""")
+    apply_lfb_writewatch_patch()
     apply_shadow_trace_patch()
     apply_shadow_origin_visual_patch()
     apply_projected_shadow_patch()
@@ -1882,6 +1883,32 @@ fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
         if "ChangeDisplaySettings" in text:
             raise RuntimeError(f"Forbidden display mode switch introduced in {file}")
 
+
+
+
+def apply_lfb_writewatch_patch() -> None:
+    # Z: optional exact Windows dirty-page acceleration, retaining the
+    # stable native LFB pointer, all pixel conversion and draw ordering.
+    replace("lib.rs", "mod scorched_lfb_scan;",
+            "mod scorched_lfb_scan;\n#[cfg(windows)]\nmod scorched_lfb_watch;")
+    (ROOT / "scorched_lfb_watch.rs").write_text(
+        Path(__file__).with_name("scorched_lfb_watch.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("api/lfb.rs", "    write: Vec<u32>,",
+            "    write: crate::scorched_lfb_watch::WriteBuffer,")
+    replace("api/lfb.rs", "        write: vec![mark32(); STRIDE * 1024],",
+            "        write: crate::scorched_lfb_watch::WriteBuffer::new(STRIDE * 1024, mark32()),")
+    replace("api/lfb.rs",
+            "        let (mark16, mark32) = (mark16(), mark32());\n        let img = if l.swizzle",
+            "        let (mark16, mark32) = (mark16(), mark32());\n        let dirty = l.write.dirty_prefix(STRIDE * h as usize, mark32);\n        let img = if l.swizzle")
+    replace("api/lfb.rs",
+            "crate::scorched_lfb_scan::scan32(buf, STRIDE, w as usize, h as usize, mark32),",
+            "crate::scorched_lfb_watch::scan32(buf, STRIDE, w as usize, h as usize, mark32, dirty.as_ref()),")
+    replace("api/lfb.rs",
+            "crate::scorched_lfb_scan::scan16(buf, STRIDE, w as usize, h as usize, mark16),",
+            "crate::scorched_lfb_watch::scan16(buf, STRIDE, w as usize, h as usize, mark16, dirty.as_ref()),")
+    replace("api/lfb.rs", "        l.write[..STRIDE * h as usize].fill(mark32);",
+            "        l.write.clear_prefix(STRIDE * h as usize, mark32, dirty.as_ref());")
 
 
 def apply_shadow_trace_patch() -> None:
