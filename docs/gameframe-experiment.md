@@ -992,3 +992,41 @@ $env:SCORCHED_PHYSICS_PROBE = "1"
 Capture the horizon, building shadows and birds in a short session, and
 share screenshots and log. If red also marks unrelated geometry, continue
 isolating the caller rather than shipping a global material filter.
+
+### Test V: soften only verified projected shadow silhouettes
+
+U confirmed red projected shadows beneath birds, civilians, buildings and
+rocks. Yellow marked parts of grey bird meshes, not their shadows. U logged
+1,057,803 red and 28,045 yellow triangles; no cyan in this session (the
+far-world atmosphere path stayed visually intact). Mission-window FPS
+averaged 58.65. V accepts red provenance only, with the additionally checked
+constant-alpha combiner [2,0,1,2,0]; yellow and any unverified geometry use
+the normal path. The diagnostic RGB mode remains separately available.
+
+V draws consecutive certified projections into a private, cleared coverage
+mask at output resolution. White opaque coverage unions overlapping
+triangles before darkening the scene once, using fixed 72% peak opacity
+and a 9-tap tent filter with 1.5 native-pixel sample spacing. It does not
+blur the terrain, models, cockpit, or atmosphere. Native framebuffer
+operations (including normal geometry, LFB, presentation and readback)
+are barriers, and incompatible clip/alpha-write states split runs. The
+original alpha-buffer write is reproduced from the unfiltered mask when
+requested. There is no per-frame budget fallback, fog threshold or
+gameplay/timing patch. Shader/FBO setup failure selects native shadows.
+The effect is still experimental: short interleaved runs can increase GPU
+cost and shadows in separate runs can overlap. It is not a shadow-map
+replacement and the existing native projections determine the silhouettes.
+
+With Log=1, FPSLimit=60, EnhancedAtmosphere=1:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_SHADOW_ORIGINS, Env:SCORCHED_GLIDE_SHADOW_TRACE, Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-soft"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Check density, softened outer contours, movement, flicker, overlapping
+shadows, horizon and FPS. No other editions are enabled until their native
+call signatures are separately verified. Do not merge before runtime validation.

@@ -1873,6 +1873,7 @@ fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
                 |x, y| Some(buf[y * STRIDE + x] as u32).filter(|v| *v != mark16 as u32))""")
     apply_shadow_trace_patch()
     apply_shadow_origin_visual_patch()
+    apply_projected_shadow_patch()
 
     print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
@@ -2012,6 +2013,145 @@ def apply_shadow_origin_visual_patch() -> None:
                 }
                 (gl.DrawArrays)(self.prim, 0, n as i32);
             }""")
+
+
+def apply_projected_shadow_patch() -> None:
+    # V uses a separate coverage shader and a single mask per consecutive
+    # run of proven projected silhouettes. No distance thresholds/budget
+    # switching, nor changes to the game-side physics.
+    (ROOT / "render/scorched_projected_shadows.rs").write_text(
+        Path(__file__).with_name("scorched_projected_shadows.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("render/state.rs",
+            "if crate::scorched_shadow_trace::enabled() || crate::scorched_shadow_trace::visual_enabled() {",
+            "if crate::scorched_shadow_trace::enabled() || crate::scorched_shadow_trace::visual_enabled() || crate::scorched_shadow_trace::soft_enabled() {")
+    replace("render/state.rs",
+            '            if crate::scorched_shadow_trace::visual_enabled() {',
+            '''            if crate::scorched_shadow_trace::soft_enabled() {
+                crate::log::log!("SCORCHED_PROJECTED_SHADOWS enabled=1 mode=origin-soft");
+            } else if crate::scorched_shadow_trace::visual_enabled() {''')
+    replace("render/shaders.rs", "const SHADOW_FS: &str", r'''// V: opaque coverage at output resolution, then a soft RGB composite.
+const PROJECTED_VS: &str = r#"#version 130
+in vec2 aXY;
+uniform vec2 uScreen;
+void main() {
+    gl_Position = vec4(aXY.x / uScreen.x * 2.0 - 1.0,
+                       1.0 - aXY.y / uScreen.y * 2.0, 0.0, 1.0);
+}
+"#;
+const PROJECTED_FS: &str = r#"#version 130
+out vec4 oColor;
+void main() { oColor = vec4(1.0); }
+"#;
+const PROJECTED_COMPOSITE_FS: &str = r#"#version 130
+uniform sampler2D uMask;
+uniform vec2 uScreen;
+uniform vec2 uOutput;
+uniform int uAlphaOnly;
+out vec4 oColor;
+void main() {
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    if (uAlphaOnly != 0) {
+        if (texelFetch(uMask, ivec2(gl_FragCoord.xy), 0).r < 0.5) discard;
+        oColor = vec4(1.0);
+        return;
+    }
+    vec2 stepUV = 1.5 / uScreen;
+    float cov = 0.0;
+    for (int j=-1; j<=1; ++j) {
+        for (int i=-1; i<=1; ++i) {
+            float weight = float((i == 0 ? 2 : 1) * (j == 0 ? 2 : 1));
+            cov += weight * texture(uMask, uv + vec2(float(i),float(j))*stepUV).r;
+        }
+    }
+    // Constant density: no fog-dependent transition, and overlapping
+    // triangles within the run have already been united.
+    oColor = vec4(vec3(6.0/255.0), 0.72 * cov/16.0);
+}
+"#;
+
+const SHADOW_FS: &str''')
+    replace("render/shaders.rs", "    pub shadow: Option<Program>,",
+            "    pub shadow: Option<Program>,\n    pub projected: Option<(Program, Program)>,")
+    replace("render/shaders.rs", "        Ok(Programs {\n            shadow,",
+            '''        let projected = if crate::scorched_shadow_trace::soft_enabled() {
+            match (program(gl, PROJECTED_VS, PROJECTED_FS, &[c"aXY"]),
+                program(gl, QUAD_VS, PROJECTED_COMPOSITE_FS, &[])) {
+                (Ok(mask), Ok(composite)) => Some((
+                    with_uniforms(gl, mask, &["uScreen"]),
+                    with_uniforms(gl, composite, &["uRect","uScreen","uOutput","uMask","uAlphaOnly"]))),
+                _ => {
+                    crate::log::log!("SCORCHED_PROJECTED_SHADOWS unavailable=shader fallback=native");
+                    None
+                }
+            }
+        } else { None };
+        Ok(Programs {
+            shadow,
+            projected,''')
+    replace("render/mod.rs", "mod scorched_shadow_mask;",
+            "mod scorched_shadow_mask;\nmod scorched_projected_shadows;")
+    replace("render/mod.rs", "    shadow_mask: scorched_shadow_mask::ShadowMask,",
+            "    shadow_mask: scorched_shadow_mask::ShadowMask,\n    projected: scorched_projected_shadows::ProjectedShadows,")
+    replace("render/mod.rs", "shadow_mask: Default::default() });",
+            "shadow_mask: Default::default(), projected: Default::default() });")
+    replace("render/mod.rs", "    unsafe fn exec(&mut self, c: Cmd) {", '''    unsafe fn flush_projected(&mut self) {
+        if let Some(g) = &mut self.gpu {
+            if g.projected.pending() {
+                if let Some((coverage, composite)) = &g.programs.projected {
+                    unsafe {
+                        g.projected.flush(&g.gl, &g.frame, g.vbo, coverage, composite);
+                    }
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    unsafe fn projected_triangle(&mut self, v: &[Vertex; 3]) {
+        // Finish earlier native geometry before entering the mask run.
+        unsafe { self.draw() };
+        let valid = v.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.oow.is_finite());
+        let clip = self.state.clip;
+        let alpha_write = self.state.color_mask.1;
+        if self.gpu.as_ref().is_some_and(|g| !g.projected.compatible(clip, alpha_write)) {
+            unsafe { self.flush_projected() };
+        }
+        if valid {
+            if let Some(g) = &mut self.gpu {
+                if !g.frame.front && g.programs.projected.is_some() {
+                    let ready = unsafe { g.projected.prepare(&g.gl, &g.frame) };
+                    self.dirty = true;
+                    if ready {
+                        g.projected.add(v, clip, alpha_write);
+                        return;
+                    }
+                }
+            }
+        }
+        // Unavailable/invalid input: preserve original primitive in order.
+        unsafe {
+            self.flush_projected();
+            self.vertices(TRIANGLES, v, 0);
+        }
+    }
+
+    unsafe fn exec(&mut self, c: Cmd) {''')
+    # Preserve the existing clear-trial telemetry, then catch the specific
+    # opt-in tagged draw. All framebuffer operations (including save
+    # snapshots/readback and future new commands) are barriers by default.
+    replace("render/mod.rs",
+            "        unsafe { self.scorched_trial_before_command(&c) };\n        use Cmd::*;",
+            '''        unsafe { self.scorched_trial_before_command(&c) };
+        if let Cmd::ScorchedOriginTriangle(ref v, 4) = c {
+            unsafe { self.projected_triangle(v) };
+            return;
+        }
+        if crate::scorched_shadow_trace::soft_enabled() &&
+            !scorched_projected_shadows::state_only(&c) {
+            unsafe { self.flush_projected() };
+        }
+        use Cmd::*;''')
 
 
 if __name__ == "__main__":

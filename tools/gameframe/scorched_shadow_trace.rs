@@ -9,6 +9,13 @@ pub fn visual_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| matches!(std::env::var("SCORCHED_GLIDE_SHADOW_ORIGINS").as_deref(), Ok("1")))
 }
+// V is separately opt-in. Diagnostic RGB markers still take precedence.
+pub fn soft_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| !visual_enabled() &&
+        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-soft")))
+}
+fn tag_enabled() -> bool { visual_enabled() || soft_enabled() }
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRACE").as_deref(), Ok("1")))
@@ -170,10 +177,10 @@ impl Drop for Scope {
     }
 }
 pub fn enter(addr: usize, entry_stack: usize, api: &'static str) -> Scope {
-    if !enabled() && !visual_enabled() { return Scope(false); }
+    if !enabled() && !tag_enabled() { return Scope(false); }
     FRAME.with(|f| {
         let mut f = f.borrow_mut();
-        if (!f.active && !visual_enabled()) || f.caller.is_some() { return Scope(false); }
+        if (!f.active && !tag_enabled()) || f.caller.is_some() { return Scope(false); }
         f.caller = Some(Caller {addr, api});
         f.entry_stack = entry_stack;
         Scope(true)
@@ -218,7 +225,7 @@ fn classify_origin(rva: usize, fields: (u32,u32)) -> i32 {
 // The original candidate predicate, checked module signatures and exact
 // observed fields are required; unknown combinations fall back to native.
 pub fn origin_marker(s: &Shadow) -> i32 {
-    if !visual_enabled() || !candidate(s) || crate::scorched_pad::visual_phase() != 2 {
+    if !tag_enabled() || !candidate(s) || crate::scorched_pad::visual_phase() != 2 {
         return 0;
     }
     FRAME.with(|f| {
@@ -232,7 +239,11 @@ pub fn origin_marker(s: &Shadow) -> i32 {
             Some(classify_origin(rva, (u32_at(&words,4), u32_at(&words,8))))
         })().unwrap_or(0);
         f.marker_counts[marker as usize] += 1;
-        marker
+        if soft_enabled() {
+            // The observed flat shadow path has constant alpha=255,
+            // no texture alpha, no depth test and no chroma rejection.
+            if marker == 1 && s.ac == [2,0,1,2,0] { 4 } else { 0 }
+        } else { marker }
     })
 }
 #[cfg(test)]
@@ -273,7 +284,7 @@ pub fn observe(s: &Shadow, t: &[Vertex; 3]) {
 // At the game-thread swap, print one compact summary per sampled frame.
 // All other frames run without collection. Sample one in 60 swaps, not per draw.
 pub fn frame_end() {
-    if !enabled() && !visual_enabled() { return; }
+    if !enabled() && !tag_enabled() { return; }
     FRAME.with(|f| {
         let mut f = f.borrow_mut();
         if f.active {
@@ -295,7 +306,7 @@ pub fn frame_end() {
             f.overflow = 0;
         }
         f.count += 1;
-        if visual_enabled() && f.count % 60 == 0 {
+        if tag_enabled() && f.count % 60 == 0 {
             if f.marker_counts.iter().any(|&n| n != 0) {
                 crate::log::log!("SCORCHED_SHADOW_ORIGINS frame={} native={} red={} cyan={} yellow={}",
                     f.count, f.marker_counts[0], f.marker_counts[1], f.marker_counts[2], f.marker_counts[3]);
