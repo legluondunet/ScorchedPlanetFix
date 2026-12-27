@@ -900,3 +900,38 @@ Check moving bird shadows, building silhouettes, cross-triangle seams,
 steep hills, and FPS. Return to Q2 with `alpha-near` or remove the shadow
 environment variable to use native shadows. Do not merge before the
 runtime test.
+
+### Test S: native shadow provenance (read-only)
+
+Reject R after the user reported flashing between dense and almost transparent
+shadows, distinct hard edges and rotating birds. In R's nine-minute log, at
+least 749,000 batches exhausted the coverage-mask per-frame budget; fallback
+could therefore alternate with filtered passes. No causal link to bird
+rotation is established. S disables all Q/R shadow experiments whenever
+`SCORCHED_GLIDE_SHADOW_TRACE=1`, even if a stale trial variable is set.
+It retains the existing far-world atmosphere trial and ground substep fix.
+
+At game-thread submission, record the outermost native x86 stdcall return
+address for triangle-producing Glide exports, before the compiler prologue.
+The ABI, original arguments, and original draw routine are preserved.
+Correlate the previously observed flat dark state with native module-relative
+callsite, triangle count, draw sequence, bounding rectangle, vertex reciprocal
+W and alpha range; one frame per 60 swaps, up to 24 sites/state combinations
+per sampled frame. Verify the module before reporting game RVA. No framebuffer
+readback, extra renderer draw, shader colour changes, physics or timing changes.
+The diagnostic may still add CPU overhead and its x86 thunks need runtime
+verification. A caller in shared dispatch is not itself proof of a shadow
+caster. Use the logged native RVAs to distinguish horizon, models and projected
+shadows before developing a new filter. Do not merge this diagnostic branch.
+
+With FPSLimit=60, EnhancedAtmosphere=1, Log=1:
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_SHADOW_TRIAL, Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRACE = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Play briefly near buildings and birds, compare native shadow stability and
+bird behaviour, then send the log. This is intentionally not a new shadow fix.

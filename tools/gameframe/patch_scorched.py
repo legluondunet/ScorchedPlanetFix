@@ -1871,12 +1871,78 @@ fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
             """image_scanned(l, w, h,
                 crate::scorched_lfb_scan::scan16(buf, STRIDE, w as usize, h as usize, mark16),
                 |x, y| Some(buf[y * STRIDE + x] as u32).filter(|v| *v != mark16 as u32))""")
+    apply_shadow_trace_patch()
+
     print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
         text=(ROOT/file).read_text()
         if "ChangeDisplaySettings" in text:
             raise RuntimeError(f"Forbidden display mode switch introduced in {file}")
 
+
+
+def apply_shadow_trace_patch() -> None:
+    # S: only trace game-thread submission, with native shadow output.
+    replace("lib.rs", "mod scorched_lfb_scan;",
+            "mod scorched_lfb_scan;\n#[cfg(windows)]\nmod scorched_shadow_trace;")
+    (ROOT / "scorched_shadow_trace.rs").write_text(
+        Path(__file__).with_name("scorched_shadow_trace.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("render/state.rs",
+            '        let trial = scorched_shadow_from(\n',
+            '        if crate::scorched_shadow_trace::enabled() {\n'
+            '            crate::log::log!("SCORCHED_SHADOW_TRACE enabled=1 mode=native sample_swaps=60");\n'
+            '            return 0;\n        }\n'
+            '        let trial = scorched_shadow_from(\n')
+    replace("api/sst.rs", "    let frame_started=scorched_frame_enter();",
+            "    let frame_started=scorched_frame_enter();\n    crate::scorched_shadow_trace::frame_end();")
+    replace("api/draw.rs", "    push(Cmd::Triangle(t.map(|v| prepare(v, s))));",
+            "    crate::scorched_shadow_trace::observe(s, &t);\n"
+            "    push(Cmd::Triangle(t.map(|v| prepare(v, s))));")
+    # x86 stdcall thunks read the genuine return address before any compiler
+    # prologue. A copy of the arguments plus the caller goes to the original
+    # Rust body; then the thunk pops exactly the original argument byte count.
+    # No unwinder or frame-pointer assumptions. Nested Glide calls retain the
+    # outer caller. Keep the public names and decorated stdcall ABI unchanged.
+    path = ROOT / "api/draw.rs"
+    src = path.read_text(encoding="utf-8")
+    names = {
+        "grDrawTriangle", "grDrawPolygon", "grDrawPolygonVertexList",
+        "grDrawPlanarPolygon", "grDrawPlanarPolygonVertexList",
+        "grAADrawTriangle", "grAADrawPolygon", "grAADrawPolygonVertexList",
+        "guDrawTriangleWithClip", "guAADrawTriangleWithClip",
+        "guDrawPolygonVertexListWithClip",
+    }
+    signature = re.compile(
+        r'#\[unsafe\(no_mangle\)\]\s*pub unsafe extern "system" fn (\w+)\(([^()]*)\) \{')
+    seen = set()
+    def thunk(m):
+        name, params = m.groups()
+        if name not in names:
+            return m.group(0)
+        seen.add(name)
+        args = [p.strip() for p in params.split(",")]
+        arg_names = [p.split(":")[0].strip() for p in args]
+        assert all(p.split(":")[1].strip() in {"*const Vertex", "*const i32", "i32", "u32"} for p in args)
+        n = len(args)
+        body = "scorched_body_" + name
+        instructions = ['"mov eax, [esp]"', '"push eax"'] + [
+            f'"push dword ptr [esp + {4 * (n + 1)}]"'] * n + [
+            '"call {body}"', f'"ret {4*n}"', f'body = sym {body}']
+        return (
+            '#[cfg(target_arch = "x86")]\n#[unsafe(naked)]\n#[unsafe(no_mangle)]\n'
+            f'pub unsafe extern "system" fn {name}({params}) {{\n'
+            '    core::arch::naked_asm!(\n        ' + ',\n        '.join(instructions) + ',\n    );\n}\n\n'
+            '#[cfg(not(target_arch = "x86"))]\n#[unsafe(no_mangle)]\n'
+            f'pub unsafe extern "system" fn {name}({params}) {{\n'
+            f'    unsafe {{ {body}({", ".join(arg_names)}, 0) }};\n}}\n\n'
+            '#[inline(never)]\n#[allow(non_snake_case)]\n'
+            f'unsafe extern "system" fn {body}({params}, caller: usize) {{\n'
+            f'    let _scorched_caller = crate::scorched_shadow_trace::enter(caller, "{name}");')
+    src = signature.sub(thunk, src)
+    if seen != names:
+        raise RuntimeError(f"Pin mismatch shadow provenance calls: {names-seen}")
+    path.write_text(src, encoding="utf-8")
 
 if __name__ == "__main__":
     try:
