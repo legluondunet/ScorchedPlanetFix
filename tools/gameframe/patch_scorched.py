@@ -637,6 +637,115 @@ mod scorched_shadow_tests {
 """)
 
 
+
+def apply_shadow_mask_trial_patch() -> None:
+    # R: coverage union before alpha blend, scoped to native Q candidates.
+    (ROOT / "render/scorched_shadow_mask.rs").write_text(
+        Path(__file__).with_name("scorched_shadow_mask.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("render/state.rs",
+            '        "alpha-near" => 2,',
+            '        "alpha-near" => 2,\n        "soft-near" => 3,')
+    replace("render/state.rs",
+            'if trial == 1 { "hide-near" } else { "alpha-near" }',
+            'match trial { 1 => "hide-near", 2 => "alpha-near", _ => "soft-near" }')
+    replace("render/state.rs", "matches!(trial, 1 | 2)", "matches!(trial, 1 | 2 | 3)")
+    replace("render/state.rs",
+            'peak_alpha_scale=96/255",\n            if marker == 1 { "hide-near" } else { "alpha-near" });',
+            'alpha_scale_q2=96/255 alpha_cap_r=153/255",\n            match marker { 1 => "hide-near", 2 => "alpha-near", _ => "soft-near" });')
+    replace("render/state.rs",
+            '        assert_eq!(scorched_shadow_from("alpha-near"), 2);',
+            '        assert_eq!(scorched_shadow_from("alpha-near"), 2);\n        assert_eq!(scorched_shadow_from("soft-near"), 3);')
+    replace("render/state.rs", "for trial in [1, 2] {", "for trial in [1, 2, 3] {")
+    replace("render/shaders.rs",
+            "uniform int uScorchedShadowTrial; // 0 native, 1 isolate, 2 attenuate native alpha",
+            "uniform int uScorchedShadowTrial; // 0 native, 1 isolate, 2 attenuate, 3 far replay, 4 coverage")
+    replace("render/shaders.rs",
+            "        if (uScorchedShadowTrial == 1 && shadowFog < 64.0) discard;",
+            """        if (uScorchedShadowTrial == 3 && shadowFog < 128.0) discard;
+        if (uScorchedShadowTrial == 4) {
+            if (shadowFog >= 128.0) discard;
+            // Keep the native alpha test and never increase opacity above
+            // the original fragment. GL_MAX unions overlapping coverage.
+            float coverage = mix(min(a, 153.0 / 255.0), a,
+                                 smoothstep(64.0, 128.0, shadowFog));
+            oColor = vec4(coverage);
+            return;
+        }
+        if (uScorchedShadowTrial == 1 && shadowFog < 64.0) discard;""")
+    replace("render/shaders.rs", "const LFB_FS: &str", r"""// Coverage texture in native game pixels. 9 bilinear taps form a
+// separable tent filter; only the outer silhouette gets a penumbra.
+const SHADOW_FS: &str = r#"#version 130
+uniform sampler2D uMask;
+uniform vec2 uScreen;
+uniform vec2 uOutput;
+out vec4 oColor;
+void main() {
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    vec2 stepUV = 1.5 / uScreen;
+    float a = 0.0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            float weight = float((i == 0 ? 2 : 1) * (j == 0 ? 2 : 1));
+            a += weight * texture(uMask, uv + vec2(float(i), float(j)) * stepUV).r;
+        }
+    }
+    oColor = vec4(vec3(6.0 / 255.0), a / 16.0);
+}
+"#;
+
+const LFB_FS: &str""")
+    replace("render/shaders.rs", "    pub present: Program,", "    pub present: Program,\n    pub shadow: Option<Program>,")
+    replace("render/shaders.rs", "        Ok(Programs {", """        // An optional shader must never stop the normal renderer starting.
+        let shadow = if super::state::scorched_shadow_trial() == 3 {
+            match program(gl, QUAD_VS, SHADOW_FS, &[]) {
+                Ok(id) => Some(with_uniforms(gl, id, &["uRect", "uScreen", "uMask", "uOutput"])),
+                Err(e) => {
+                    crate::log::log!("SCORCHED_SHADOW_MASK unavailable=shader fallback=native: {e}");
+                    None
+                }
+            }
+        } else { None };
+        Ok(Programs {
+            shadow,""")
+    replace("render/mod.rs", "mod shaders;", "mod shaders;\nmod scorched_shadow_mask;")
+    replace("render/mod.rs", "    lfb_size: (u32, u32),",
+            "    lfb_size: (u32, u32),\n    shadow_mask: scorched_shadow_mask::ShadowMask,")
+    replace("render/mod.rs", "lfb_size: (0, 0) });",
+            "lfb_size: (0, 0), shadow_mask: Default::default() });")
+    replace("render/mod.rs", """        let Some(g) = &self.gpu else {
+            self.batch.clear();""",
+            """        let Some(g) = &mut self.gpu else {
+            self.batch.clear();""")
+    replace("render/mod.rs", """            let trial = state::scorched_shadow_trial();
+            if trial != 0 {
+                let marker = state::scorched_shadow_marker(
+                    trial, &self.state, crate::scorched_pad::visual_phase(),
+                    self.prim == TRIANGLES, g.frame.front);
+                (gl.Uniform1i)(g.programs.scene.loc("uScorchedShadowTrial"), marker);
+                state::scorched_shadow_log(marker);
+            }
+            (gl.DrawArrays)(self.prim, 0, n as i32);""",
+            """            let trial = state::scorched_shadow_trial();
+            let mut replaced = false;
+            if trial != 0 {
+                let marker = state::scorched_shadow_marker(
+                    trial, &self.state, crate::scorched_pad::visual_phase(),
+                    self.prim == TRIANGLES, g.frame.front);
+                state::scorched_shadow_log(marker);
+                if marker == 3 {
+                    if let Some(p) = &g.programs.shadow {
+                        replaced = g.shadow_mask.draw(gl, &g.frame, &g.programs.scene,
+                            p, &self.state, &self.batch, self.frames);
+                    }
+                }
+                // Failed/irrelevant coverage draws use exactly the native draw.
+                (gl.Uniform1i)(g.programs.scene.loc("uScorchedShadowTrial"),
+                    if marker == 3 { 0 } else { marker });
+            }
+            if !replaced { (gl.DrawArrays)(self.prim, 0, n as i32); }""")
+
+
 def apply_frame_clear_trial_patch() -> None:
     # Test H: isolate stale colour-buffer pixels. Scorched normally requests
     # no explicit clear during missions; leave that behaviour as the default.
@@ -758,6 +867,7 @@ def main() -> None:
     apply_horizon_trial_patch()
     apply_atmosphere_patch()
     apply_shadow_trial_patch()
+    apply_shadow_mask_trial_patch()
     apply_frame_clear_trial_patch()
     # Keep GameFrame's existing GLIDE_LOG output file and write a shared
     # session identifier as soon as the DLL initializes, even if rendering

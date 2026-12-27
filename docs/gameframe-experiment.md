@@ -860,3 +860,43 @@ assertions (hide/attenuate, smooth restoration, native distant values,
 texture/fog guards and alpha test). Windows CI and runtime screenshots
 must confirm the integrated build; no new native shadow implementation
 is claimed.
+
+### Test R: denser, feathered native projection coverage
+
+Test Q2 showed lighter shadows but visible polygon edges and overlaps.
+Test R keeps the Q predicate and the exact native geometry, and adds a
+third opt-in mode, `soft-near`. A separate native-resolution coverage
+texture receives the eligible fragments with MAX blending: overlapping
+triangles **within the same contiguous batch** cannot darken one another.
+The center opacity is capped at 153/255 (60%, versus Q2's native-alpha
+multiplier of 96/255), never more than native alpha, with the original
+fog 64..128 transition. A nine-tap bilinear tent filter softens the mask
+over approximately 2–3 native pixels. The blurred alpha is composited
+once over the world at the original batch's draw position, using dark
+neutral RGB(6,6,6), without writing framebuffer alpha. Far fragments
+(fog >=128) retain the original pass; the far horizon remains on Test P.
+Only the small affected region and a filter guard are cleared on the
+mask FBO, not the game's buffers. No readback. The optional program and
+FBO have a native fallback, and a per-frame budget (64 batches or three
+native screen areas) limits overhead. Logs report mask draws and budget
+fallbacks. No physics, input, depth, timing, production defaults, or menu
+changes. This is native projected geometry, not a new world-space shadow
+system; separate batches may still overlap, and the Q candidate was not
+proven exclusive to shadows. Reject visual regressions in birds, world
+objects, horizon, or UI; compare performance and ground motion.
+
+With FPSLimit=60, EnhancedAtmosphere=1, Log=1, in PowerShell:
+
+```powershell
+Remove-Item Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "soft-near"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Check moving bird shadows, building silhouettes, cross-triangle seams,
+steep hills, and FPS. Return to Q2 with `alpha-near` or remove the shadow
+environment variable to use native shadows. Do not merge before the
+runtime test.
