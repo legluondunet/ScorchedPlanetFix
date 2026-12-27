@@ -1891,7 +1891,7 @@ def apply_shadow_trace_patch() -> None:
     replace("render/state.rs",
             '        let trial = scorched_shadow_from(\n',
             '        if crate::scorched_shadow_trace::enabled() {\n'
-            '            crate::log::log!("SCORCHED_SHADOW_TRACE enabled=1 mode=native sample_swaps=60");\n'
+            '            crate::log::log!("SCORCHED_SHADOW_TRACE enabled=1 mode=native sample_swaps=60 provenance=renderware-parent");\n'
             '            return 0;\n        }\n'
             '        let trial = scorched_shadow_from(\n')
     replace("api/sst.rs", "    let frame_started=scorched_frame_enter();",
@@ -1926,8 +1926,11 @@ def apply_shadow_trace_patch() -> None:
         assert all(p.split(":")[1].strip() in {"*const Vertex", "*const i32", "i32", "u32"} for p in args)
         n = len(args)
         body = "scorched_body_" + name
-        instructions = ['"mov eax, [esp]"', '"push eax"'] + [
-            f'"push dword ptr [esp + {4 * (n + 1)}]"'] * n + [
+        # Pass both the immediate return address and entry ESP. The
+        # diagnostic reads a parent only for a signature-verified RenderWare
+        # callsite, while its stack is still live.
+        instructions = ['"mov eax, esp"', '"push eax"', '"push dword ptr [eax]"'] + [
+            f'"push dword ptr [esp + {4 * (n + 2)}]"'] * n + [
             '"call {body}"', f'"ret {4*n}"', f'body = sym {body}']
         return (
             '#[cfg(target_arch = "x86")]\n#[unsafe(naked)]\n#[unsafe(no_mangle)]\n'
@@ -1935,10 +1938,10 @@ def apply_shadow_trace_patch() -> None:
             '    core::arch::naked_asm!(\n        ' + ',\n        '.join(instructions) + ',\n    );\n}\n\n'
             '#[cfg(not(target_arch = "x86"))]\n#[unsafe(no_mangle)]\n'
             f'pub unsafe extern "system" fn {name}({params}) {{\n'
-            f'    unsafe {{ {body}({", ".join(arg_names)}, 0) }};\n}}\n\n'
+            f'    unsafe {{ {body}({", ".join(arg_names)}, 0, 0) }};\n}}\n\n'
             '#[inline(never)]\n#[allow(non_snake_case)]\n'
-            f'unsafe extern "system" fn {body}({params}, caller: usize) {{\n'
-            f'    let _scorched_caller = crate::scorched_shadow_trace::enter(caller, "{name}");')
+            f'unsafe extern "system" fn {body}({params}, caller: usize, entry_stack: usize) {{\n'
+            f'    let _scorched_caller = crate::scorched_shadow_trace::enter(caller, entry_stack, "{name}");')
     src = signature.sub(thunk, src)
     if seen != names:
         raise RuntimeError(f"Pin mismatch shadow provenance calls: {names-seen}")

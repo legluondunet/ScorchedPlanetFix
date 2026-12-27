@@ -935,3 +935,23 @@ $env:SCORCHED_PHYSICS_PROBE = "1"
 
 Play briefly near buildings and birds, compare native shadow stability and
 bird behaviour, then send the log. This is intentionally not a new shadow fix.
+
+### Test T: resolve the caller above the RenderWare flat-polygon routine
+
+S captured 25,010 candidate triangles over 253 sampled mission frames, all
+at the same return address 0x10003C6F. The maintainer's previously supplied
+RWDLVOOD.DLL has the exact verified retail hash. Static inspection shows
+that address is the return from a shared flat-polygon submission routine
+(RVA 0x3A10), not a dedicated shadow function. T passes the original entry
+stack pointer as a second diagnostic argument and checks the loaded module's
+exact prologue/call bytes before reading the known stack-frame layout.
+ReadProcessMemory safely reads the parent at entry ESP+44 and, only for the
+specific verified forwarding routine, the outer parent at ESP+56.
+Record the polygon's native material identity and two fields already used
+by its flat-color combiner. Group by caller/parent/material, not by vertex
+alpha; alpha in S was zero because this path uses constant alpha. Additional
+bounded main-image stack addresses are explicitly unproven hints, not an
+unwind. No read is used to change rendering, geometry, gameplay or timing.
+Maximum 64 groups per sampled frame. Native shadows remain selected during
+the trace; use the same commands as test S. Do not merge an experiment
+without runtime validation. There is still no new shadow effect in T.
