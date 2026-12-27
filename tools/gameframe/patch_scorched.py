@@ -2030,7 +2030,7 @@ def apply_projected_shadow_patch() -> None:
             '            if crate::scorched_shadow_trace::visual_enabled() {',
             '''            if crate::scorched_shadow_trace::soft_enabled() {
                 crate::log::log!("SCORCHED_PROJECTED_SHADOWS enabled=1 mode={}",
-                    if crate::scorched_shadow_trace::cap_enabled() {"origin-cap"} else {"origin-soft"});
+                    if crate::scorched_shadow_trace::fast_enabled() {"origin-fast"} else if crate::scorched_shadow_trace::cap_enabled() {"origin-cap"} else {"origin-soft"});
             } else if crate::scorched_shadow_trace::visual_enabled() {''')
     replace("render/shaders.rs", "const SHADOW_FS: &str", r'''// V: opaque coverage at output resolution, then a soft RGB composite.
 const PROJECTED_VS: &str = r#"#version 130
@@ -2095,9 +2095,54 @@ void main() {
 }
 "#;
 
+
+// Y: GL 4.5 single-pass cap. Each fragment reads only its own texel
+// from the two attached textures, once, after glTextureBarrier.
+const PROJECTED_FAST_VS: &str = r#"#version 450
+void main() {
+    vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    gl_Position = vec4(c * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+const PROJECTED_FAST_FS: &str = r#"#version 450
+uniform sampler2D uMask;
+uniform sampler2D uScene;
+uniform sampler2D uHistory;
+uniform vec2 uScreen;
+uniform vec2 uOutput;
+uniform int uAlphaWrite;
+layout(location=0) out vec4 oScene;
+layout(location=1) out vec4 oHistory;
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    vec2 stepUV = 1.5 / uScreen;
+    float cov = 0.0;
+    for (int j=-1; j<=1; ++j) {
+        for (int i=-1; i<=1; ++i) {
+            float weight = float((i == 0 ? 2 : 1) * (j == 0 ? 2 : 1));
+            cov += weight * texture(uMask, uv + vec2(float(i),float(j))*stepUV).r;
+        }
+    }
+    vec4 current = texelFetch(uScene, pixel, 0);
+    vec4 prior = texelFetch(uHistory, pixel, 0);
+    bool same = all(lessThan(abs(current.rgb-prior.rgb), vec3(0.5/255.0)));
+    float previous = same ? prior.a : 0.0;
+    float total = floor(min(1.0, previous+cov/16.0)*255.0+0.5)/255.0;
+    float delta = 0.72 * max(total-previous,0.0) / (1.0-0.72*previous);
+    // Both targets store the same RGBA8 colour. Preserve native alpha
+    // except for the exact unblurred mask write.
+    vec3 rgb = mix(current.rgb,vec3(6.0/255.0),delta);
+    float a = current.a;
+    if (uAlphaWrite != 0 && texelFetch(uMask,pixel,0).r >= 0.5) a = 1.0;
+    oScene = vec4(rgb,a);
+    oHistory = vec4(rgb,total);
+}
+"#;
+
 const SHADOW_FS: &str''')
     replace("render/shaders.rs", "    pub shadow: Option<Program>,",
-            "    pub shadow: Option<Program>,\n    pub projected: Option<(Program, Program)>,")
+            "    pub shadow: Option<Program>,\n    pub projected: Option<(Program, Program)>,\n    pub projected_fast: Option<Program>,")
     replace("render/shaders.rs", "        Ok(Programs {\n            shadow,",
             '''        let projected = if crate::scorched_shadow_trace::soft_enabled() {
             match (program(gl, PROJECTED_VS, PROJECTED_FS, &[c"aXY"]),
@@ -2111,9 +2156,20 @@ const SHADOW_FS: &str''')
                 }
             }
         } else { None };
+        let projected_fast = if crate::scorched_shadow_trace::fast_enabled() &&
+            super::scorched_projected_shadows::fast_api(gl).is_some() {
+            match program(gl, PROJECTED_FAST_VS, PROJECTED_FAST_FS, &[]) {
+                Ok(id) => Some(with_uniforms(gl,id,&["uScreen","uOutput","uMask","uScene","uHistory","uAlphaWrite"])),
+                Err(e) => {
+                    crate::log::log!("SCORCHED_PROJECTED_SHADOWS fast-unavailable=shader fallback=origin-cap: {e}");
+                    None
+                }
+            }
+        } else { None };
         Ok(Programs {
             shadow,
-            projected,''')
+            projected,
+            projected_fast,''')
     replace("render/frame.rs", "    /// Bind the buffer drawing goes to: the back one, or the front one.",
             """    /// The current drawable's colour texture (sample only from another FBO).
     pub(super) fn scorched_draw_color(&self) -> u32 {
@@ -2132,7 +2188,7 @@ const SHADOW_FS: &str''')
             if g.projected.pending() {
                 if let Some((coverage, composite)) = &g.programs.projected {
                     unsafe {
-                        g.projected.flush(&g.gl, &g.frame, g.vbo, coverage, composite);
+                        g.projected.flush(&g.gl, &g.frame, g.vbo, coverage, composite, g.programs.projected_fast.as_ref());
                     }
                 }
                 self.dirty = true;
@@ -2152,7 +2208,7 @@ const SHADOW_FS: &str''')
         if valid {
             if let Some(g) = &mut self.gpu {
                 if !g.frame.front && g.programs.projected.is_some() {
-                    let ready = unsafe { g.projected.prepare(&g.gl, &g.frame) };
+                    let ready = unsafe { g.projected.prepare(&g.gl, &g.frame, g.programs.projected_fast.is_some()) };
                     self.dirty = true;
                     if ready {
                         g.projected.add(v, clip, alpha_write);

@@ -15,6 +15,10 @@ pub(super) struct ProjectedShadows {
     result_fbo: u32,
     result_tex: u32,
     cap_ready: bool,
+    fast_fbo: u32,
+    fast_color: u32,
+    fast_api: Option<FastApi>,
+    fast_runs: u64,
     history_valid: bool,
     size: (u32, u32),
     disabled: bool,
@@ -78,6 +82,35 @@ unsafe fn history_target(gl: &Gl, fbo: &mut u32, tex: &mut u32, w: u32, h: u32) 
     }
 }
 
+// Only use the direct read/modify/write path on GL 4.5+ with both
+// functions actually available on the current WGL context. Otherwise X
+// is still the exact portable path. No new mandatory GL entry points.
+#[derive(Clone, Copy)]
+pub(super) struct FastApi {
+    barrier: unsafe extern "system" fn(),
+    draw_buffers: unsafe extern "system" fn(i32, *const u32),
+}
+
+pub(super) unsafe fn fast_api(gl: &Gl) -> Option<FastApi> {
+    unsafe {
+        let version = (gl.GetString)(VERSION);
+        if version.is_null() { return None; }
+        let v = std::ffi::CStr::from_ptr(version.cast()).to_str().ok()?;
+        let mut parts = v.split(|c: char| !c.is_ascii_digit());
+        let major = parts.next()?.parse::<u32>().ok()?;
+        let minor = parts.next()?.parse::<u32>().ok()?;
+        if (major, minor) < (4, 5) { return None; }
+        let barrier = crate::win32::wglGetProcAddress(c"glTextureBarrier".as_ptr().cast());
+        let buffers = crate::win32::wglGetProcAddress(c"glDrawBuffers".as_ptr().cast());
+        if (barrier as usize) < 4 || barrier as isize == -1 ||
+            (buffers as usize) < 4 || buffers as isize == -1 { return None; }
+        Some(FastApi {
+            barrier: std::mem::transmute(barrier),
+            draw_buffers: std::mem::transmute(buffers),
+        })
+    }
+}
+
 impl ProjectedShadows {
     // Lazy clear on the first projected run of a new frame / drawable.
     pub(super) fn reset_history(&mut self) { self.history_valid = false; }
@@ -90,7 +123,7 @@ impl ProjectedShadows {
 
     // Allocate before accepting any triangles, so an unavailable FBO
     // selects native shadows for the whole session, not alternating draws.
-    pub(super) unsafe fn prepare(&mut self, gl: &Gl, f: &Frame) -> bool {
+    pub(super) unsafe fn prepare(&mut self, gl: &Gl, f: &Frame, fast_shader: bool) -> bool {
         if self.disabled { return false; }
         if self.fbo != 0 && self.size == (f.ow, f.oh) { return true; }
         unsafe {
@@ -111,12 +144,25 @@ impl ProjectedShadows {
             let ok = self.fbo != 0 && self.texture != 0 &&
                 (gl.CheckFramebufferStatus)(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE;
             self.cap_ready = false;
+            self.fast_api = None;
+            self.fast_color = 0;
             self.history_valid = false;
             if ok && crate::scorched_shadow_trace::cap_enabled() {
                 self.cap_ready = history_target(gl, &mut self.history_fbo, &mut self.history_tex, f.ow, f.oh) &&
                     history_target(gl, &mut self.result_fbo, &mut self.result_tex, f.ow, f.oh);
                 if !self.cap_ready {
                     crate::log::log!("SCORCHED_PROJECTED_SHADOWS cap-unavailable=fbo fallback=origin-soft");
+                } else if crate::scorched_shadow_trace::fast_enabled() {
+                    if fast_shader {
+                        self.fast_api = fast_api(gl);
+                        if self.fast_api.is_some() && self.fast_fbo == 0 {
+                            (gl.GenFramebuffers)(1, &mut self.fast_fbo);
+                        }
+                        if self.fast_fbo == 0 { self.fast_api = None; }
+                    }
+                    if self.fast_api.is_none() {
+                        crate::log::log!("SCORCHED_PROJECTED_SHADOWS fast-unavailable=api-or-fbo fallback=origin-cap");
+                    }
                 }
             }
             f.bind_back(gl);
@@ -129,8 +175,8 @@ impl ProjectedShadows {
             }
         }
         self.size = (f.ow, f.oh);
-        crate::log::log!("SCORCHED_PROJECTED_SHADOWS ready={}x{} opacity=0.72 penumbra=1.5-native-pixels cap={}",
-            f.ow, f.oh, self.cap_ready);
+        crate::log::log!("SCORCHED_PROJECTED_SHADOWS ready={}x{} opacity=0.72 penumbra=1.5-native-pixels cap={} fast={}",
+            f.ow, f.oh, self.cap_ready, self.fast_api.is_some());
         true
     }
 
@@ -141,10 +187,75 @@ impl ProjectedShadows {
         for v in t { self.vertices.extend_from_slice(&[v.x, v.y]); }
     }
 
+    // Render one fragment per pixel after a texture barrier; read only
+    // that same pixel from the scene and history attachments (GL 4.5
+    // texture-barrier read/modify/write). The two outputs replace the
+    // separate resolve, history blit, native alpha and native RGB passes.
+    unsafe fn fast_composite(&mut self, gl: &Gl, f: &Frame, rect: [u32;4],
+                             program: &Program) -> bool {
+        let Some(api) = self.fast_api else { return false; };
+        unsafe {
+            let color = f.scorched_draw_color();
+            (gl.BindFramebuffer)(FRAMEBUFFER, self.fast_fbo);
+            if self.fast_color != color {
+                (gl.FramebufferTexture2D)(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, color, 0);
+                (gl.FramebufferTexture2D)(FRAMEBUFFER, COLOR_ATTACHMENT0+1, TEXTURE_2D, self.history_tex, 0);
+                (api.draw_buffers)(2, [COLOR_ATTACHMENT0,COLOR_ATTACHMENT0+1].as_ptr());
+                if (gl.CheckFramebufferStatus)(FRAMEBUFFER) != FRAMEBUFFER_COMPLETE {
+                    self.fast_api = None;
+                    self.fast_color = 0;
+                    crate::log::log!("SCORCHED_PROJECTED_SHADOWS fast-unavailable=draw-fbo fallback=origin-cap");
+                    return false;
+                }
+                self.fast_color = color;
+            }
+            if !self.history_valid {
+                (gl.BindFramebuffer)(FRAMEBUFFER, self.history_fbo);
+                (gl.Disable)(SCISSOR_TEST);
+                (gl.ColorMask)(1,1,1,1);
+                (gl.ClearColor)(0.,0.,0.,0.);
+                (gl.Clear)(COLOR_BUFFER_BIT);
+                self.history_valid = true;
+                (gl.BindFramebuffer)(FRAMEBUFFER, self.fast_fbo);
+            }
+            state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
+            (gl.UseProgram)(program.id);
+            (gl.Uniform2f)(program.loc("uScreen"), f.w as f32,f.h as f32);
+            (gl.Uniform2f)(program.loc("uOutput"), f.ow as f32,f.oh as f32);
+            (gl.Uniform1i)(program.loc("uAlphaWrite"), self.alpha_write as i32);
+            (gl.ActiveTexture)(TEXTURE0+1);
+            (gl.BindTexture)(TEXTURE_2D, self.texture);
+            (gl.Uniform1i)(program.loc("uMask"),1);
+            (gl.ActiveTexture)(TEXTURE0+2);
+            (gl.BindTexture)(TEXTURE_2D,color);
+            (gl.Uniform1i)(program.loc("uScene"),2);
+            (gl.ActiveTexture)(TEXTURE0+3);
+            (gl.BindTexture)(TEXTURE_2D,self.history_tex);
+            (gl.Uniform1i)(program.loc("uHistory"),3);
+            (gl.ColorMask)(1,1,1,1);
+            (gl.Disable)(BLEND);
+            (api.barrier)();
+            (gl.DrawArrays)(0x0005,0,4);
+            // Do not leave any feedback attachment bound as a sampler.
+            (gl.BindTexture)(TEXTURE_2D,0);
+            (gl.ActiveTexture)(TEXTURE0+2);
+            (gl.BindTexture)(TEXTURE_2D,0);
+            (gl.ActiveTexture)(TEXTURE0+1);
+            (gl.BindTexture)(TEXTURE_2D,0);
+            (gl.ActiveTexture)(TEXTURE0);
+            f.bind_back(gl);
+        }
+        self.fast_runs += 1;
+        if self.fast_runs == 1 {
+            crate::log::log!("SCORCHED_PROJECTED_SHADOWS fast-path=gl45-texture-barrier mrt=2");
+        }
+        true
+    }
+
     // Only the silhouettes of all consecutive certified shadow triangles
     // enter this mask. Overlap is idempotent (opaque white, no blending).
     pub(super) unsafe fn flush(&mut self, gl: &Gl, f: &Frame, vbo: u32,
-                               coverage: &Program, composite: &Program) {
+                               coverage: &Program, composite: &Program, fast: Option<&Program>) {
         if !self.pending() { return; }
         let Some(rect) = bounds(&self.vertices, self.clip, f.w, f.h) else {
             self.vertices.clear();
@@ -173,82 +284,85 @@ impl ProjectedShadows {
             (gl.EnableVertexAttribArray)(0);
             (gl.VertexAttribPointer)(0, 2, FLOAT, 0, 8, std::ptr::null());
             (gl.DrawArrays)(TRIANGLES, 0, (self.vertices.len()/2) as i32);
-            f.bind_back(gl);
-            state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
-            (gl.UseProgram)(composite.id);
-            (gl.ActiveTexture)(TEXTURE0 + 1);
-            (gl.BindTexture)(TEXTURE_2D, self.texture);
-            (gl.Uniform1i)(composite.loc("uMask"), 1);
-            (gl.Uniform2f)(composite.loc("uScreen"), f.w as f32, f.h as f32);
-            (gl.Uniform2f)(composite.loc("uOutput"), f.ow as f32, f.oh as f32);
-            (gl.Uniform4f)(composite.loc("uRect"), rect[0] as f32, rect[1] as f32,
-                rect[2] as f32, rect[3] as f32);
-            if self.cap_ready {
-                // All earlier native draws have already executed. Sample the
-                // actual back-buffer colour while writing to a separate FBO.
-                // No texture is ever sampled while attached to the draw FBO.
-                if !self.history_valid {
-                    (gl.BindFramebuffer)(FRAMEBUFFER, self.history_fbo);
-                    (gl.Disable)(SCISSOR_TEST);
-                    (gl.ColorMask)(1,1,1,1);
-                    (gl.ClearColor)(0.,0.,0.,0.);
-                    (gl.Clear)(COLOR_BUFFER_BIT);
-                    self.history_valid = true;
-                }
-                (gl.BindFramebuffer)(FRAMEBUFFER, self.result_fbo);
-                state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
-                // Use the entire viewport quad clipped by exactly the same
-                // scissor as the history blit. Avoid fractional-scale
-                // rounding differences between raster and scissor bounds.
-                (gl.Uniform4f)(composite.loc("uRect"), 0.,0., f.w as f32,f.h as f32);
-                (gl.ColorMask)(1,1,1,1);
-                (gl.Disable)(BLEND);
-                (gl.ActiveTexture)(TEXTURE0 + 2);
-                (gl.BindTexture)(TEXTURE_2D, f.scorched_draw_color());
-                (gl.Uniform1i)(composite.loc("uScene"), 2);
-                (gl.ActiveTexture)(TEXTURE0 + 3);
-                (gl.BindTexture)(TEXTURE_2D, self.history_tex);
-                (gl.Uniform1i)(composite.loc("uHistory"), 3);
-                (gl.Uniform1i)(composite.loc("uAlphaOnly"), 2);
-                (gl.DrawArrays)(0x0005, 0, 4);
-                // The destination scissor limits the copy to the updated
-                // pixel rectangle. Use identical coordinates, not scaling.
-                (gl.BindFramebuffer)(READ_FRAMEBUFFER, self.result_fbo);
-                (gl.BindFramebuffer)(DRAW_FRAMEBUFFER, self.history_fbo);
-                (gl.BlitFramebuffer)(0,0,f.ow as i32,f.oh as i32,0,0,f.ow as i32,f.oh as i32,
-                    COLOR_BUFFER_BIT, NEAREST as u32);
-                // Unbind history and native colour before drawing to the
-                // native target again. The copy pass samples result only.
-                (gl.BindTexture)(TEXTURE_2D, 0);
-                (gl.ActiveTexture)(TEXTURE0 + 2);
-                (gl.BindTexture)(TEXTURE_2D, self.result_tex);
+            let resolved = fast.is_some_and(|p| self.fast_composite(gl,f,rect,p));
+            if !resolved {
                 f.bind_back(gl);
-            }
-            // Maintain the native alpha buffer if the original draws wrote
-            // it: the unblurred mask is exact at output pixel centres.
-            if self.alpha_write {
-                (gl.ColorMask)(0,0,0,1);
-                (gl.Uniform1i)(composite.loc("uAlphaOnly"), 1);
-                (gl.DrawArrays)(0x0005, 0, 4);
-            }
-            (gl.ColorMask)(1,1,1,0);
-            if self.cap_ready {
-                (gl.Disable)(BLEND);
-                (gl.Uniform1i)(composite.loc("uAlphaOnly"), 3);
-                (gl.DrawArrays)(0x0005, 0, 4);
-                // Unit 2 currently owns the resolved result, not the native
-                // colour attachment. Leave all auxiliary units unbound.
-                (gl.ActiveTexture)(TEXTURE0 + 2);
-                (gl.BindTexture)(TEXTURE_2D, 0);
+                state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
+                (gl.UseProgram)(composite.id);
                 (gl.ActiveTexture)(TEXTURE0 + 1);
-            } else {
-                (gl.Enable)(BLEND);
-                (gl.BlendFuncSeparate)(0x302, 0x303, 1, 0);
-                (gl.Uniform1i)(composite.loc("uAlphaOnly"), 0);
-                (gl.DrawArrays)(0x0005, 0, 4);
+                (gl.BindTexture)(TEXTURE_2D, self.texture);
+                (gl.Uniform1i)(composite.loc("uMask"), 1);
+                (gl.Uniform2f)(composite.loc("uScreen"), f.w as f32, f.h as f32);
+                (gl.Uniform2f)(composite.loc("uOutput"), f.ow as f32, f.oh as f32);
+                (gl.Uniform4f)(composite.loc("uRect"), rect[0] as f32, rect[1] as f32,
+                    rect[2] as f32, rect[3] as f32);
+                if self.cap_ready {
+                    // All earlier native draws have already executed. Sample the
+                    // actual back-buffer colour while writing to a separate FBO.
+                    // No texture is ever sampled while attached to the draw FBO.
+                    if !self.history_valid {
+                        (gl.BindFramebuffer)(FRAMEBUFFER, self.history_fbo);
+                        (gl.Disable)(SCISSOR_TEST);
+                        (gl.ColorMask)(1,1,1,1);
+                        (gl.ClearColor)(0.,0.,0.,0.);
+                        (gl.Clear)(COLOR_BUFFER_BIT);
+                        self.history_valid = true;
+                    }
+                    (gl.BindFramebuffer)(FRAMEBUFFER, self.result_fbo);
+                    state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
+                    // Use the entire viewport quad clipped by exactly the same
+                    // scissor as the history blit. Avoid fractional-scale
+                    // rounding differences between raster and scissor bounds.
+                    (gl.Uniform4f)(composite.loc("uRect"), 0.,0., f.w as f32,f.h as f32);
+                    (gl.ColorMask)(1,1,1,1);
+                    (gl.Disable)(BLEND);
+                    (gl.ActiveTexture)(TEXTURE0 + 2);
+                    (gl.BindTexture)(TEXTURE_2D, f.scorched_draw_color());
+                    (gl.Uniform1i)(composite.loc("uScene"), 2);
+                    (gl.ActiveTexture)(TEXTURE0 + 3);
+                    (gl.BindTexture)(TEXTURE_2D, self.history_tex);
+                    (gl.Uniform1i)(composite.loc("uHistory"), 3);
+                    (gl.Uniform1i)(composite.loc("uAlphaOnly"), 2);
+                    (gl.DrawArrays)(0x0005, 0, 4);
+                    // The destination scissor limits the copy to the updated
+                    // pixel rectangle. Use identical coordinates, not scaling.
+                    (gl.BindFramebuffer)(READ_FRAMEBUFFER, self.result_fbo);
+                    (gl.BindFramebuffer)(DRAW_FRAMEBUFFER, self.history_fbo);
+                    (gl.BlitFramebuffer)(0,0,f.ow as i32,f.oh as i32,0,0,f.ow as i32,f.oh as i32,
+                        COLOR_BUFFER_BIT, NEAREST as u32);
+                    // Unbind history and native colour before drawing to the
+                    // native target again. The copy pass samples result only.
+                    (gl.BindTexture)(TEXTURE_2D, 0);
+                    (gl.ActiveTexture)(TEXTURE0 + 2);
+                    (gl.BindTexture)(TEXTURE_2D, self.result_tex);
+                    f.bind_back(gl);
+                }
+                // Maintain the native alpha buffer if the original draws wrote
+                // it: the unblurred mask is exact at output pixel centres.
+                if self.alpha_write {
+                    (gl.ColorMask)(0,0,0,1);
+                    (gl.Uniform1i)(composite.loc("uAlphaOnly"), 1);
+                    (gl.DrawArrays)(0x0005, 0, 4);
+                }
+                (gl.ColorMask)(1,1,1,0);
+                if self.cap_ready {
+                    (gl.Disable)(BLEND);
+                    (gl.Uniform1i)(composite.loc("uAlphaOnly"), 3);
+                    (gl.DrawArrays)(0x0005, 0, 4);
+                    // Unit 2 currently owns the resolved result, not the native
+                    // colour attachment. Leave all auxiliary units unbound.
+                    (gl.ActiveTexture)(TEXTURE0 + 2);
+                    (gl.BindTexture)(TEXTURE_2D, 0);
+                    (gl.ActiveTexture)(TEXTURE0 + 1);
+                } else {
+                    (gl.Enable)(BLEND);
+                    (gl.BlendFuncSeparate)(0x302, 0x303, 1, 0);
+                    (gl.Uniform1i)(composite.loc("uAlphaOnly"), 0);
+                    (gl.DrawArrays)(0x0005, 0, 4);
+                }
+                (gl.BindTexture)(TEXTURE_2D, 0);
+                (gl.ActiveTexture)(TEXTURE0);
             }
-            (gl.BindTexture)(TEXTURE_2D, 0);
-            (gl.ActiveTexture)(TEXTURE0);
             // Caller sets dirty; the full next native scene state is
             // reapplied before drawing. LFB, clear, and present set their own.
         }
@@ -257,8 +371,8 @@ impl ProjectedShadows {
         self.pixels += u64::from(rect[2]-rect[0])*u64::from(rect[3]-rect[1]);
         self.vertices.clear();
         if self.runs == 1 || self.runs % 1000 == 0 {
-            crate::log::log!("SCORCHED_PROJECTED_SHADOWS runs={} triangles={} native_pixels={}",
-                self.runs, self.triangles, self.pixels);
+            crate::log::log!("SCORCHED_PROJECTED_SHADOWS runs={} triangles={} native_pixels={} fast_runs={}",
+                self.runs, self.triangles, self.pixels, self.fast_runs);
         }
     }
 }

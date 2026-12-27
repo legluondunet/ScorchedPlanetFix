@@ -13,13 +13,18 @@ pub fn visual_enabled() -> bool {
 pub fn soft_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| !visual_enabled() &&
-        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-soft" | "origin-cap")))
+        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-soft" | "origin-cap" | "origin-fast")))
 }
 // X: same certified silhouettes as V, with a per-pixel accumulation cap.
 pub fn cap_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| soft_enabled() &&
-        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-cap")))
+        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-cap" | "origin-fast")))
+}
+pub fn fast_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| cap_enabled() &&
+        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-fast")))
 }
 fn tag_enabled() -> bool { visual_enabled() || soft_enabled() }
 pub fn enabled() -> bool {

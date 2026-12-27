@@ -1090,3 +1090,40 @@ $env:SCORCHED_PHYSICS_PROBE = "1"
 Check seam interiors up close, shadow edges and overlapping actors,
 occlusion by opaque geometry, movement/animation, HUD, FPS and tearing.
 Do not merge until validated.
+
+### Test Y: faster capped shadows, same rendering targets
+
+X measured 57.85 FPS in mission (minimum two-second window 44.2),
+versus W 58.73 FPS (minimum 50.3). The aim is sustained 60 FPS without
+altering simulation, limiter, resolution, VSync, or the shadow style.
+
+Opt-in `origin-fast` keeps the exact X geometry, 72% opacity,
+1.5-native-pixel penumbra, per-pixel coverage cap and native draw order.
+On OpenGL 4.5+ with valid entry points, it uses an independent
+two-colour-attachment framebuffer and glTextureBarrier. The composite
+reads each output pixel from the native colour and coverage history
+exactly once and writes both outputs in the same fragment, preserving
+the alpha buffer. This replaces X's separate resolve, history blit,
+native RGB and alpha passes. A separate framebuffer avoids changing
+the native buffer's attachment/draw-buffer settings. GL 4.5, shader
+and FBO checks select X's portable cap when unavailable; no new
+mandatory GL entry points. The existing RGB-history ambiguity for
+same-colour overwrites remains unchanged. Log first use as
+`fast-path=gl45-texture-barrier mrt=2` and count `fast_runs`.
+
+The local Mesa GL 4.5 synthetic test verified cap saturation, half-mask
+joining, alpha preservation/write and replacement of a previously
+shadowed pixel by native geometry. This is not a GPU performance
+benchmark. Real Windows and Wine testing is required.
+
+Keep X's INI and change only the shadow trial:
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-fast"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Compare mission-window FPS (especially near broad overlapping shadows),
+shadow seams, occlusion, vehicle climbing/turning and birds. No
+automatic change in quality or FPS limit. Do not merge until validated.
