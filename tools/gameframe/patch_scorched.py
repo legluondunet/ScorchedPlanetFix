@@ -2029,7 +2029,8 @@ def apply_projected_shadow_patch() -> None:
     replace("render/state.rs",
             '            if crate::scorched_shadow_trace::visual_enabled() {',
             '''            if crate::scorched_shadow_trace::soft_enabled() {
-                crate::log::log!("SCORCHED_PROJECTED_SHADOWS enabled=1 mode=origin-soft");
+                crate::log::log!("SCORCHED_PROJECTED_SHADOWS enabled=1 mode={}",
+                    if crate::scorched_shadow_trace::cap_enabled() {"origin-cap"} else {"origin-soft"});
             } else if crate::scorched_shadow_trace::visual_enabled() {''')
     replace("render/shaders.rs", "const SHADOW_FS: &str", r'''// V: opaque coverage at output resolution, then a soft RGB composite.
 const PROJECTED_VS: &str = r#"#version 130
@@ -2046,14 +2047,21 @@ void main() { oColor = vec4(1.0); }
 "#;
 const PROJECTED_COMPOSITE_FS: &str = r#"#version 130
 uniform sampler2D uMask;
+uniform sampler2D uScene;
+uniform sampler2D uHistory;
 uniform vec2 uScreen;
 uniform vec2 uOutput;
 uniform int uAlphaOnly;
 out vec4 oColor;
 void main() {
     vec2 uv = gl_FragCoord.xy / uOutput;
-    if (uAlphaOnly != 0) {
-        if (texelFetch(uMask, ivec2(gl_FragCoord.xy), 0).r < 0.5) discard;
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    if (uAlphaOnly == 3) {
+        oColor = texelFetch(uScene, pixel, 0);
+        return;
+    }
+    if (uAlphaOnly == 1) {
+        if (texelFetch(uMask, pixel, 0).r < 0.5) discard;
         oColor = vec4(1.0);
         return;
     }
@@ -2065,9 +2073,25 @@ void main() {
             cov += weight * texture(uMask, uv + vec2(float(i),float(j))*stepUV).r;
         }
     }
-    // Constant density: no fog-dependent transition, and overlapping
-    // triangles within the run have already been united.
-    oColor = vec4(vec3(6.0/255.0), 0.72 * cov/16.0);
+    const vec3 shadow = vec3(6.0/255.0);
+    cov /= 16.0;
+    if (uAlphaOnly == 2) {
+        vec3 current = texelFetch(uScene, pixel, 0).rgb;
+        vec4 prior = texelFetch(uHistory, pixel, 0);
+        // An intervening native RGB draw invalidates history at that pixel
+        // when colour changed. Do not apply a stale opacity to a new surface.
+        bool same = all(lessThan(abs(current-prior.rgb), vec3(0.5/255.0)));
+        float previous = same ? prior.a : 0.0;
+        // Saturate coverage rather than multiplying transmittances. Two
+        // half-coverages join at full coverage; opaque overlaps never exceed
+        // the selected peak. Quantize to the history texture's exact steps.
+        float total = floor(min(1.0, previous+cov)*255.0+0.5)/255.0;
+        float delta = 0.72 * max(total-previous,0.0) / (1.0-0.72*previous);
+        oColor = vec4(mix(current,shadow,delta), total);
+        return;
+    }
+    // V remains the original per-run blend for the A/B comparison.
+    oColor = vec4(shadow, 0.72 * cov);
 }
 "#;
 
@@ -2080,7 +2104,7 @@ const SHADOW_FS: &str''')
                 program(gl, QUAD_VS, PROJECTED_COMPOSITE_FS, &[])) {
                 (Ok(mask), Ok(composite)) => Some((
                     with_uniforms(gl, mask, &["uScreen"]),
-                    with_uniforms(gl, composite, &["uRect","uScreen","uOutput","uMask","uAlphaOnly"]))),
+                    with_uniforms(gl, composite, &["uRect","uScreen","uOutput","uMask","uAlphaOnly","uScene","uHistory"]))),
                 _ => {
                     crate::log::log!("SCORCHED_PROJECTED_SHADOWS unavailable=shader fallback=native");
                     None
@@ -2090,6 +2114,13 @@ const SHADOW_FS: &str''')
         Ok(Programs {
             shadow,
             projected,''')
+    replace("render/frame.rs", "    /// Bind the buffer drawing goes to: the back one, or the front one.",
+            """    /// The current drawable's colour texture (sample only from another FBO).
+    pub(super) fn scorched_draw_color(&self) -> u32 {
+        self.color[self.back ^ self.front as usize]
+    }
+
+    /// Bind the buffer drawing goes to: the back one, or the front one.""")
     replace("render/mod.rs", "mod scorched_shadow_mask;",
             "mod scorched_shadow_mask;\nmod scorched_projected_shadows;")
     replace("render/mod.rs", "    shadow_mask: scorched_shadow_mask::ShadowMask,",
@@ -2151,6 +2182,19 @@ const SHADOW_FS: &str''')
         if crate::scorched_shadow_trace::soft_enabled() &&
             !scorched_projected_shadows::state_only(&c) {
             unsafe { self.flush_projected() };
+            // Reset the persistent cap only at a surface/frame boundary.
+            // Logical changes and intervening native draws keep order;
+            // per-pixel RGB comparison detects changed native pixels.
+            if crate::scorched_shadow_trace::cap_enabled() {
+                if let Some(g) = &mut self.gpu {
+                    let reset = match &c {
+                        Cmd::Open { .. } | Cmd::Clear { .. } | Cmd::Swap => true,
+                        Cmd::RenderBuffer(b) => g.frame.front != (*b == crate::consts::BUFFER_FRONT),
+                        _ => false,
+                    };
+                    if reset { g.projected.reset_history(); }
+                }
+            }
         }
         use Cmd::*;''')
 

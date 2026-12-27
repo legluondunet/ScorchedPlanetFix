@@ -10,6 +10,12 @@ const PAD: u32 = 3; // native game pixels; bilinear 9-tap tent radius 1.5
 pub(super) struct ProjectedShadows {
     fbo: u32,
     texture: u32,
+    history_fbo: u32,
+    history_tex: u32,
+    result_fbo: u32,
+    result_tex: u32,
+    cap_ready: bool,
+    history_valid: bool,
     size: (u32, u32),
     disabled: bool,
     vertices: Vec<f32>,
@@ -51,7 +57,31 @@ fn bounds(xy: &[f32], clip: [u32; 4], w: u32, h: u32) -> Option<[u32; 4]> {
     (r[2] > r[0] && r[3] > r[1]).then_some(r)
 }
 
+// Both private RGBA8 targets use exact pixel-centre lookups. The history
+// alpha stores accumulated coverage; its RGB stores the actual prior
+// rendered result, for checking if an intervening native draw replaced it.
+unsafe fn history_target(gl: &Gl, fbo: &mut u32, tex: &mut u32, w: u32, h: u32) -> bool {
+    unsafe {
+        if *fbo == 0 { (gl.GenFramebuffers)(1, fbo); }
+        if *tex == 0 { (gl.GenTextures)(1, tex); }
+        if *fbo == 0 || *tex == 0 { return false; }
+        (gl.BindTexture)(TEXTURE_2D, *tex);
+        (gl.TexImage2D)(TEXTURE_2D, 0, RGBA8 as i32, w as i32, h as i32,
+            0, RGBA, UNSIGNED_BYTE, std::ptr::null());
+        (gl.TexParameteri)(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST);
+        (gl.TexParameteri)(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST);
+        (gl.TexParameteri)(TEXTURE_2D, TEXTURE_WRAP_S, CLAMP_TO_EDGE);
+        (gl.TexParameteri)(TEXTURE_2D, TEXTURE_WRAP_T, CLAMP_TO_EDGE);
+        (gl.BindFramebuffer)(FRAMEBUFFER, *fbo);
+        (gl.FramebufferTexture2D)(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, *tex, 0);
+        (gl.CheckFramebufferStatus)(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE
+    }
+}
+
 impl ProjectedShadows {
+    // Lazy clear on the first projected run of a new frame / drawable.
+    pub(super) fn reset_history(&mut self) { self.history_valid = false; }
+
     pub(super) fn pending(&self) -> bool { !self.vertices.is_empty() }
 
     pub(super) fn compatible(&self, clip: [u32; 4], alpha_write: bool) -> bool {
@@ -80,6 +110,15 @@ impl ProjectedShadows {
             (gl.FramebufferTexture2D)(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, self.texture, 0);
             let ok = self.fbo != 0 && self.texture != 0 &&
                 (gl.CheckFramebufferStatus)(FRAMEBUFFER) == FRAMEBUFFER_COMPLETE;
+            self.cap_ready = false;
+            self.history_valid = false;
+            if ok && crate::scorched_shadow_trace::cap_enabled() {
+                self.cap_ready = history_target(gl, &mut self.history_fbo, &mut self.history_tex, f.ow, f.oh) &&
+                    history_target(gl, &mut self.result_fbo, &mut self.result_tex, f.ow, f.oh);
+                if !self.cap_ready {
+                    crate::log::log!("SCORCHED_PROJECTED_SHADOWS cap-unavailable=fbo fallback=origin-soft");
+                }
+            }
             f.bind_back(gl);
             (gl.BindTexture)(TEXTURE_2D, 0);
             (gl.ActiveTexture)(TEXTURE0);
@@ -90,8 +129,8 @@ impl ProjectedShadows {
             }
         }
         self.size = (f.ow, f.oh);
-        crate::log::log!("SCORCHED_PROJECTED_SHADOWS ready={}x{} opacity=0.72 penumbra=1.5-native-pixels",
-            f.ow, f.oh);
+        crate::log::log!("SCORCHED_PROJECTED_SHADOWS ready={}x{} opacity=0.72 penumbra=1.5-native-pixels cap={}",
+            f.ow, f.oh, self.cap_ready);
         true
     }
 
@@ -144,6 +183,47 @@ impl ProjectedShadows {
             (gl.Uniform2f)(composite.loc("uOutput"), f.ow as f32, f.oh as f32);
             (gl.Uniform4f)(composite.loc("uRect"), rect[0] as f32, rect[1] as f32,
                 rect[2] as f32, rect[3] as f32);
+            if self.cap_ready {
+                // All earlier native draws have already executed. Sample the
+                // actual back-buffer colour while writing to a separate FBO.
+                // No texture is ever sampled while attached to the draw FBO.
+                if !self.history_valid {
+                    (gl.BindFramebuffer)(FRAMEBUFFER, self.history_fbo);
+                    (gl.Disable)(SCISSOR_TEST);
+                    (gl.ColorMask)(1,1,1,1);
+                    (gl.ClearColor)(0.,0.,0.,0.);
+                    (gl.Clear)(COLOR_BUFFER_BIT);
+                    self.history_valid = true;
+                }
+                (gl.BindFramebuffer)(FRAMEBUFFER, self.result_fbo);
+                state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
+                // Use the entire viewport quad clipped by exactly the same
+                // scissor as the history blit. Avoid fractional-scale
+                // rounding differences between raster and scissor bounds.
+                (gl.Uniform4f)(composite.loc("uRect"), 0.,0., f.w as f32,f.h as f32);
+                (gl.ColorMask)(1,1,1,1);
+                (gl.Disable)(BLEND);
+                (gl.ActiveTexture)(TEXTURE0 + 2);
+                (gl.BindTexture)(TEXTURE_2D, f.scorched_draw_color());
+                (gl.Uniform1i)(composite.loc("uScene"), 2);
+                (gl.ActiveTexture)(TEXTURE0 + 3);
+                (gl.BindTexture)(TEXTURE_2D, self.history_tex);
+                (gl.Uniform1i)(composite.loc("uHistory"), 3);
+                (gl.Uniform1i)(composite.loc("uAlphaOnly"), 2);
+                (gl.DrawArrays)(0x0005, 0, 4);
+                // The destination scissor limits the copy to the updated
+                // pixel rectangle. Use identical coordinates, not scaling.
+                (gl.BindFramebuffer)(READ_FRAMEBUFFER, self.result_fbo);
+                (gl.BindFramebuffer)(DRAW_FRAMEBUFFER, self.history_fbo);
+                (gl.BlitFramebuffer)(0,0,f.ow as i32,f.oh as i32,0,0,f.ow as i32,f.oh as i32,
+                    COLOR_BUFFER_BIT, NEAREST as u32);
+                // Unbind history and native colour before drawing to the
+                // native target again. The copy pass samples result only.
+                (gl.BindTexture)(TEXTURE_2D, 0);
+                (gl.ActiveTexture)(TEXTURE0 + 2);
+                (gl.BindTexture)(TEXTURE_2D, self.result_tex);
+                f.bind_back(gl);
+            }
             // Maintain the native alpha buffer if the original draws wrote
             // it: the unblurred mask is exact at output pixel centres.
             if self.alpha_write {
@@ -152,10 +232,21 @@ impl ProjectedShadows {
                 (gl.DrawArrays)(0x0005, 0, 4);
             }
             (gl.ColorMask)(1,1,1,0);
-            (gl.Enable)(BLEND);
-            (gl.BlendFuncSeparate)(0x302, 0x303, 1, 0);
-            (gl.Uniform1i)(composite.loc("uAlphaOnly"), 0);
-            (gl.DrawArrays)(0x0005, 0, 4);
+            if self.cap_ready {
+                (gl.Disable)(BLEND);
+                (gl.Uniform1i)(composite.loc("uAlphaOnly"), 3);
+                (gl.DrawArrays)(0x0005, 0, 4);
+                // Unit 2 currently owns the resolved result, not the native
+                // colour attachment. Leave all auxiliary units unbound.
+                (gl.ActiveTexture)(TEXTURE0 + 2);
+                (gl.BindTexture)(TEXTURE_2D, 0);
+                (gl.ActiveTexture)(TEXTURE0 + 1);
+            } else {
+                (gl.Enable)(BLEND);
+                (gl.BlendFuncSeparate)(0x302, 0x303, 1, 0);
+                (gl.Uniform1i)(composite.loc("uAlphaOnly"), 0);
+                (gl.DrawArrays)(0x0005, 0, 4);
+            }
             (gl.BindTexture)(TEXTURE_2D, 0);
             (gl.ActiveTexture)(TEXTURE0);
             // Caller sets dirty; the full next native scene state is
@@ -175,6 +266,25 @@ impl ProjectedShadows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Mirror the shader's coverage accumulation and incremental blend.
+    fn apply_cap(current: f32, prior_cov: f32, incoming: f32, same_pixel: bool) -> (f32,f32) {
+        let old = if same_pixel { prior_cov } else { 0. };
+        let next = (old + incoming).min(1.);
+        let delta = 0.72 * (next-old) / (1. - 0.72*old);
+        (current*(1.-delta) + (6./255.)*delta, next)
+    }
+    #[test]
+    fn cap_avoids_double_darkening_and_joins_half_coverage() {
+        let full = apply_cap(0.8,0.,1.,false);
+        let twice = apply_cap(full.0,full.1,1.,true);
+        assert_eq!(twice,full);
+        let half = apply_cap(0.8,0.,0.5,false);
+        let joined = apply_cap(half.0,half.1,0.5,true);
+        assert!((joined.0-full.0).abs()<1e-6);
+        assert_eq!(joined.1,1.);
+        let overwritten = apply_cap(0.4,1.,1.,false);
+        assert_eq!(overwritten,apply_cap(0.4,0.,1.,false));
+    }
     #[test]
     fn padded_bounds_respect_clip() {
         let v = [100.,50.,120.,55.,140.,60.];

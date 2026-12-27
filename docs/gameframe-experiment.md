@@ -1050,3 +1050,43 @@ Repeat V's PowerShell environment, with Log=1, FPSLimit=60,
 EnhancedAtmosphere=1, ShowFPS=1 and VSync=1. Compare tearing, frame
 rate, controller response, navigation of slopes, bird behavior
 and shadow flicker with V. If needed, repeat at VSync=0 after a restart.
+
+
+### Test X: cap projected-shadow density across interleaved runs
+
+Test W reported dark straight seams inside large terrain shadows. W log
+confirms the VSync request was accepted and reported interval 1; measured
+mission-window frame rate was approximately 58.73 FPS. The colour and
+penumbra were otherwise preferred. The likely cause is that overlapping
+projected runs (separated by native draw barriers) were darkened by
+successive alpha blends, although each individual run unions triangles.
+
+X adds opt-in `origin-cap`, using the exact same certified geometry,
+colour (6/255), peak opacity (0.72) and 1.5-native-pixel filter as V/W.
+It caps accumulated filtered coverage at 1 per pixel rather than
+multiplying transmittance for each run. A second private RGBA8 target
+records the previous RGB result and coverage; a separate result FBO
+samples the actual current draw-buffer RGB and resolves only the new
+opacity delta. Native draw order, alpha buffer writes, depth and frame
+limiter are preserved. RGB comparison invalidates history when a native
+draw changes a pixel; same-colour overwrites cannot be distinguished,
+and overlapping penumbrae may become slightly denser than their true
+geometric union. History resets at frame/clear/drawable boundaries.
+There are extra GPU passes and allocation; compare performance.
+Unavailable history FBOs use the W per-run path for that resolution.
+The old `origin-soft` remains available for an A/B comparison.
+
+With W's INI (VSync=1, EnhancedAtmosphere=1, FPSLimit=60, ShowFPS=1,
+Log=1), use:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_SHADOW_ORIGINS, Env:SCORCHED_GLIDE_SHADOW_TRACE, Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-cap"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Check seam interiors up close, shadow edges and overlapping actors,
+occlusion by opaque geometry, movement/animation, HUD, FPS and tearing.
+Do not merge until validated.
