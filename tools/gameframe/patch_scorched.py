@@ -2367,6 +2367,18 @@ const SHADOW_FS: &str''')
         if crate::scorched_shadow_trace::soft_enabled() &&
             !scorched_projected_shadows::state_only(&c) {
             unsafe { self.flush_projected() };
+            // F12 diagnostics must see the actual last game draw and the
+            // cap history BEFORE it is invalidated or the buffers swap.
+            if matches!(&c, Cmd::Swap) && scorched_projected_shadows::diagnostic_enabled() {
+                unsafe { self.draw() };
+                if let Some(g) = &mut self.gpu {
+                    if let Some((coverage, _)) = &g.programs.projected {
+                        unsafe { g.projected.diagnostic_swap(&g.gl, &g.frame, g.vbo,
+                            coverage, g.hwnd, self.frames as u64) };
+                    }
+                }
+                self.dirty = true;
+            }
             // Reset the persistent cap only at a surface/frame boundary.
             // Logical changes and intervening native draws keep order;
             // per-pixel RGB comparison detects changed native pixels.
@@ -2377,7 +2389,10 @@ const SHADOW_FS: &str''')
                         Cmd::RenderBuffer(b) => g.frame.front != (*b == crate::consts::BUFFER_FRONT),
                         _ => false,
                     };
-                    if reset { g.projected.reset_history(); }
+                    if reset {
+                        g.projected.reset_history();
+                        if !matches!(&c, Cmd::Swap) { g.projected.reset_diagnostic_geometry(); }
+                    }
                 }
             }
         }

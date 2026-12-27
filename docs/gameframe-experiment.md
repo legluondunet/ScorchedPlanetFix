@@ -1224,3 +1224,47 @@ For A/B, use origin-fast (Z) with all other settings unchanged and
 restart. Check the mothership's shadow at multiple viewpoints, small
 bird/building shadows, slope behaviour, FPS. Do not merge before
 validation.
+
+### Test AB: F12 shadow provenance capture (no rendering tweak)
+
+AA was confirmed active (`origin-seam`, GL 4.5 fast path, write-watch
+and VSync enabled). Its post-transition mission windows averaged
+58.87 FPS, minimum 58.3; AA did not remove the remaining mothership
+lines. Instead of making the per-run filter wider, AB collects evidence
+from the actual frame. Use Z's `origin-fast` baseline, without AA's
+extra heuristic, and enable the independent diagnostics.
+
+Press F12 briefly while the 3DFX game is focused and the large shadow
+is on-screen (preferably stationary). The next frame is captured before
+swap and history reset. Only that frame records tagged projected
+geometry, with a bounded allocation, and replays its exact union into
+the existing private mask. No native drawing or shadow blending is
+changed. The BMP in the launcher log folder
+(`ScorchedShadow-<timestamp>-<frame>.bmp`) contains four lossless
+output-resolution panels:
+
+- top-left: final native scene before presentation gamma/overlay;
+- top-right: raw projected coverage union (white = projected polygon,
+  black = no polygon), ignoring later native occlusion;
+- bottom-left: accumulated filtered coverage in grayscale, magenta
+  where a later draw changed the recorded shadow RGB;
+- bottom-right: approximate pre-shadow scene, inverted only for pixels
+  whose recorded RGB still matches the final RGB.
+
+The history comparison cannot identify a same-colour overwrite, nor
+reconstruct original RGB exactly after quantization. This is diagnostic
+evidence rather than an automatic line removal. Only the requested
+capture frame incurs extra readbacks, replay and file IO. A hitch is
+possible; outside a capture the existing shadow and timing paths
+remain unchanged.
+
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-fast"
+$env:SCORCHED_GLIDE_LFB_WRITEWATCH = "1"
+$env:SCORCHED_GLIDE_SHADOW_DUMP = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+Keep Log=1. Send the original BMP (not a resized screenshot) and log.
+Do not merge until the source of the residual seam is established.

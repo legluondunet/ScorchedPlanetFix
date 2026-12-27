@@ -28,6 +28,11 @@ pub(super) struct ProjectedShadows {
     runs: u64,
     triangles: u64,
     pixels: u64,
+    diagnostic_key_down: bool,
+    diagnostic_armed: bool,
+    diagnostic_overflow: bool,
+    diagnostic_vertices: Vec<f32>,
+    diagnostic_runs: Vec<([u32;4],usize,usize)>,
 }
 
 // These commands only change logical state (not framebuffer contents).
@@ -114,6 +119,97 @@ pub(super) unsafe fn fast_api(gl: &Gl) -> Option<FastApi> {
 impl ProjectedShadows {
     // Lazy clear on the first projected run of a new frame / drawable.
     pub(super) fn reset_history(&mut self) { self.history_valid = false; }
+
+    pub(super) fn reset_diagnostic_geometry(&mut self) {
+        self.diagnostic_vertices.clear();
+        self.diagnostic_runs.clear();
+        self.diagnostic_overflow = false;
+    }
+
+    // Only the requested frame records geometry. The cap history already
+    // exists for normal rendering, so no additional permanent GPU target.
+    fn diagnostic_record(&mut self, rect: [u32;4]) {
+        if !self.diagnostic_armed || self.diagnostic_overflow { return; }
+        let start = self.diagnostic_vertices.len()/2;
+        if self.diagnostic_vertices.len().saturating_add(self.vertices.len()) > 6_000_000 {
+            self.diagnostic_overflow = true;
+            return;
+        }
+        self.diagnostic_vertices.extend_from_slice(&self.vertices);
+        self.diagnostic_runs.push((rect,start,self.vertices.len()/2));
+    }
+
+    pub(super) unsafe fn diagnostic_swap(&mut self, gl: &Gl, f: &Frame,
+            vbo: u32, coverage: &Program, hwnd: crate::win32::HWND, frame: u64) {
+        if !diagnostic_enabled() { return; }
+        let key = unsafe { GetForegroundWindow() == hwnd && GetAsyncKeyState(0x7b) < 0 };
+        let trigger = key && !self.diagnostic_key_down;
+        self.diagnostic_key_down = key;
+        if self.diagnostic_armed {
+            self.diagnostic_armed = false;
+            if self.history_valid && !f.front && self.cap_ready && self.size == (f.ow,f.oh)
+                && !self.diagnostic_overflow && !self.diagnostic_runs.is_empty() {
+                let result = unsafe { self.diagnostic_dump(gl,f,vbo,coverage,frame) };
+                match result {
+                    Ok(path) => crate::log::log!("SCORCHED_SHADOW_DUMP saved={} frame={}",path.display(),frame),
+                    Err(e) => crate::log::log!("SCORCHED_SHADOW_DUMP failed={e} frame={frame}"),
+                }
+            } else {
+                crate::log::log!("SCORCHED_SHADOW_DUMP skipped=missing-or-incomplete-history frame={frame}");
+            }
+            self.reset_diagnostic_geometry();
+        }
+        if trigger && !f.front && crate::scorched_pad::visual_phase() == 2 {
+            self.reset_diagnostic_geometry();
+            self.diagnostic_armed = true;
+            crate::log::log!("SCORCHED_SHADOW_DUMP armed frame={frame}");
+        }
+    }
+
+    unsafe fn diagnostic_dump(&mut self, gl: &Gl, f: &Frame, vbo: u32,
+            coverage: &Program, frame: u64) -> std::io::Result<std::path::PathBuf> {
+        let n = (f.ow as usize).checked_mul(f.oh as usize)
+            .filter(|&n| n>0 && n<=8_388_608)
+            .ok_or_else(|| std::io::Error::other("diagnostic size limit"))?;
+        let mut scene = vec![0u8;n*4];
+        let mut history = vec![0u8;n*4];
+        let mut raw = vec![0u8;n*4];
+        unsafe {
+            // Complete final game draw first, before history reset/swap.
+            f.bind_back(gl);
+            (gl.PixelStorei)(PACK_ALIGNMENT,1);
+            (gl.ReadPixels)(0,0,f.ow as i32,f.oh as i32,RGBA,UNSIGNED_BYTE,scene.as_mut_ptr().cast());
+            (gl.BindFramebuffer)(FRAMEBUFFER,self.history_fbo);
+            (gl.ReadPixels)(0,0,f.ow as i32,f.oh as i32,RGBA,UNSIGNED_BYTE,history.as_mut_ptr().cast());
+            // Replay only the recorded projected silhouette geometry into
+            // the private mask, ignoring interleaved surfaces/occlusion.
+            // Never draw any of this geometry to the native colour target.
+            (gl.BindFramebuffer)(FRAMEBUFFER,self.fbo);
+            (gl.Viewport)(0,0,f.ow as i32,f.oh as i32);
+            (gl.Disable)(DEPTH_TEST);
+            (gl.DepthMask)(0);
+            (gl.Disable)(BLEND);
+            (gl.Disable)(SCISSOR_TEST);
+            (gl.ColorMask)(1,1,1,1);
+            (gl.ClearColor)(0.,0.,0.,0.);
+            (gl.Clear)(COLOR_BUFFER_BIT);
+            (gl.UseProgram)(coverage.id);
+            (gl.Uniform2f)(coverage.loc("uScreen"),f.w as f32,f.h as f32);
+            (gl.BindBuffer)(ARRAY_BUFFER,vbo);
+            (gl.BufferData)(ARRAY_BUFFER,(self.diagnostic_vertices.len()*4) as isize,
+                self.diagnostic_vertices.as_ptr().cast(),STREAM_DRAW);
+            (gl.EnableVertexAttribArray)(0);
+            (gl.VertexAttribPointer)(0,2,FLOAT,0,8,std::ptr::null());
+            for &(rect,start,count) in &self.diagnostic_runs {
+                state::scissor(gl,rect,f.w,f.h,f.ow,f.oh);
+                (gl.DrawArrays)(TRIANGLES,start as i32,count as i32);
+            }
+            (gl.ReadPixels)(0,0,f.ow as i32,f.oh as i32,RGBA,UNSIGNED_BYTE,raw.as_mut_ptr().cast());
+            f.bind_back(gl);
+        }
+        write_diagnostic(f.ow,f.oh,frame,&scene,&raw,&history)
+    }
+
 
     pub(super) fn pending(&self) -> bool { !self.vertices.is_empty() }
 
@@ -263,6 +359,7 @@ impl ProjectedShadows {
         };
         // AA's conditional confirmation taps reach 3 native pixels.
         // Include one extra pixel for bilinear support at fractional scale.
+        self.diagnostic_record(rect);
         let guard_pad = if crate::scorched_shadow_trace::seam_enabled() { PAD+1 } else { PAD };
         let guard = [
             rect[0].saturating_sub(guard_pad), rect[1].saturating_sub(guard_pad),
@@ -380,6 +477,81 @@ impl ProjectedShadows {
     }
 }
 
+#[link(name="user32")]
+unsafe extern "system" {
+    fn GetAsyncKeyState(key: i32) -> i16;
+    fn GetForegroundWindow() -> crate::win32::HWND;
+}
+
+pub(super) fn diagnostic_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let enabled=std::env::var("SCORCHED_GLIDE_SHADOW_DUMP").as_deref()==Ok("1");
+        if enabled { crate::log::log!("SCORCHED_SHADOW_DUMP enabled=1 key=F12"); }
+        enabled
+    })
+}
+
+// RGB equality is the exact same history validity test used by the cap.
+// Magenta = final RGB differs from the last recorded shadow result.
+// Otherwise grayscale records accumulated coverage. Inverse compositing
+// is an estimate, subject to RGB8 quantization and same-colour overwrites.
+fn diagnostic_pixel(scene: &[u8], history: &[u8]) -> ([u8;3],[u8;3]) {
+    let c = history[3];
+    let actual = [scene[0],scene[1],scene[2]];
+    if c == 0 { return ([0;3],actual); }
+    if scene[..3] != history[..3] { return ([255,0,255],actual); }
+    let opacity = 0.72*f32::from(c)/255.;
+    let undo = |v:u8| ((f32::from(v)-6.*opacity)/(1.-opacity)).round().clamp(0.,255.) as u8;
+    ([c;3],[undo(actual[0]),undo(actual[1]),undo(actual[2])])
+}
+
+fn write_diagnostic(w:u32,h:u32,frame:u64,scene:&[u8],raw:&[u8],history:&[u8])
+        -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let dir = std::env::var_os("GLIDE_LOG").and_then(|p|
+        std::path::PathBuf::from(p).parent().map(std::path::Path::to_path_buf))
+        .unwrap_or(std::env::current_dir()?);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis();
+    let path=dir.join(format!("ScorchedShadow-{stamp}-{frame}.bmp"));
+    let file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    let mut out=std::io::BufWriter::new(file);
+    let row_bytes=(w as usize*6+3)&!3;
+    let image_bytes=(row_bytes*h as usize*2) as u32;
+    let mut hdr=[0u8;54];
+    hdr[..2].copy_from_slice(b"BM");
+    hdr[2..6].copy_from_slice(&(54+image_bytes).to_le_bytes());
+    hdr[10..14].copy_from_slice(&54u32.to_le_bytes());
+    hdr[14..18].copy_from_slice(&40u32.to_le_bytes());
+    hdr[18..22].copy_from_slice(&(w*2).to_le_bytes());
+    hdr[22..26].copy_from_slice(&(h*2).to_le_bytes());
+    hdr[26..28].copy_from_slice(&1u16.to_le_bytes());
+    hdr[28..30].copy_from_slice(&24u16.to_le_bytes());
+    hdr[34..38].copy_from_slice(&image_bytes.to_le_bytes());
+    out.write_all(&hdr)?;
+    let mut row=vec![0u8;row_bytes];
+    for panel in 0..2 {
+        // BMP and GL both use bottom-up row order.
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i=(y*w as usize+x)*4;
+                let (left,right)=if panel==0 {
+                    diagnostic_pixel(&scene[i..i+4],&history[i..i+4])
+                } else {
+                    ([scene[i],scene[i+1],scene[i+2]],[raw[i];3])
+                };
+                row[x*3..x*3+3].copy_from_slice(&[left[2],left[1],left[0]]);
+                let j=(w as usize+x)*3;
+                row[j..j+3].copy_from_slice(&[right[2],right[1],right[0]]);
+            }
+            out.write_all(&row)?;
+        }
+    }
+    out.flush()?;
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,6 +605,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn diagnostic_distinguishes_coverage_and_changed_pixels() {
+        assert_eq!(diagnostic_pixel(&[40,50,60,0],&[0,0,0,0]),([0;3],[40,50,60]));
+        assert_eq!(diagnostic_pixel(&[40,50,60,0],&[39,50,60,255]),([255,0,255],[40,50,60]));
+        let (cov,undo)=diagnostic_pixel(&[60,32,18,0],&[60,32,18,255]);
+        assert_eq!(cov,[255;3]);
+        assert!(undo[0]>190 && undo[1]>90 && undo[2]>45);
+    }
     #[test]
     fn padded_bounds_respect_clip() {
         let v = [100.,50.,120.,55.,140.,60.];
