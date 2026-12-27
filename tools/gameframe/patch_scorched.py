@@ -2057,7 +2057,7 @@ def apply_projected_shadow_patch() -> None:
             '            if crate::scorched_shadow_trace::visual_enabled() {',
             '''            if crate::scorched_shadow_trace::soft_enabled() {
                 crate::log::log!("SCORCHED_PROJECTED_SHADOWS enabled=1 mode={}",
-                    if crate::scorched_shadow_trace::fast_enabled() {"origin-fast"} else if crate::scorched_shadow_trace::cap_enabled() {"origin-cap"} else {"origin-soft"});
+                    if crate::scorched_shadow_trace::seam_enabled() {"origin-seam"} else if crate::scorched_shadow_trace::fast_enabled() {"origin-fast"} else if crate::scorched_shadow_trace::cap_enabled() {"origin-cap"} else {"origin-soft"});
             } else if crate::scorched_shadow_trace::visual_enabled() {''')
     replace("render/shaders.rs", "const SHADOW_FS: &str", r'''// V: opaque coverage at output resolution, then a soft RGB composite.
 const PROJECTED_VS: &str = r#"#version 130
@@ -2093,6 +2093,28 @@ void main() {
         return;
     }
     vec2 stepUV = 1.5 / uScreen;
+#ifdef SCORCHED_CLOSE_SEAMS
+    // Exact same 9 samples and tent weights as origin-fast/cap. Opposing
+    // pairs distinguish narrow interior cracks from an outside edge.
+    float nw = texture(uMask,uv+vec2(-1.0,-1.0)*stepUV).r;
+    float n  = texture(uMask,uv+vec2( 0.0,-1.0)*stepUV).r;
+    float ne = texture(uMask,uv+vec2( 1.0,-1.0)*stepUV).r;
+    float w  = texture(uMask,uv+vec2(-1.0, 0.0)*stepUV).r;
+    float c  = texture(uMask,uv).r;
+    float e  = texture(uMask,uv+vec2( 1.0, 0.0)*stepUV).r;
+    float sw = texture(uMask,uv+vec2(-1.0, 1.0)*stepUV).r;
+    float s  = texture(uMask,uv+vec2( 0.0, 1.0)*stepUV).r;
+    float se = texture(uMask,uv+vec2( 1.0, 1.0)*stepUV).r;
+    float cov = nw+ne+sw+se+2.0*(n+w+e+s)+4.0*c;
+    float a0 = min(nw,se), a1 = min(n,s), a2 = min(ne,sw), a3 = min(w,e);
+    // Second smallest support = at least three enclosed directions.
+    float support = min(max(min(a0,a1),min(a2,a3)),
+                        min(max(a0,a1),max(a2,a3)));
+    // Continuous correction: do not switch on object size or distance.
+    // Preserve the outer fade; only strong multi-directional enclosure
+    // can lift existing filtered coverage. Native alpha is untouched.
+    cov = max(cov, 16.0*support*smoothstep(0.75,1.0,support));
+#else
     float cov = 0.0;
     for (int j=-1; j<=1; ++j) {
         for (int i=-1; i<=1; ++i) {
@@ -2100,6 +2122,7 @@ void main() {
             cov += weight * texture(uMask, uv + vec2(float(i),float(j))*stepUV).r;
         }
     }
+#endif
     const vec3 shadow = vec3(6.0/255.0);
     cov /= 16.0;
     if (uAlphaOnly == 2) {
@@ -2144,6 +2167,28 @@ void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec2 uv = gl_FragCoord.xy / uOutput;
     vec2 stepUV = 1.5 / uScreen;
+#ifdef SCORCHED_CLOSE_SEAMS
+    // Exact same 9 samples and tent weights as origin-fast/cap. Opposing
+    // pairs distinguish narrow interior cracks from an outside edge.
+    float nw = texture(uMask,uv+vec2(-1.0,-1.0)*stepUV).r;
+    float n  = texture(uMask,uv+vec2( 0.0,-1.0)*stepUV).r;
+    float ne = texture(uMask,uv+vec2( 1.0,-1.0)*stepUV).r;
+    float w  = texture(uMask,uv+vec2(-1.0, 0.0)*stepUV).r;
+    float c  = texture(uMask,uv).r;
+    float e  = texture(uMask,uv+vec2( 1.0, 0.0)*stepUV).r;
+    float sw = texture(uMask,uv+vec2(-1.0, 1.0)*stepUV).r;
+    float s  = texture(uMask,uv+vec2( 0.0, 1.0)*stepUV).r;
+    float se = texture(uMask,uv+vec2( 1.0, 1.0)*stepUV).r;
+    float cov = nw+ne+sw+se+2.0*(n+w+e+s)+4.0*c;
+    float a0 = min(nw,se), a1 = min(n,s), a2 = min(ne,sw), a3 = min(w,e);
+    // Second smallest support = at least three enclosed directions.
+    float support = min(max(min(a0,a1),min(a2,a3)),
+                        min(max(a0,a1),max(a2,a3)));
+    // Continuous correction: do not switch on object size or distance.
+    // Preserve the outer fade; only strong multi-directional enclosure
+    // can lift existing filtered coverage. Native alpha is untouched.
+    cov = max(cov, 16.0*support*smoothstep(0.75,1.0,support));
+#else
     float cov = 0.0;
     for (int j=-1; j<=1; ++j) {
         for (int i=-1; i<=1; ++i) {
@@ -2151,6 +2196,7 @@ void main() {
             cov += weight * texture(uMask, uv + vec2(float(i),float(j))*stepUV).r;
         }
     }
+#endif
     vec4 current = texelFetch(uScene, pixel, 0);
     vec4 prior = texelFetch(uHistory, pixel, 0);
     bool same = all(lessThan(abs(current.rgb-prior.rgb), vec3(0.5/255.0)));
@@ -2167,13 +2213,21 @@ void main() {
 }
 "#;
 
+fn projected_seam_source(src: &str) -> std::borrow::Cow<'_, str> {
+    if !crate::scorched_shadow_trace::seam_enabled() {
+        return std::borrow::Cow::Borrowed(src);
+    }
+    let (version, body) = src.split_once('\n').expect("projected GLSL version");
+    std::borrow::Cow::Owned(format!("{version}\n#define SCORCHED_CLOSE_SEAMS 1\n{body}"))
+}
+
 const SHADOW_FS: &str''')
     replace("render/shaders.rs", "    pub shadow: Option<Program>,",
             "    pub shadow: Option<Program>,\n    pub projected: Option<(Program, Program)>,\n    pub projected_fast: Option<Program>,")
     replace("render/shaders.rs", "        Ok(Programs {\n            shadow,",
             '''        let projected = if crate::scorched_shadow_trace::soft_enabled() {
             match (program(gl, PROJECTED_VS, PROJECTED_FS, &[c"aXY"]),
-                program(gl, QUAD_VS, PROJECTED_COMPOSITE_FS, &[])) {
+                program(gl, QUAD_VS, &projected_seam_source(PROJECTED_COMPOSITE_FS), &[])) {
                 (Ok(mask), Ok(composite)) => Some((
                     with_uniforms(gl, mask, &["uScreen"]),
                     with_uniforms(gl, composite, &["uRect","uScreen","uOutput","uMask","uAlphaOnly","uScene","uHistory"]))),
@@ -2185,7 +2239,7 @@ const SHADOW_FS: &str''')
         } else { None };
         let projected_fast = if crate::scorched_shadow_trace::fast_enabled() &&
             super::scorched_projected_shadows::fast_api(gl).is_some() {
-            match program(gl, PROJECTED_FAST_VS, PROJECTED_FAST_FS, &[]) {
+            match program(gl, PROJECTED_FAST_VS, &projected_seam_source(PROJECTED_FAST_FS), &[]) {
                 Ok(id) => Some(with_uniforms(gl,id,&["uScreen","uOutput","uMask","uScene","uHistory","uAlphaWrite"])),
                 Err(e) => {
                     crate::log::log!("SCORCHED_PROJECTED_SHADOWS fast-unavailable=shader fallback=origin-cap: {e}");

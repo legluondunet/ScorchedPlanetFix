@@ -1174,3 +1174,46 @@ For the matching baseline, remove SCORCHED_GLIDE_LFB_WRITEWATCH
 and restart without changing other settings. Check the HUD, radar,
 effects, save thumbnails and the same large-shadow gameplay area.
 Do not merge until validated.
+
+### Test AA: narrow bright seams in the mothership's shadow
+
+Z measured 58.84 FPS in mission (58.90 excluding the initial transition
+window, minimum 58.4 thereafter). LFB capture time averaged 2.29 ms
+versus 8.55 ms in Y. The tester reports only the remaining fine lines in
+the large mothership shadow; the screenshot shows light interior seams.
+The precise cause is not yet proven: narrow gaps in the projected mask
+are a plausible explanation, distinct from X's excessive overlap.
+
+Opt-in `origin-seam` retains origin-fast's verified silhouettes, caps,
+72% opacity, 1.5-native-pixel penumbra, draw order, and raw native-alpha
+writes. The same nine mask samples already used for filtered coverage
+also estimate directional enclosure. Three of four opposite pairs
+must have strong coverage before the filter lifts under-coverage;
+continuous support avoids distance/size thresholds. The GL 4.5 fast
+and portable cap shaders use the same test. No additional texture
+samples or GPU passes, no change to LFB, VSync or simulation.
+This is a local approximation, not reconstruction of geometry:
+wider openings, seams between separate runs, and lines caused by the
+terrain itself are not guaranteed to be repaired. Small real enclosed
+gaps may be softened as well.
+
+Local synthetic EGL/Mesa checks compiled and linked both baseline and
+seam versions of both shaders. The portable composite filled one-output-
+pixel horizontal, vertical and diagonal gaps in a 2x-scale mask;
+straight axial boundaries, wide gaps, entirely clear and entirely
+covered masks matched the old shader. Real Windows/Wine FPS and
+mothership rendering still require validation. Rust unit tests also
+cover the directional support rule.
+
+Keep Z settings:
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-seam"
+$env:SCORCHED_GLIDE_LFB_WRITEWATCH = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+For A/B, use origin-fast (Z) with all other settings unchanged and
+restart. Check the mothership's shadow at multiple viewpoints, small
+bird/building shadows, slope behaviour, FPS. Do not merge before
+validation.

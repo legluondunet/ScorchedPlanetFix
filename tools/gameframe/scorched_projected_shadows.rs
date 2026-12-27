@@ -399,6 +399,37 @@ mod tests {
         let overwritten = apply_cap(0.4,1.,1.,false);
         assert_eq!(overwritten,apply_cap(0.4,0.,1.,false));
     }
+    // Mirror AA's nine samples and directional support. GLSL integration
+    // is also checked with synthetic masks in the local OpenGL test.
+    fn seam_coverage(m: [f32;9]) -> (f32,f32) {
+        let c = (m[0]+m[2]+m[6]+m[8]+2.*(m[1]+m[3]+m[5]+m[7])+4.*m[4])/16.;
+        let [a,b,d,e] = [m[0].min(m[8]),m[1].min(m[7]),m[2].min(m[6]),m[3].min(m[5])];
+        let support = a.min(b).max(d.min(e)).min(a.max(b).min(d.max(e)));
+        let t = ((support-0.75)/0.25).clamp(0.,1.);
+        (c,c.max(support*t*t*(3.-2.*t)))
+    }
+    #[test]
+    fn seam_fills_narrow_lines_but_not_open_edges() {
+        for mask in [
+            [1.,0.,1.,1.,0.,1.,1.,0.,1.],
+            [1.,1.,1.,0.,0.,0.,1.,1.,1.],
+            [0.,1.,1.,1.,0.,1.,1.,1.,0.],
+        ] {
+            let (before,after) = seam_coverage(mask);
+            assert!(before < 1.);
+            assert_eq!(after,1.);
+        }
+        for mask in [
+            [0.;9], [1.;9],
+            [0.,1.,1.,0.,1.,1.,0.,1.,1.],
+            [0.,0.,0.,0.,1.,1.,0.,1.,1.],
+            [1.,0.,0.,1.,0.,0.,1.,0.,0.],
+        ] {
+            let (before,after) = seam_coverage(mask);
+            assert_eq!(after,before);
+        }
+    }
+
     #[test]
     fn padded_bounds_respect_clip() {
         let v = [100.,50.,120.,55.,140.,60.];
