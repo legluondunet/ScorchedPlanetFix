@@ -1189,9 +1189,13 @@ Opt-in `origin-seam` retains origin-fast's verified silhouettes, caps,
 writes. The same nine mask samples already used for filtered coverage
 also estimate directional enclosure. Three of four opposite pairs
 must have strong coverage before the filter lifts under-coverage;
-continuous support avoids distance/size thresholds. The GL 4.5 fast
-and portable cap shaders use the same test. No additional texture
-samples or GPU passes, no change to LFB, VSync or simulation.
+continuous support avoids distance/size thresholds. At a covered crack
+shoulder, conditionally sample beyond deficient tent taps to avoid
+leaving a second line beside the original seam. The GL 4.5 fast and
+portable cap shaders share this test. No additional GPU passes; fully
+covered and entirely empty pixels need no extra samples. The cost of
+conditional seam/edge confirmation reads must be measured in game.
+No change to LFB, VSync or simulation.
 This is a local approximation, not reconstruction of geometry:
 wider openings, seams between separate runs, and lines caused by the
 terrain itself are not guaranteed to be repaired. Small real enclosed
@@ -1201,8 +1205,11 @@ Local synthetic EGL/Mesa checks compiled and linked both baseline and
 seam versions of both shaders. The portable composite filled one-output-
 pixel horizontal, vertical and diagonal gaps in a 2x-scale mask;
 straight axial boundaries, wide gaps, entirely clear and entirely
-covered masks matched the old shader. Real Windows/Wine FPS and
-mothership rendering still require validation. Rust unit tests also
+covered masks matched the old shader. The actual GL 4.5 MRT shader
+also resolved the narrow seam and its shoulder to the interior colour
+with unchanged native alpha and exterior colour in a synthetic
+separate-input test. Real Windows/Wine FPS and mothership rendering
+still require validation. Rust unit tests also
 cover the directional support rule.
 
 Keep Z settings:

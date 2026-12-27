@@ -261,9 +261,12 @@ impl ProjectedShadows {
             self.vertices.clear();
             return;
         };
+        // AA's conditional confirmation taps reach 3 native pixels.
+        // Include one extra pixel for bilinear support at fractional scale.
+        let guard_pad = if crate::scorched_shadow_trace::seam_enabled() { PAD+1 } else { PAD };
         let guard = [
-            rect[0].saturating_sub(PAD), rect[1].saturating_sub(PAD),
-            rect[2].saturating_add(PAD).min(f.w), rect[3].saturating_add(PAD).min(f.h),
+            rect[0].saturating_sub(guard_pad), rect[1].saturating_sub(guard_pad),
+            rect[2].saturating_add(guard_pad).min(f.w), rect[3].saturating_add(guard_pad).min(f.h),
         ];
         unsafe {
             (gl.BindFramebuffer)(FRAMEBUFFER, self.fbo);

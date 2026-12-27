@@ -2080,6 +2080,16 @@ uniform vec2 uScreen;
 uniform vec2 uOutput;
 uniform int uAlphaOnly;
 out vec4 oColor;
+#ifdef SCORCHED_CLOSE_SEAMS
+// A missing outer tap can be a narrow seam OR the real silhouette edge.
+// Confirm coverage just beyond it before replacing that tap. No extra
+// sample for fully covered taps, or where the opposite side is open.
+float seam_tap(vec2 uv, vec2 offset, float tap, float opposite) {
+    if (tap >= 0.999 || opposite <= 0.75) return tap;
+    float support = min(opposite,texture(uMask,uv+2.0*offset).r);
+    return max(tap,support*smoothstep(0.75,1.0,support));
+}
+#endif
 void main() {
     vec2 uv = gl_FragCoord.xy / uOutput;
     ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -2114,6 +2124,20 @@ void main() {
     // Preserve the outer fade; only strong multi-directional enclosure
     // can lift existing filtered coverage. Native alpha is untouched.
     cov = max(cov, 16.0*support*smoothstep(0.75,1.0,support));
+    // At either shoulder of a crack, the centre is covered but a
+    // filter tap lies on the gap. Recover the tent contribution only
+    // if the sample beyond that missing tap is covered too.
+    if (c >= 0.999 && cov < 15.999) {
+        float fnw=seam_tap(uv,vec2(-1.0,-1.0)*stepUV,nw,se);
+        float fn0=seam_tap(uv,vec2( 0.0,-1.0)*stepUV,n,s);
+        float fne=seam_tap(uv,vec2( 1.0,-1.0)*stepUV,ne,sw);
+        float fw =seam_tap(uv,vec2(-1.0, 0.0)*stepUV,w,e);
+        float fe =seam_tap(uv,vec2( 1.0, 0.0)*stepUV,e,w);
+        float fsw=seam_tap(uv,vec2(-1.0, 1.0)*stepUV,sw,ne);
+        float fs0=seam_tap(uv,vec2( 0.0, 1.0)*stepUV,s,n);
+        float fse=seam_tap(uv,vec2( 1.0, 1.0)*stepUV,se,nw);
+        cov = max(cov,fnw+fne+fsw+fse+2.0*(fn0+fw+fe+fs0)+4.0*c);
+    }
 #else
     float cov = 0.0;
     for (int j=-1; j<=1; ++j) {
@@ -2163,6 +2187,16 @@ uniform vec2 uOutput;
 uniform int uAlphaWrite;
 layout(location=0) out vec4 oScene;
 layout(location=1) out vec4 oHistory;
+#ifdef SCORCHED_CLOSE_SEAMS
+// A missing outer tap can be a narrow seam OR the real silhouette edge.
+// Confirm coverage just beyond it before replacing that tap. No extra
+// sample for fully covered taps, or where the opposite side is open.
+float seam_tap(vec2 uv, vec2 offset, float tap, float opposite) {
+    if (tap >= 0.999 || opposite <= 0.75) return tap;
+    float support = min(opposite,texture(uMask,uv+2.0*offset).r);
+    return max(tap,support*smoothstep(0.75,1.0,support));
+}
+#endif
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec2 uv = gl_FragCoord.xy / uOutput;
@@ -2188,6 +2222,20 @@ void main() {
     // Preserve the outer fade; only strong multi-directional enclosure
     // can lift existing filtered coverage. Native alpha is untouched.
     cov = max(cov, 16.0*support*smoothstep(0.75,1.0,support));
+    // At either shoulder of a crack, the centre is covered but a
+    // filter tap lies on the gap. Recover the tent contribution only
+    // if the sample beyond that missing tap is covered too.
+    if (c >= 0.999 && cov < 15.999) {
+        float fnw=seam_tap(uv,vec2(-1.0,-1.0)*stepUV,nw,se);
+        float fn0=seam_tap(uv,vec2( 0.0,-1.0)*stepUV,n,s);
+        float fne=seam_tap(uv,vec2( 1.0,-1.0)*stepUV,ne,sw);
+        float fw =seam_tap(uv,vec2(-1.0, 0.0)*stepUV,w,e);
+        float fe =seam_tap(uv,vec2( 1.0, 0.0)*stepUV,e,w);
+        float fsw=seam_tap(uv,vec2(-1.0, 1.0)*stepUV,sw,ne);
+        float fs0=seam_tap(uv,vec2( 0.0, 1.0)*stepUV,s,n);
+        float fse=seam_tap(uv,vec2( 1.0, 1.0)*stepUV,se,nw);
+        cov = max(cov,fnw+fne+fsw+fse+2.0*(fn0+fw+fe+fs0)+4.0*c);
+    }
 #else
     float cov = 0.0;
     for (int j=-1; j<=1; ++j) {
