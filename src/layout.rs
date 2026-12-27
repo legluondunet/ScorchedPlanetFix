@@ -25,6 +25,8 @@ ShowFPS=0\r\n\
 [3DFX]\r\n\
 ; Experimental distant fog and horizon enhancement; 0=original, 1=enabled\r\n\
 EnhancedAtmosphere=0\r\n\
+; Vertical synchronization (3DFX only); 0=off, 1=on (default)\r\n\
+VSync=1\r\n\
 \r\n\
 [Matrox]\r\n\
 ; Ordered dithering: 0=off (default), 1=allow game-requested dither\r\n\

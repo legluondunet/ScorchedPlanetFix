@@ -1030,3 +1030,23 @@ $env:SCORCHED_PHYSICS_PROBE = "1"
 Check density, softened outer contours, movement, flicker, overlapping
 shadows, horizon and FPS. No other editions are enabled until their native
 call signatures are separately verified. Do not merge before runtime validation.
+
+
+### Test W: retain V projected shadows, request vertical synchronization
+
+V confirmed the desired shadow appearance with 58.66 mission-window FPS
+(58.65 for U). Retain the same provenance, mask, opacity and penumbra
+unchanged. Test W adds only the INI setting `[3DFX] VSync=1` (default,
+automatically migrated; set 0 to disable). The launcher passes it to the
+Glide wrapper, which requests WGL swap interval 1 or 0 after creating
+the current context and when moving it onto the game's window. Missing
+extension or a rejected request is non-fatal. The log records requested
+interval, setter result and reported interval if available. Driver
+overrides may take precedence. No changes to the game-thread limiter,
+physics, atmosphere, shadow shaders or Matrox path. Wait for in-game
+validation before merging.
+
+Repeat V's PowerShell environment, with Log=1, FPSLimit=60,
+EnhancedAtmosphere=1, ShowFPS=1 and VSync=1. Compare tearing, frame
+rate, controller response, navigation of slopes, bird behavior
+and shadow flicker with V. If needed, repeat at VSync=0 after a restart.

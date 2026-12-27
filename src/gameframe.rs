@@ -281,6 +281,7 @@ fn configure_process_impl(command:&mut Command,game:&Path,session_id:&str,check_
     command.env("SCORCHED_SHOW_FPS",if configured.show_fps{"1"}else{"0"});
     // INI is authoritative, even if an old environment variable was inherited.
     command.env("SCORCHED_GLIDE_ENHANCED_ATMOSPHERE",if configured.enhanced_3dfx_atmosphere{"1"}else{"0"});
+    command.env("SCORCHED_GLIDE_VSYNC",if configured.vsync_3dfx{"1"}else{"0"});
     // Carry the launcher identity into the 32-bit renderer. Do not hardcode
     // the GameFrame source commit or an old release version as the UI identity.
     command.env("SCORCHED_FIX_SIGNATURE",format!(
@@ -303,7 +304,7 @@ fn configure_process_impl(command:&mut Command,game:&Path,session_id:&str,check_
     }
     let prior=std::env::var("WINEDLLOVERRIDES").unwrap_or_default();
     command.env("WINEDLLOVERRIDES",format!("glide=n;{prior}"));
-    log(&format!("GAMEFRAME: backend=OpenGL, API=Glide 2.11, original=640x480, desktop={dw}x{dh} unchanged, 4:3 content={cw}x{ch} centered, one borderless native game HWND, cap={}fps (0=unlimited), EnhancedAtmosphere={}, override=glide=n", configured.fps_limit, configured.enhanced_3dfx_atmosphere as u8));
+    log(&format!("GAMEFRAME: backend=OpenGL, API=Glide 2.11, original=640x480, desktop={dw}x{dh} unchanged, 4:3 content={cw}x{ch} centered, one borderless native game HWND, cap={}fps (0=unlimited), EnhancedAtmosphere={}, VSync={}, override=glide=n", configured.fps_limit, configured.enhanced_3dfx_atmosphere as u8, configured.vsync_3dfx as u8));
     Ok(())
 }
 
@@ -342,6 +343,25 @@ mod tests{
             && value==Some(std::ffi::OsStr::new("ci-unchecked-42"))));
         assert!(!game.exists(),"unchecked mode must not create game directory");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn vsync_is_controlled_by_ini_and_defaults_on(){
+        let root=fixture();
+        let game=root.join("game");
+        let ini=root.join("ScorchedPlanetFix.ini");
+        let mut command=Command::new(game.join("spvoodoo.exe"));
+        for (contents, expected) in [(None,"1"),(Some("[3DFX]\nVSync=0\n"),"0"),
+                                    (Some("[Graphics]\nVSync=0\nFPSLimit=45\n"),"1"),
+                                    (Some("[3DFX]\nVSync=1\n"),"1")] {
+            if let Some(contents)=contents{fs::write(&ini,contents).unwrap();}
+            // Inherited/previous values must not supersede the INI.
+            command.env("SCORCHED_GLIDE_VSYNC",if expected=="1"{"0"}else{"1"});
+            configure_process_unchecked(&mut command,&game,"vsync-test",|_|{}).unwrap();
+            assert!(command.get_envs().any(|(key,value)|key=="SCORCHED_GLIDE_VSYNC"
+                && value==Some(std::ffi::OsStr::new(expected))));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

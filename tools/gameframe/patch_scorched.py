@@ -1874,6 +1874,7 @@ fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
     apply_shadow_trace_patch()
     apply_shadow_origin_visual_patch()
     apply_projected_shadow_patch()
+    apply_vsync_patch()
 
     print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
@@ -2152,6 +2153,48 @@ const SHADOW_FS: &str''')
             unsafe { self.flush_projected() };
         }
         use Cmd::*;''')
+
+def apply_vsync_patch() -> None:
+    # The swap interval belongs to the presentation drawable, not the
+    # game-thread limiter. Set it only after the actual WGL context is current,
+    # including the handoff from the early startup window to the game HWND.
+    replace("window.rs",
+            "/// An OpenGL context on the window's device context, made current on this thread.",
+            r"""/// Apply the requested swap interval on this render thread's current drawable.
+pub fn configure_scorched_vsync() {
+    let requested = if std::env::var("SCORCHED_GLIDE_VSYNC").as_deref() == Ok("0") { 0 } else { 1 };
+    unsafe {
+        // WGL can return null or the sentinel addresses 1, 2, 3, -1
+        // when an extension is not supported.
+        let setter = wglGetProcAddress(c"wglSwapIntervalEXT".as_ptr().cast());
+        if (setter as usize) < 4 || setter as isize == -1 {
+            log!("SCORCHED_VSYNC requested={requested} applied=false reason=extension-unavailable");
+            return;
+        }
+        let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(setter);
+        let applied = set(requested) != 0;
+        let getter = wglGetProcAddress(c"wglGetSwapIntervalEXT".as_ptr().cast());
+        let reported = if (getter as usize) < 4 || getter as isize == -1 {
+            None
+        } else {
+            let get: unsafe extern "system" fn() -> i32 = std::mem::transmute(getter);
+            Some(get())
+        };
+        // Failure is non-fatal: retain whatever interval the driver supplies.
+        // A successful request is not a guarantee against driver overrides.
+        log!("SCORCHED_VSYNC requested={requested} applied={applied} reported={reported:?}");
+    }
+}
+
+/// An OpenGL context on the window's device context, made current on this thread.""")
+    replace("render/mod.rs",
+            "                    (g.dc, g.hwnd) = (dc, hwnd);",
+            """                    (g.dc, g.hwnd) = (dc, hwnd);
+                    crate::window::configure_scorched_vsync();""")
+    replace("render/mod.rs",
+            "            let dc = crate::window::context(hwnd)?;",
+            """            let dc = crate::window::context(hwnd)?;
+            crate::window::configure_scorched_vsync();""")
 
 
 if __name__ == "__main__":

@@ -99,6 +99,22 @@ or an external overlay. Existing INIs receive the missing option with
 the default 0 without resetting user settings. Both presentation paths
 draw the label without altering game pixels or the diagnostic captures.
 
+### 3DFX vertical synchronization
+
+```ini
+[3DFX]
+VSync=1
+```
+
+Set `VSync=0` to disable vertical synchronization; restart to apply the
+option. The 3DFX OpenGL wrapper requests the corresponding swap interval
+on its presentation window. If the driver does not support swap control,
+the renderer keeps its native presentation behavior. Driver overrides
+may also take precedence. This option is separate from the game's
+`[Graphics] FPSLimit`, and does not apply to Matrox. Synchronization may
+affect the achieved frame rate and input latency. Existing INIs receive
+the missing option automatically (default 1).
+
 ### Optional 3DFX atmosphere enhancement
 
 In the root `ScorchedPlanetFix.ini`:
