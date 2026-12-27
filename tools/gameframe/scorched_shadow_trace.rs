@@ -1,10 +1,14 @@
-// Test T: bounded, read-only provenance of the Q/R candidate geometry.
+// Tests T/U: bounded provenance and opt-in RGB-only origin markers.
 // No changes to vertices, render state, command order, or simulation.
 use crate::{api::shadow::Shadow, cmd::Vertex, consts::*};
 use std::cell::RefCell;
 use std::sync::OnceLock;
 use std::ffi::c_void;
 
+pub fn visual_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| matches!(std::env::var("SCORCHED_GLIDE_SHADOW_ORIGINS").as_deref(), Ok("1")))
+}
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRACE").as_deref(), Ok("1")))
@@ -154,6 +158,7 @@ struct Frame {
     ordinal: u32,
     overflow: u32,
     samples: Vec<Sample>,
+    marker_counts: [u64; 4],
 }
 thread_local! { static FRAME: RefCell<Frame> = RefCell::new(Frame::default()); }
 
@@ -165,10 +170,10 @@ impl Drop for Scope {
     }
 }
 pub fn enter(addr: usize, entry_stack: usize, api: &'static str) -> Scope {
-    if !enabled() { return Scope(false); }
+    if !enabled() && !visual_enabled() { return Scope(false); }
     FRAME.with(|f| {
         let mut f = f.borrow_mut();
-        if !f.active || f.caller.is_some() { return Scope(false); }
+        if (!f.active && !visual_enabled()) || f.caller.is_some() { return Scope(false); }
         f.caller = Some(Caller {addr, api});
         f.entry_stack = entry_stack;
         Scope(true)
@@ -181,6 +186,68 @@ fn candidate(s: &Shadow) -> bool {
         && s.cc == [1, 0, 1, 2, 0] && s.color_mask[0] != 0
         && s.render_buffer == BUFFER_BACK
         && s.ac[3] != OTHER_TEXTURE && !matches!(s.ac[1], FACTOR_TEXTURE_ALPHA | 0xc)
+}
+fn origin_game_base() -> Option<usize> {
+    static BASE: OnceLock<Option<usize>> = OnceLock::new();
+    *BASE.get_or_init(|| {
+        let base = unsafe { GetModuleHandleA(std::ptr::null()) } as usize;
+        if base == 0 { return None; }
+        // Confirm the observed sites against the retail EN/ES/IT executable.
+        // On other editions, leave the original scene entirely unchanged.
+        let verified = read_bytes::<10>(base+0x7f5f4) ==
+            Some([0x50,0x55,0xff,0xd6,0x5d,0x5f,0x5e,0x5b,0xc2,0x04])
+            && read_bytes::<12>(base+0x9f3f4) ==
+            Some([0x56,0x55,0xff,0x15,0xa8,0xbd,0x4b,0x00,0x8b,0xc6,0x5d,0x5f])
+            && read_bytes::<10>(base+0xa1a36) ==
+            Some([0xff,0x54,0x9d,0x54,0x33,0xc0,0x5d,0x5b,0xc2,0x08]);
+        crate::log::log!("SCORCHED_SHADOW_ORIGINS game_base=0x{:08X} verified={} edition=en-es-it",
+            base, verified);
+        verified.then_some(base)
+    })
+}
+fn classify_origin(rva: usize, fields: (u32,u32)) -> i32 {
+    match (rva, fields) {
+        (0x7f5f8 | 0x9f3fc, (255,0)) => 1,
+        (0x9f3fc, (49419263,0)) => 2,
+        (0xa1a3a, (255,1052688)) => 3,
+        _ => 0,
+    }
+}
+// Test U: identify the material before commands leave the live game thread.
+// Never use the process-specific pointer values as persistent identifiers.
+// The original candidate predicate, checked module signatures and exact
+// observed fields are required; unknown combinations fall back to native.
+pub fn origin_marker(s: &Shadow) -> i32 {
+    if !visual_enabled() || !candidate(s) || crate::scorched_pad::visual_phase() != 2 {
+        return 0;
+    }
+    FRAME.with(|f| {
+        let mut f = f.borrow_mut();
+        let marker = (|| {
+            let base = origin_game_base()?;
+            let origin = native_origin(f.caller?, f.entry_stack);
+            let rva = origin.parent.checked_sub(base)?;
+            if !matches!(rva, 0x7f5f8 | 0x9f3fc | 0xa1a3a) { return None; }
+            let words = read_bytes::<12>(origin.material)?;
+            Some(classify_origin(rva, (u32_at(&words,4), u32_at(&words,8))))
+        })().unwrap_or(0);
+        f.marker_counts[marker as usize] += 1;
+        marker
+    })
+}
+#[cfg(test)]
+mod origin_tests {
+    use super::classify_origin;
+    #[test]
+    fn exact_origin_and_material_required() {
+        assert_eq!(classify_origin(0x7f5f8,(255,0)),1);
+        assert_eq!(classify_origin(0x9f3fc,(255,0)),1);
+        assert_eq!(classify_origin(0x9f3fc,(49419263,0)),2);
+        assert_eq!(classify_origin(0xa1a3a,(255,1052688)),3);
+        assert_eq!(classify_origin(0xa1a3a,(255,0)),0);
+        assert_eq!(classify_origin(0x7f5f8,(49419263,0)),0);
+        assert_eq!(classify_origin(0x7f5f9,(255,0)),0);
+    }
 }
 pub fn observe(s: &Shadow, t: &[Vertex; 3]) {
     if !enabled() || !candidate(s) { return; }
@@ -206,7 +273,7 @@ pub fn observe(s: &Shadow, t: &[Vertex; 3]) {
 // At the game-thread swap, print one compact summary per sampled frame.
 // All other frames run without collection. Sample one in 60 swaps, not per draw.
 pub fn frame_end() {
-    if !enabled() { return; }
+    if !enabled() && !visual_enabled() { return; }
     FRAME.with(|f| {
         let mut f = f.borrow_mut();
         if f.active {
@@ -228,6 +295,13 @@ pub fn frame_end() {
             f.overflow = 0;
         }
         f.count += 1;
-        f.active = f.count % 60 == 0 && crate::scorched_pad::visual_phase() == 2;
+        if visual_enabled() && f.count % 60 == 0 {
+            if f.marker_counts.iter().any(|&n| n != 0) {
+                crate::log::log!("SCORCHED_SHADOW_ORIGINS frame={} native={} red={} cyan={} yellow={}",
+                    f.count, f.marker_counts[0], f.marker_counts[1], f.marker_counts[2], f.marker_counts[3]);
+            }
+            f.marker_counts = [0; 4];
+        }
+        f.active = enabled() && f.count % 60 == 0 && crate::scorched_pad::visual_phase() == 2;
     });
 }

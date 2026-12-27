@@ -1281,7 +1281,7 @@ impl ScorchedMenuProbe {
     fn record(&mut self, cmd: &Cmd) {
         if !self.enabled { return; }
         match cmd {
-            Cmd::Triangle(_) | Cmd::Line(_) | Cmd::Point(_) => self.current[0]+=1,
+            Cmd::Triangle(_) | Cmd::ScorchedOriginTriangle(_, _) | Cmd::Line(_) | Cmd::Point(_) => self.current[0]+=1,
             Cmd::Lfb(_) => self.current[1]+=1,
             Cmd::Clear { .. } => self.current[2]+=1,
             Cmd::Swap => {
@@ -1872,6 +1872,7 @@ fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
                 crate::scorched_lfb_scan::scan16(buf, STRIDE, w as usize, h as usize, mark16),
                 |x, y| Some(buf[y * STRIDE + x] as u32).filter(|v| *v != mark16 as u32))""")
     apply_shadow_trace_patch()
+    apply_shadow_origin_visual_patch()
 
     print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
@@ -1946,6 +1947,72 @@ def apply_shadow_trace_patch() -> None:
     if seen != names:
         raise RuntimeError(f"Pin mismatch shadow provenance calls: {names-seen}")
     path.write_text(src, encoding="utf-8")
+
+def apply_shadow_origin_visual_patch() -> None:
+    # U: transport provenance as a distinct draw command, not mutable global
+    # state or fabricated vertex attributes. Only RGB is changed after fog.
+    replace("cmd.rs", "    Triangle([Vertex; 3]),",
+            "    Triangle([Vertex; 3]),\n    ScorchedOriginTriangle([Vertex; 3], i32),")
+    replace("api/draw.rs", "    push(Cmd::Triangle(t.map(|v| prepare(v, s))));",
+            """    let marker = crate::scorched_shadow_trace::origin_marker(s);
+    let vertices = t.map(|v| prepare(v, s));
+    if marker != 0 {
+        push(Cmd::ScorchedOriginTriangle(vertices, marker));
+    } else {
+        push(Cmd::Triangle(vertices));
+    }""")
+    # Keep old near-distance and expensive mask trials disabled for U.
+    replace("render/state.rs", "if crate::scorched_shadow_trace::enabled() {",
+            "if crate::scorched_shadow_trace::enabled() || crate::scorched_shadow_trace::visual_enabled() {")
+    replace("render/state.rs",
+            '            crate::log::log!("SCORCHED_SHADOW_TRACE enabled=1 mode=native sample_swaps=60 provenance=renderware-parent");',
+            '''            if crate::scorched_shadow_trace::visual_enabled() {
+                crate::log::log!("SCORCHED_SHADOW_ORIGINS enabled=1 mode=rgb-markers");
+            } else {
+                crate::log::log!("SCORCHED_SHADOW_TRACE enabled=1 mode=native sample_swaps=60 provenance=renderware-parent");
+            }''')
+    replace("render/shaders.rs",
+            "uniform int uScorchedShadowTrial;",
+            "uniform int uScorchedOrigin;\nuniform int uScorchedShadowTrial;")
+    replace("render/shaders.rs", "    oColor = vec4(c, a);",
+            """    if (uScorchedOrigin == 1) c = vec3(1.0, 0.0, 0.0);
+    else if (uScorchedOrigin == 2) c = vec3(0.0, 1.0, 1.0);
+    else if (uScorchedOrigin == 3) c = vec3(1.0, 1.0, 0.0);
+    oColor = vec4(c, a);""")
+    replace("render/shaders.rs", '"uScorchedAtmosphere", "uScorchedShadowTrial",',
+            '"uScorchedAtmosphere", "uScorchedShadowTrial", "uScorchedOrigin",')
+    replace("render/mod.rs", "    prim: u32,\n    failed: bool,",
+            "    prim: u32,\n    scorched_origin: i32,\n    failed: bool,")
+    replace("render/mod.rs", "        prim: TRIANGLES,\n        failed: false,",
+            "        prim: TRIANGLES,\n        scorched_origin: 0,\n        failed: false,")
+    # All render-command classification switches must treat the tagged
+    # triangle as an ordinary primitive, including frame-clear telemetry.
+    path = ROOT / "render/mod.rs"
+    src = path.read_text(encoding="utf-8")
+    before = "Cmd::Triangle(_) | Cmd::Line(_)"
+    if src.count(before) != 2:
+        raise RuntimeError("Pin mismatch origin primitive classification")
+    src = src.replace(before, "Cmd::Triangle(_) | Cmd::ScorchedOriginTriangle(_, _) | Cmd::Line(_)")
+    path.write_text(src, encoding="utf-8")
+    replace("render/mod.rs", "matches!(c, Triangle(_) | Line(_) | Point(_))",
+            "matches!(c, Triangle(_) | ScorchedOriginTriangle(_, _) | Line(_) | Point(_))")
+    replace("render/mod.rs", "            Triangle(v) => unsafe { self.vertices(TRIANGLES, &v) },",
+            """            Triangle(v) => unsafe { self.vertices(TRIANGLES, &v, 0) },
+            ScorchedOriginTriangle(v, marker) => unsafe { self.vertices(TRIANGLES, &v, marker) },""")
+    replace("render/mod.rs", "self.vertices(LINES, &v)", "self.vertices(LINES, &v, 0)")
+    replace("render/mod.rs", "self.vertices(POINTS, &[v])", "self.vertices(POINTS, &[v], 0)")
+    replace("render/mod.rs", "unsafe fn vertices(&mut self, prim: u32, vs: &[Vertex]) {",
+            "unsafe fn vertices(&mut self, prim: u32, vs: &[Vertex], origin: i32) {")
+    replace("render/mod.rs", "            if self.prim != prim {\n                self.draw();\n                self.prim = prim;",
+            "            if self.prim != prim || self.scorched_origin != origin {\n                self.draw();\n                self.prim = prim;\n                self.scorched_origin = origin;")
+    replace("render/mod.rs", "            if !replaced { (gl.DrawArrays)(self.prim, 0, n as i32); }",
+            """            if !replaced {
+                if crate::scorched_shadow_trace::visual_enabled() {
+                    (gl.Uniform1i)(g.programs.scene.loc("uScorchedOrigin"), self.scorched_origin);
+                }
+                (gl.DrawArrays)(self.prim, 0, n as i32);
+            }""")
+
 
 if __name__ == "__main__":
     try:

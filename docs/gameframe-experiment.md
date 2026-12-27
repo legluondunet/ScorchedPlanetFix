@@ -955,3 +955,40 @@ unwind. No read is used to change rendering, geometry, gameplay or timing.
 Maximum 64 groups per sampled frame. Native shadows remain selected during
 the trace; use the same commands as test S. Do not merge an experiment
 without runtime validation. There is still no new shadow effect in T.
+
+### Test U: RGB-only markers from exact native material provenance
+
+T sampled 239 mission frames (15,784 candidate triangles; zero overflow).
+The DLL signature matched. The observed EN/ES/IT game return sites grouped
+as follows: 0x7F5F8 (6,177), 0x9F3FC (9,408), 0xA1A3A (199). All use
+the same flat RenderWare routine. Material fields (255,0) account for
+6,954 triangles across the first two sites; this is consistent with the
+same black material going through normal or clipped geometry. It is not
+yet visual proof of shadow identity. U checks the verified DLL and the
+three game-call signatures, then emits a distinct tagged primitive:
+
+- Red: fields (255,0), parent 0x7F5F8 or 0x9F3FC.
+- Cyan: fields (49419263,0), parent 0x9F3FC.
+- Yellow: fields (255,1052688), parent 0xA1A3A.
+- Any unknown site/field combination: native output.
+
+Tags are captured only in mission on the game thread, then carried by the
+triangle command. Only RGB after normal fog/alpha/chroma tests changes.
+The render thread retains native blend/depth/geometry/order and flushes
+only when necessary for the new batch tag. The old Q/R trials are disabled.
+All other editions fail closed on mismatched signatures. No game memory
+writes or physics changes. Safe provenance reads on all candidate draws
+can add CPU cost; keep performance telemetry active. Not a production
+shadow fix; do not merge. With Log=1, FPSLimit=60, EnhancedAtmosphere=1:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_SHADOW_TRIAL, Env:SCORCHED_GLIDE_SHADOW_TRACE, Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_ORIGINS = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Capture the horizon, building shadows and birds in a short session, and
+share screenshots and log. If red also marks unrelated geometry, continue
+isolating the caller rather than shipping a global material filter.
