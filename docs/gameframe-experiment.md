@@ -1354,7 +1354,9 @@ overshoot could accumulate even when the frame was otherwise cheap.
 This is a plausible contributor, not proof that all slow frames are
 sleep-related.
 
-AD is opt-in. The legacy pacing remains the default. The precise mode
+AD initially was opt-in. After live validation, precise pacing is the
+normal default; only the explicit `SCORCHED_GLIDE_PACING_TRIAL=legacy`
+diagnostic override restores the former limiter. The precise mode
 sleeps until 800 us before the deadline, then uses a short bounded
 spin to reach the original deadline. A frame that is already late does
 not wait or catch up. The next deadline is still actual completion plus
@@ -1394,6 +1396,24 @@ retain both logs. SCORCHED_PACING_WINDOW records the summed/max wake-up
 overshoot on waited frames separately from work arriving after a deadline,
 as well as total final-spin wall time. Compare complete mission windows
 from SCORCHED_FRAME_BUDGET rather than transitions, videos or menus.
-Do not merge before live validation. If precise pacing only improves
-light scenes, profile CPU-heavy rendering separately. Linux/Wine
-scheduler behavior still needs validation.
+
+### AD validation and promotion (2026-12-28)
+
+Windows live tests, same build 2.0.2-934ab8cb with 60 FPS cap,
+VSync, selective atmosphere and origin-union shadows active. Excluding
+the first pacing window after each mission entry:
+
+| Mode | Mission frames | Time (s) | Measured FPS | Mean wake lateness |
+| --- | ---: | ---: | ---: | ---: |
+| legacy | 10440 | 177.654 | 58.766 | 348.33 us |
+| precise | 29640 | 494.273 | 59.967 | 0.57 us |
+
+244 of 247 complete precise-mode windows reached at least 59.9 FPS.
+Two windows dipped to 55.653 and 57.526 FPS; waiting cannot fix workload
+overruns. The final spin averaged 0.494 ms per frame. The user approved
+merging the validated mode. Default precise pacing uses the same
+configured FPS limit, and zero still disables the limiter. No new INI
+setting is needed; clear the diagnostic environment override to use
+the normal default. The old mode remains available for A/B diagnosis.
+Linux/Wine scheduler behavior and other frame caps still need live
+confirmation; heavyweight rendering remains a separate optimization.

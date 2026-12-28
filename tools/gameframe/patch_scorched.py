@@ -987,13 +987,14 @@ pub fn adopt_scorched(w: u32, h: u32) -> Option<HWND> {
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-// AD trial: avoid paying the scheduler's sleep overshoot on every frame.
+// Validated precise pacing: avoid paying the scheduler's sleep overshoot on every frame.
 // No phase catch-up: even after a late frame, the next deadline is based
 // on actual completion, not the old deadline. The game still sees at most
 // the configured cadence, independent of the monitor's refresh rate.
 const SCORCHED_PACING_GUARD: Duration = Duration::from_micros(800);
 
-fn scorched_pacing_precise(value: &str) -> bool { value == "precise" }
+// Only the explicit diagnostic override selects the former limiter.
+fn scorched_pacing_precise(value: &str) -> bool { value != "legacy" }
 
 fn scorched_pacing_period(fps: u32) -> Duration {
     Duration::from_nanos((1_000_000_000u64 + fps as u64 - 1) / fps as u64)
@@ -1107,11 +1108,11 @@ fn limit_scorched_fps() {
 mod scorched_pacing_tests {
     use super::*;
     #[test]
-    fn exact_opt_in_and_guard_preserve_the_cap() {
-        for other in ["","0","1","legacy","Precise","invalid"] {
-            assert!(!scorched_pacing_precise(other));
+    fn precise_by_default_with_explicit_legacy_override_preserves_the_cap() {
+        for value in ["","0","1","precise","Precise","invalid"] {
+            assert!(scorched_pacing_precise(value));
         }
-        assert!(scorched_pacing_precise("precise"));
+        assert!(!scorched_pacing_precise("legacy"));
         for fps in 1..=240 {
             let ns=scorched_pacing_period(fps).as_nanos();
             assert!(ns*fps as u128>=1_000_000_000);
