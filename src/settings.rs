@@ -11,7 +11,7 @@ const MAX_INI_SIZE:usize=256*1024;
 const OPTION_HELP_MARKER: &[u8] = b"; ScorchedPlanetFix option descriptions";
 const OPTION_HELP: &[u8] = b"; ScorchedPlanetFix option descriptions\r\n\
 ; [Graphics] FPSLimit: 0=unlimited, 1..240=maximum FPS for both renderers\r\n\
-; [3DFX] EnhancedAtmosphere: 0=original (default), 1=experimental distant fog and horizon\r\n\
+; [3DFX] EnhancedAtmosphere: 0=original (default), 1=selective distant fog and horizon\r\n\
 ; [3DFX] VSync: 0=off, 1=vertical synchronization (default)\r\n\
 ; [Matrox] Dither: 0=off, 1=ordered dithering when requested by the game (Matrox only)\r\n\
 ; [Matrox] Icon01Opaque: 0=unchanged, 1=experimental original icon01 black background (signature-locked)\r\n\
@@ -37,6 +37,7 @@ pub struct GameSettings{
     pub show_fps:bool,
     pub enhanced_3dfx_atmosphere:bool,
     pub vsync_3dfx:bool,
+    pub dynamic_shadows_3dfx:bool,
     pub dither:bool,
     pub rgb888_lighting:bool,
     pub presentation_smooth:bool,
@@ -49,11 +50,11 @@ pub struct GameSettings{
     pub native_gamepad_probe:bool,
 }
 impl Default for GameSettings {
-    fn default()->Self{Self{fps_limit:DEFAULT_FPS,show_fps:false,enhanced_3dfx_atmosphere:false,vsync_3dfx:true,dither:false,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false}}
+    fn default()->Self{Self{fps_limit:DEFAULT_FPS,show_fps:false,enhanced_3dfx_atmosphere:false,vsync_3dfx:true,dynamic_shadows_3dfx:true,dither:false,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false}}
 }
 #[derive(Default)]
 struct Presence{
-    graphics:bool,matrox:bool,cheats:bool,three_dfx:bool,enhanced_3dfx_atmosphere:bool,vsync_3dfx:bool,
+    graphics:bool,matrox:bool,cheats:bool,three_dfx:bool,enhanced_3dfx_atmosphere:bool,vsync_3dfx:bool,dynamic_shadows_3dfx:bool,
     legacy_atmosphere:Option<bool>,
     graphics_fps:bool,show_fps:bool,legacy_fps:bool,dither:bool,icon01_opaque:bool,world_bilinear:bool,rgb888_lighting:bool,presentation_smooth:bool,renderer:bool,unlimited_fuel:bool,
     aliah:bool,fatal:bool,debug:bool,log:bool,
@@ -194,6 +195,11 @@ fn parse(data:&[u8])->Result<(GameSettings,Presence),String>{
                 seen.enhanced_3dfx_atmosphere=true;
                 result.enhanced_3dfx_atmosphere=switch(value,"[3DFX] EnhancedAtmosphere")?;
             },
+            8 if name.eq_ignore_ascii_case(b"DynamicShadows")=>{
+                if seen.dynamic_shadows_3dfx{return Err("INI: duplicate [3DFX] DynamicShadows".into());}
+                seen.dynamic_shadows_3dfx=true;
+                result.dynamic_shadows_3dfx=switch(value,"[3DFX] DynamicShadows")?;
+            },
             8 if name.eq_ignore_ascii_case(b"VSync")=>{
                 if seen.vsync_3dfx{return Err("INI: duplicate [3DFX] VSync".into());}
                 seen.vsync_3dfx=true;
@@ -219,8 +225,12 @@ fn append(out:&mut Vec<u8>,line:&[u8]){
     out.extend_from_slice(line);out.extend_from_slice(b"\r\n");
 }
 fn append_atmosphere(out:&mut Vec<u8>,enabled:bool){
-    append(out,b"; Experimental distant fog and horizon enhancement; 0=original, 1=enabled");
+    append(out,b"; Selective distant fog and horizon enhancement; 0=original, 1=enabled");
     append(out,if enabled{b"EnhancedAtmosphere=1"}else{b"EnhancedAtmosphere=0"});
+}
+fn append_shadows(out:&mut Vec<u8>){
+    append(out,b"; Softer projected shadows on supported 3DFX editions; 0=original, 1=on (default)");
+    append(out,b"DynamicShadows=1");
 }
 fn append_vsync(out:&mut Vec<u8>){
     append(out,b"; Vertical synchronization (3DFX only); 0=off, 1=on (default)");
@@ -238,6 +248,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let add_show_fps=!seen.show_fps;
     let add_atmosphere=!seen.enhanced_3dfx_atmosphere;
     let add_vsync=!seen.vsync_3dfx;
+    let add_shadows=!seen.dynamic_shadows_3dfx;
     let add_dither=matrox&&!seen.dither;
     let add_rgb888=matrox&&!seen.rgb888_lighting;
     let add_smooth=matrox&&!seen.presentation_smooth;
@@ -250,7 +261,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let add_log=!seen.log;
     let add_descriptions=!original.windows(OPTION_HELP_MARKER.len())
         .any(|slice|slice==OPTION_HELP_MARKER);
-    if existing.is_some()&&!add_descriptions&&!add_fps&&!add_show_fps&&!add_atmosphere&&!add_vsync&&!add_dither&&!add_rgb888&&!add_smooth&&!add_renderer&&!add_icon01_opaque&&!add_world_bilinear&&!add_fuel&&!add_aliah&&!add_fatal&&!add_log&&!seen.legacy_fps&&seen.legacy_atmosphere.is_none(){return Ok(());}
+    if existing.is_some()&&!add_descriptions&&!add_fps&&!add_show_fps&&!add_atmosphere&&!add_vsync&&!add_shadows&&!add_dither&&!add_rgb888&&!add_smooth&&!add_renderer&&!add_icon01_opaque&&!add_world_bilinear&&!add_fuel&&!add_aliah&&!add_fatal&&!add_log&&!seen.legacy_fps&&seen.legacy_atmosphere.is_none(){return Ok(());}
     let fpsline=format!("FPSLimit={}",before.fps_limit);
     let mut out=Vec::with_capacity(original.len()+OPTION_HELP.len()+160);
     if add_descriptions {out.extend_from_slice(OPTION_HELP);}
@@ -259,6 +270,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     let mut did_show_fps=false;
     let mut did_atmosphere=false;
     let mut did_vsync=false;
+    let mut did_shadows=false;
     let mut did_dither=false;
     let mut did_rgb888=false;
     let mut did_smooth=false;
@@ -279,6 +291,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
             append_atmosphere(out,before.enhanced_3dfx_atmosphere);did_atmosphere=true;
         }
         if old==8&&add_vsync&&!did_vsync{append_vsync(out);did_vsync=true;}
+        if old==8&&add_shadows&&!did_shadows{append_shadows(out);did_shadows=true;}
         if old==3&&add_dither&&!did_dither{append(out,b"Dither=0");did_dither=true;}
         if old==3&&add_rgb888&&!did_rgb888{append(out,b"; Experimental RGB888 /256 lighting; 0=legacy, 1=experimental");append(out,b"RGB888Lighting=0");did_rgb888=true;}
         if old==3&&add_renderer&&!did_renderer{append(out,b"; Experimental GPU presentation: software (default), auto, vulkan; GDI fallback");append(out,b"Renderer=software");did_renderer=true;}
@@ -317,7 +330,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
         }
         if seen.legacy_atmosphere.is_some(){
             if trimmed==b"; [Features] Enhanced3DFXAtmosphere: 0=original (default), 1=softer distant fog and horizon (3DFX only)" {
-                append(&mut out,b"; [3DFX] EnhancedAtmosphere: 0=original (default), 1=experimental distant fog and horizon");
+                append(&mut out,b"; [3DFX] EnhancedAtmosphere: 0=original (default), 1=selective distant fog and horizon");
                 continue;
             }
             if current==7 && trimmed==b"; Experimental 3DFX-only distant fog and horizon enhancement; 0=original, 1=enabled" {
@@ -336,6 +349,7 @@ pub fn ensure_defaults(path:&Path,matrox:bool)->Result<(),String>{
     if !seen.three_dfx{append(&mut out,b"[3DFX]");}
     if add_atmosphere&&!did_atmosphere{append_atmosphere(&mut out,before.enhanced_3dfx_atmosphere);}
     if add_vsync&&!did_vsync{append_vsync(&mut out);}
+    if add_shadows&&!did_shadows{append_shadows(&mut out);}
     if matrox&&!seen.matrox{append(&mut out,b"[matrox]");}
     if add_dither&&!did_dither{append(&mut out,b"Dither=0");}
     if add_rgb888&&!did_rgb888{append(&mut out,b"; Experimental RGB888 /256 lighting; 0=legacy, 1=experimental");append(&mut out,b"RGB888Lighting=0");}
@@ -415,7 +429,7 @@ mod tests{
     fn graphics_fps_and_matrox_dither_and_cheat_are_separate(){
         let data=b"[Graphics]\nFPSLimit=120\n[matrox]\nDither=1\n[Cheats]\nUnlimitedFuel=1\nALIAH=1\nFATAL=1\n";
         assert_eq!(parse(data).unwrap().0,GameSettings{
-            fps_limit:120,show_fps:false,enhanced_3dfx_atmosphere:false,vsync_3dfx:true,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:true,aliah:true,fatal:true,log:false,native_gamepad_probe:false});
+            fps_limit:120,show_fps:false,enhanced_3dfx_atmosphere:false,vsync_3dfx:true,dynamic_shadows_3dfx:true,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:true,aliah:true,fatal:true,log:false,native_gamepad_probe:false});
         assert_eq!(parse(b"[Graphics]\nFPSLimit=0\n").unwrap().0.fps_limit,0);
         assert!(parse(b"[Graphics]\nShowFPS=1\n").unwrap().0.show_fps);
         assert!(!parse(b"[Graphics]\nShowFPS=0\n").unwrap().0.show_fps);
@@ -457,6 +471,35 @@ mod tests{
         assert!(!parse(b"").unwrap().0.log);
         assert!(parse(b"[Debug]\nLog=2").is_err());
         assert!(parse(b"[Debug]\nLog=0\nlog=1").is_err());
+    }
+    #[test]
+    fn dynamic_shadows_3dfx_defaults_and_migration(){
+        assert!(parse(b"").unwrap().0.dynamic_shadows_3dfx);
+        assert!(parse(b"[3DFX]\nDynamicShadows=1").unwrap().0.dynamic_shadows_3dfx);
+        assert!(!parse(b"[3dfx]\ndynamicshadows=0").unwrap().0.dynamic_shadows_3dfx);
+        assert!(parse(b"[Graphics]\nDynamicShadows=0\n[Matrox]\nDynamicShadows=0").unwrap().0.dynamic_shadows_3dfx);
+        assert!(parse(b"[3DFX]\nDynamicShadows=2").is_err());
+        assert!(parse(b"[3DFX]\nDynamicShadows=1\ndynamicshadows=0").is_err());
+        let p=fixture();let ini=p.join("ScorchedPlanetFix.ini");
+        for matrox in [false,true]{
+            for (original,expected) in [
+                ("[Graphics]\nFPSLimit=45\n[Other]\nUserKey=preserve\n",true),
+                ("[Graphics]\nFPSLimit=45\n[3DFX]\nEnhancedAtmosphere=1\n[Other]\nUserKey=preserve\n",true),
+                ("[Graphics]\nFPSLimit=45\n[3DFX]\nDynamicShadows=0\n[Other]\nUserKey=preserve\n",false),
+            ]{
+                fs::write(&ini,original).unwrap();
+                let before=read_settings(&ini).unwrap();
+                ensure_defaults(&ini,matrox).unwrap();
+                let content=fs::read_to_string(&ini).unwrap();
+                assert_eq!(content.lines().filter(|l|l.starts_with("DynamicShadows=")).count(),1);
+                assert!(content.contains("UserKey=preserve"));
+                assert_eq!(read_settings(&ini).unwrap(),before);
+                assert_eq!(before.dynamic_shadows_3dfx,expected);
+                ensure_defaults(&ini,matrox).unwrap();
+                assert_eq!(fs::read_to_string(&ini).unwrap(),content);
+            }
+        }
+        fs::remove_dir_all(p).unwrap();
     }
     #[test]
     fn vsync_3dfx_defaults_and_migration(){
@@ -562,7 +605,7 @@ mod tests{
         assert!(out.windows(b"[Debug]".len()).any(|v|v==b"[Debug]"));
         assert!(out.windows(b"Log=0".len()).any(|v|v==b"Log=0"));
         assert_eq!(out.windows(b"FPSLimit=".len()).filter(|s|*s==b"FPSLimit=").count(),1);
-        assert_eq!(read_settings(&ini).unwrap(),GameSettings{fps_limit:75,show_fps:false,enhanced_3dfx_atmosphere:false,vsync_3dfx:true,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false});
+        assert_eq!(read_settings(&ini).unwrap(),GameSettings{fps_limit:75,show_fps:false,enhanced_3dfx_atmosphere:false,vsync_3dfx:true,dynamic_shadows_3dfx:true,dither:true,icon01_opaque:false,world_bilinear:false,rgb888_lighting:false,presentation_smooth:false,renderer:MatroxRenderer::Software,unlimited_fuel:false,aliah:false,fatal:false,log:false,native_gamepad_probe:false});
         ensure_defaults(&ini,true).unwrap();
         assert_eq!(fs::read(&ini).unwrap(),out);
         fs::remove_dir_all(p).unwrap();
@@ -578,6 +621,7 @@ mod tests{
         assert!(s.contains("[3DFX]\r\n"));
         assert!(s.contains("EnhancedAtmosphere=0"));
         assert!(s.contains("VSync=1"));
+        assert!(s.contains("DynamicShadows=1"));
         assert!(s.contains("[Matrox]\r\n"));
         assert!(s.contains("Dither=0"));
         assert!(s.contains("RGB888Lighting=0"));

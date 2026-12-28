@@ -127,15 +127,35 @@ EnhancedAtmosphere=0
 Set this option to `1` for a softer distant fog and a less black horizon
 in the 3DFX/GameFrame edition; restart the game to apply changes. The
 default `0` preserves the original renderer behaviour. This is an
-experimental visual preference, not a verified Voodoo accuracy fix.
+visual preference, not a verified Voodoo accuracy fix.
 It is ignored by Matrox and leaves the controller, display aspect ratio,
 HUD, menus and videos on their normal paths. Existing INIs receive the
 missing option automatically without resetting other values. An earlier
 `[Features] Enhanced3DFXAtmosphere` value is migrated to
 `[3DFX] EnhancedAtmosphere`; an existing new value takes precedence.
-The combined enhancement is currently experimental and has reported
-visual/gameplay regressions; keep 0 for normal play. Separate developer
-trials are documented in the GameFrame implementation notes.
+The validated selective far-world mode replaces the earlier broad effect.
+The default remains 0; enable it independently of the shadow option below.
+Separate developer trials are documented in the GameFrame implementation notes.
+
+### 3DFX dynamic projected shadows
+
+```ini
+[3DFX]
+DynamicShadows=1
+```
+
+The validated AC renderer softens and combines the actual game-projected
+shadows, including the mothership's interior seams, without modifying
+physics or assets. Enabled by default for supported 3DFX game signatures
+(verified EN/ES/IT 1.06); unrecognized origins retain native rendering.
+The seam resolve requires the OpenGL 4.5 fast path, with the existing
+slower coverage fallback on other supported drivers. Set
+`DynamicShadows=0` and restart to restore original shadow rendering.
+The setting does not affect Matrox. Missing options are added to existing
+INIs without resetting user values. The exact LFB dirty-page optimization
+is enabled on normal 3DFX launches with full-scan fallback when unavailable.
+Developer trial environment overrides remain available for enabled effects;
+clear old trial variables for normal play.
 
 ### Platforms
 

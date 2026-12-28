@@ -1318,3 +1318,24 @@ $env:SCORCHED_PHYSICS_PROBE = "1"
 Keep Log=1; inspect the mothership shadow and the FPS during the
 wave, with ordinary gameplay and no capture. If lines remain, enable
 the optional dump for the next run. Do not merge before validation.
+
+
+### AC validation and consolidation (2026-12-28)
+
+The maintainer approved AC after observing the mothership shadow without
+the earlier lines. The Windows test used GL 4.5 MRT, VSync interval 1,
+far-world atmosphere and write-watch; 24 complete mission windows
+(48.188 seconds) averaged 58.44 FPS, minimum 57.1 and maximum 58.9.
+This is not a locked 60 FPS guarantee.
+
+Normal launcher configuration now enables AC through
+`[3DFX] DynamicShadows=1` (default), and selects the validated far-world
+path when `EnhancedAtmosphere=1` (default remains 0). VSync remains on
+by default. Write-watch is normally enabled, with exact full-scan fallback;
+the explicit environment override is still supported. Disable either
+visual feature in the INI to restore its original path. No new diagnostic
+capture or physics probe is enabled by default. Previous experiment
+commands are retained above for historical reproduction; remove
+trial overrides for the normal configuration. Supported game signatures
+and GL fallback remain unchanged. Other editions and Wine still require
+live confirmation of the consolidated settings.
