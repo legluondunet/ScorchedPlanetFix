@@ -987,27 +987,158 @@ pub fn adopt_scorched(w: u32, h: u32) -> Option<HWND> {
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+// AD trial: avoid paying the scheduler's sleep overshoot on every frame.
+// No phase catch-up: even after a late frame, the next deadline is based
+// on actual completion, not the old deadline. The game still sees at most
+// the configured cadence, independent of the monitor's refresh rate.
+const SCORCHED_PACING_GUARD: Duration = Duration::from_micros(800);
+
+fn scorched_pacing_precise(value: &str) -> bool { value == "precise" }
+
+fn scorched_pacing_period(fps: u32) -> Duration {
+    Duration::from_nanos((1_000_000_000u64 + fps as u64 - 1) / fps as u64)
+}
+
+fn scorched_coarse_sleep(remaining: Duration, precise: bool) -> Duration {
+    if precise { remaining.saturating_sub(SCORCHED_PACING_GUARD) }
+    else { remaining }
+}
+
+#[derive(Default)]
+struct ScorchedPacingStats {
+    frames: u32,
+    waited: u32,
+    late_before: u32,
+    wake_late_us: u128,
+    max_wake_late_us: u128,
+    busy_late_us: u128,
+    max_busy_late_us: u128,
+    spin_us: u128,
+    elapsed_us: u128,
+}
+impl ScorchedPacingStats {
+    fn record(&mut self, period: Duration, had_slack: bool, late: Duration, spin: Duration) {
+        self.frames += 1;
+        let late_us = late.as_micros();
+        self.elapsed_us += (period + late).as_micros();
+        self.spin_us += spin.as_micros();
+        if had_slack {
+            self.waited += 1;
+            self.wake_late_us += late_us;
+            self.max_wake_late_us = self.max_wake_late_us.max(late_us);
+        } else {
+            self.late_before += 1;
+            self.busy_late_us += late_us;
+            self.max_busy_late_us = self.max_busy_late_us.max(late_us);
+        }
+    }
+}
+
+#[derive(Default)]
+struct ScorchedPacingClock {
+    next: Option<Instant>,
+    stats: ScorchedPacingStats,
+}
+
 fn limit_scorched_fps() {
     // Limit the game's calls themselves (and thus game time), not only the
     // OpenGL presenter. A 120 Hz VSync would otherwise run the game at 120.
-    static LIMIT: OnceLock<u32> = OnceLock::new();
-    let fps=*LIMIT.get_or_init(|| {
-        std::env::var("SCORCHED_GLIDE_FPS_LIMIT").ok()
+    static CONFIG: OnceLock<(u32,bool,bool)> = OnceLock::new();
+    let (fps, precise, report) = *CONFIG.get_or_init(|| {
+        let fps=std::env::var("SCORCHED_GLIDE_FPS_LIMIT").ok()
             .and_then(|value|value.parse::<u32>().ok())
             .filter(|fps|*fps<=240)
-            .unwrap_or(60)
+            .unwrap_or(60);
+        let precise=scorched_pacing_precise(
+            &std::env::var("SCORCHED_GLIDE_PACING_TRIAL").unwrap_or_default());
+        let report=std::env::var("SCORCHED_FIX_LOG").as_deref()==Ok("1");
+        if report {
+            log!("SCORCHED_PACING mode={} limit={} guard_us={}",
+                if precise {"precise"} else {"legacy"},fps,
+                if precise {SCORCHED_PACING_GUARD.as_micros()} else {0});
+        }
+        (fps,precise,report)
     });
     if fps==0 { return; } // FPSLimit=0 disables frame pacing
-    static NEXT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
-    let clock=NEXT.get_or_init(||Mutex::new(None));
-    let mut next=clock.lock().unwrap_or_else(|e|e.into_inner());
+    static NEXT: OnceLock<Mutex<ScorchedPacingClock>> = OnceLock::new();
+    let clock=NEXT.get_or_init(||Mutex::new(ScorchedPacingClock::default()));
+    let mut clock=clock.lock().unwrap_or_else(|e|e.into_inner());
     let now=Instant::now();
-    if let Some(deadline)=*next {
-        if deadline>now { std::thread::sleep(deadline.duration_since(now)); }
+    let period=scorched_pacing_period(fps);
+    let deadline=clock.next;
+    let mut spin=Duration::ZERO;
+    if let Some(deadline)=deadline {
+        if deadline>now {
+            let coarse=scorched_coarse_sleep(deadline.duration_since(now),precise);
+            if !coarse.is_zero() { std::thread::sleep(coarse); }
+            if precise {
+                // A short final pause only when there was time remaining.
+                // No spin during expensive frames, no change to global timer
+                // resolution or thread priority, no extra render/physics calls.
+                let spin_start=Instant::now();
+                if spin_start<deadline {
+                    while Instant::now()<deadline { std::hint::spin_loop(); }
+                    if report { spin=spin_start.elapsed(); }
+                }
+            }
+        }
     }
-    // Do not try to catch up missed frames; cap independent of monitor Hz.
-    let interval_ns=(1_000_000_000u64+fps as u64-1)/fps as u64;
-    *next=Some(Instant::now()+Duration::from_nanos(interval_ns));
+    // Real completion plus the requested period; never shorten the next
+    // frame to make up for a slow frame or scheduler hiccup.
+    let complete=Instant::now();
+    clock.next=Some(complete+period);
+    if report {
+        if let Some(deadline)=deadline {
+            clock.stats.record(period,now<deadline,complete.saturating_duration_since(deadline),spin);
+        }
+        if clock.stats.frames>=120 {
+            let s=std::mem::take(&mut clock.stats);
+            drop(clock);
+            log!("SCORCHED_PACING_WINDOW mode={} frames={} fps={:.3} waited={} late_before={} wake_late_us={} max_wake_late_us={} busy_late_us={} max_busy_late_us={} spin_us={}",
+                if precise {"precise"} else {"legacy"},s.frames,
+                s.frames as f64*1_000_000.0/s.elapsed_us.max(1) as f64,
+                s.waited,s.late_before,s.wake_late_us,s.max_wake_late_us,
+                s.busy_late_us,s.max_busy_late_us,s.spin_us);
+        }
+    }
+}
+
+#[cfg(test)]
+mod scorched_pacing_tests {
+    use super::*;
+    #[test]
+    fn exact_opt_in_and_guard_preserve_the_cap() {
+        for other in ["","0","1","legacy","Precise","invalid"] {
+            assert!(!scorched_pacing_precise(other));
+        }
+        assert!(scorched_pacing_precise("precise"));
+        for fps in 1..=240 {
+            let ns=scorched_pacing_period(fps).as_nanos();
+            assert!(ns*fps as u128>=1_000_000_000);
+            assert!((ns-1)*(fps as u128)<1_000_000_000);
+        }
+        assert_eq!(scorched_coarse_sleep(Duration::from_micros(500),true),Duration::ZERO);
+        assert_eq!(scorched_coarse_sleep(Duration::from_micros(1_200),true),Duration::from_micros(400));
+        assert_eq!(scorched_coarse_sleep(Duration::from_micros(1_200),false),Duration::from_micros(1_200));
+    }
+    #[test]
+    fn telemetry_distinguishes_sleep_overshoot_from_busy_frames() {
+        let mut s=ScorchedPacingStats::default();
+        let period=scorched_pacing_period(60);
+        let us=Duration::from_micros;
+        s.record(period,true,us(10),us(300));
+        s.record(period,true,us(500),us(0));
+        s.record(period,false,us(2000),us(0));
+        assert_eq!(s.frames,3);
+        assert_eq!(s.waited,2);
+        assert_eq!(s.late_before,1);
+        assert_eq!(s.wake_late_us,510);
+        assert_eq!(s.max_wake_late_us,500);
+        assert_eq!(s.busy_late_us,2000);
+        assert_eq!(s.max_busy_late_us,2000);
+        assert_eq!(s.spin_us,300);
+        assert_eq!(s.elapsed_us,period.as_micros()*3+2510);
+    }
 }
 """)
     replace("api/sst.rs",
