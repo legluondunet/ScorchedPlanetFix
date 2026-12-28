@@ -1372,6 +1372,16 @@ a mothership attack, slopes and flight. Use the same display resolution
 and controller. Restart for each mode.
 
 ```powershell
+# Clear only the old experiment overrides; INI and controller are untouched.
+$oldTrials = @(
+    'SCORCHED_GLIDE_ATMOSPHERE_TRIAL', 'SCORCHED_GLIDE_SHADOW_TRIAL',
+    'SCORCHED_GLIDE_SHADOW_DUMP', 'SCORCHED_GLIDE_SHADOW_TRACE',
+    'SCORCHED_GLIDE_SHADOW_ORIGINS', 'SCORCHED_GLIDE_HORIZON_TRIAL',
+    'SCORCHED_GLIDE_FOG_TRIAL', 'SCORCHED_GLIDE_FRAME_CLEAR_TRIAL',
+    'SCORCHED_GLIDE_LFB_WRITEWATCH', 'SCORCHED_PHYSICS_PROBE',
+    'SCORCHED_PHYSICS_CADENCE', 'SCORCHED_GROUND_SUBSTEPS'
+)
+$oldTrials | ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
 $env:SCORCHED_GLIDE_PACING_TRIAL = "legacy"
 .\ScorchedPlanetFix.exe
 # Quit the game, preserve the first log, then:
