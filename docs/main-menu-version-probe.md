@@ -2,6 +2,26 @@
 
 This feature was merged in [PR #24](https://github.com/legluondunet/ScorchedPlanetFix/pull/24) and refined in [PR #25](https://github.com/legluondunet/ScorchedPlanetFix/pull/25). It ships in **v2.0.1**, not the historical v2.0.0 release.
 
+## Shared presentation update (2026-12-22)
+
+Both renderer paths display the actual launcher version and commit in the
+**lower-right of the centered 4:3 image**, not in a black bar. The fix-owned
+5×7 pixel font is shared between the Rust GameFrame patch and the Matrox
+renderer. The lettering is pale gold to remain legible on the original red
+menu, with no background panel. Placement uses a 640×400 logical canvas
+(6 pixels right and 4 pixels bottom margin), scaled with the image.
+The suffix `- 3DFX` or `- Matrox` identifies the selected edition.
+The lower-left return-to-game instruction is deliberately left free. Matrox uses a private RGB565 copy only
+on recognized root-menu frames (GDI and Vulkan), so the native buffer,
+rasterizer, capture diagnostics and controller input are unchanged.
+Both use the existing title/icon evidence, independent of SDL authorization;
+known non-menu phases suppress the label. Physical Matrox validation and
+updated 3dfx visual validation are pending.
+
+The following describes the original v2.0.1 implementation for historical
+reference; the shared presentation above supersedes its full-window
+placement and red lettering.
+
 ## How it works
 
 - The x64 launcher passes `ScorchedPlanetFix <version>-<commit>` to its embedded
@@ -57,7 +77,7 @@ Use v2.0.1 or a CI artifact built from its release preparation branch. The histo
    symlinks and non-regular paths are rejected. Check the `GAMEFRAME:` entries in the log.
 2. Stay at the original 8-button root menu (the screen titled OPTIONS)
    for at least 8 seconds. Expect `ScorchedPlanetFix <version>-<commit>` in the
-   bottom-right area in original menu red (#980808), without background or frame.
+   lower-right of the 4:3 image in pale gold, without background or frame (current development build).
 3. Hover the Quit button and open the Language, Quit and New Game popup
    panels, each for at least five seconds. Expect the label to **remain
    visible** in all four states, without blinking.

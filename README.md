@@ -22,6 +22,7 @@ ScorchedPlanetFix is a Windows x64 console installer, patcher, verifier and laun
 - **No nGlide support**, no proprietary wrapper detection, download, copying, configuration or fallback.
 - One borderless window using the **existing desktop resolution** (no display-mode switching), with 4:3 image centered and not stretched.
 - 60 FPS limiter and keyboard/mouse input in the same game window.
+- 3DFX ground-vehicle physics correction at 60 FPS (automatic; preserves the native world-update and rendering cadence).
 - Automatic ISO/CUE installation, verification, patching and launching; second launches use the existing `splanet/` directory without re-extraction.
 - The v2.0.2 release provides `--launch-no-verify` to start `splanet/spvoodoo.exe` directly without checking any installed game or Glide DLL files. This is an explicit diagnostic opt-out, not the default.
 - Your original CD image is never modified or redistributed; the installer patches a verified copy of the game executable and preserves the exact original in `.bak`. Save files remain writable for normal gameplay, and immutable game assets are checked by SHA-256.
@@ -42,7 +43,7 @@ ScorchedPlanetFix is a Windows x64 console installer, patcher, verifier and laun
 | Europe InstallKey 1.06 | French, German | ✅ | ✅ |
 | Europe alternate FR/DE ISO InstallKey 1.06 | French, German | ✅ | ✅ |
 
-All executable changes are specific to verified original SHA-256 fingerprints. See [edition support](docs/cd-editions.md).
+All executable changes are specific to verified original SHA-256 fingerprints. See [edition support](docs/cd-editions.md). The development build also eliminates the redundant blocking CD drive scan in all four hash-verified retail 3dfx executables. Normal launch automatically upgrades recognized former patches after the complete game-data audit, using an intact original `game/spvoodoo.exe.bak`. An exactly recognized unpatched original can also be patched and backed up automatically. Saves and personal settings are preserved. Gameplay validation is pending for the three newly covered variants.
 
 ## Installation and launch
 
@@ -52,7 +53,7 @@ Download the [latest published release](https://github.com/legluondunet/Scorched
 .\ScorchedPlanetFix.exe
 ```
 
-The first launch extracts and patches the image in a private staging directory, installs GameFrame from the EXE, verifies the installation and starts the game. Later starts detect `splanet/`, verify the edition and its immutable data, then play without a disc image. Unknown or corrupted game installations are refused and never overwritten.
+The first launch extracts and patches the image in a private staging directory, installs GameFrame from the EXE, verifies the installation and starts the game. Later starts detect `splanet/`, verify the edition and its immutable data, apply any recognized executable update if needed, then play without a disc image. Unknown or corrupted game installations are refused and never overwritten.
 
 Additional commands:
 
@@ -77,12 +78,84 @@ Additional commands:
 - `--help` and `-h`: same help.
 - `--verify`: **read-only** audit of the game, original backup, patch, INI and exact GameFrame DLL. Does not launch.
 - `--launch-no-verify` (**v2.0.2**): launch the expected installed `splanet/spvoodoo.exe` directly, bypassing all game file existence, integrity, and Glide DLL checks. Never installs, repairs, patches, or replaces files; if the executable is missing, the OS reports a launch failure. Use only with trusted local game files and DLLs.
-- `--install-only`: install without launching, or explicitly migrate a recognized previous game executable.
+- `--install-only`: install or repair a recognized installation without launching; ordinary launch automatically upgrades recognized previous game executables.
 - No nGlide flags, registry changes or external wrapper setup.
 
 ### Moving from v1.1.0 / external Glide
 
 An older `game/glide.dll` from another wrapper or GameFrame build is replaced automatically after the game audit, with no permanent backup. The earlier DLL is held in `.glide-gameframe-rollback.tmp` solely until the new DLL is verified, then that temporary file is deleted. Any `glide.dll.bak` already present from an older installation is preserved without alteration (not silently deleted). `--verify` stays strictly read-only; symlinks and non-regular active DLL paths are not replaced.
+
+### Optional FPS counter (3DFX and Matrox)
+
+```ini
+[Graphics]
+ShowFPS=0
+```
+
+Set `ShowFPS=1` and restart to display the measured frame rate at the
+top-left inside the 4:3 image. The counter updates about once a second,
+does not change `FPSLimit`, and does not require logging, a controller,
+or an external overlay. Existing INIs receive the missing option with
+the default 0 without resetting user settings. Both presentation paths
+draw the label without altering game pixels or the diagnostic captures.
+
+### 3DFX vertical synchronization
+
+```ini
+[3DFX]
+VSync=1
+```
+
+Set `VSync=0` to disable vertical synchronization; restart to apply the
+option. The 3DFX OpenGL wrapper requests the corresponding swap interval
+on its presentation window. If the driver does not support swap control,
+the renderer keeps its native presentation behavior. Driver overrides
+may also take precedence. This option is separate from the game's
+`[Graphics] FPSLimit`, and does not apply to Matrox. Synchronization may
+affect the achieved frame rate and input latency. Existing INIs receive
+the missing option automatically (default 1).
+
+### Optional 3DFX atmosphere enhancement
+
+In the root `ScorchedPlanetFix.ini`:
+
+```ini
+[3DFX]
+EnhancedAtmosphere=0
+```
+
+Set this option to `1` for a softer distant fog and a less black horizon
+in the 3DFX/GameFrame edition; restart the game to apply changes. The
+default `0` preserves the original renderer behaviour. This is an
+visual preference, not a verified Voodoo accuracy fix.
+It is ignored by Matrox and leaves the controller, display aspect ratio,
+HUD, menus and videos on their normal paths. Existing INIs receive the
+missing option automatically without resetting other values. An earlier
+`[Features] Enhanced3DFXAtmosphere` value is migrated to
+`[3DFX] EnhancedAtmosphere`; an existing new value takes precedence.
+The validated selective far-world mode replaces the earlier broad effect.
+The default remains 0; enable it independently of the shadow option below.
+Separate developer trials are documented in the GameFrame implementation notes.
+
+### 3DFX dynamic projected shadows
+
+```ini
+[3DFX]
+DynamicShadows=1
+```
+
+The validated AC renderer softens and combines the actual game-projected
+shadows, including the mothership's interior seams, without modifying
+physics or assets. Enabled by default for supported 3DFX game signatures
+(verified EN/ES/IT 1.06); unrecognized origins retain native rendering.
+The seam resolve requires the OpenGL 4.5 fast path, with the existing
+slower coverage fallback on other supported drivers. Set
+`DynamicShadows=0` and restart to restore original shadow rendering.
+The setting does not affect Matrox. Missing options are added to existing
+INIs without resetting user values. The exact LFB dirty-page optimization
+is enabled on normal 3DFX launches with full-scan fallback when unavailable.
+Developer trial environment overrides remain available for enabled effects;
+clear old trial variables for normal play.
 
 ### Platforms
 

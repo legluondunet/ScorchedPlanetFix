@@ -377,7 +377,10 @@ fn configure(command: &mut Command,root:&Path,force_first_log:bool)->Result<(),S
                 "MATROX_MSI_MODULATE"] {
         command.env(key,"1");
     }
+    command.env("SCORCHED_FIX_SIGNATURE",format!(
+        "ScorchedPlanetFix {}-{} - Matrox",env!("CARGO_PKG_VERSION"),env!("SCORCHED_COMMIT")));
     command.env("MATROX_MSI_FPS_LIMIT",configured.fps_limit.to_string());
+    command.env("SCORCHED_SHOW_FPS",if configured.show_fps{"1"}else{"0"});
     command.env("MATROX_MSI_DITHER",if configured.dither{"1"}else{"0"});
     command.env("MATROX_MSI_RGB888_LIGHTING",if configured.rgb888_lighting{"1"}else{"0"});
     command.env("MATROX_MSI_PRESENTATION_SMOOTH",if configured.presentation_smooth{"1"}else{"0"});
@@ -387,18 +390,20 @@ fn configure(command: &mut Command,root:&Path,force_first_log:bool)->Result<(),S
     command.env("MATROX_MSI_LOG",if configured.log || force_first_log{"1"}else{"0"});
     Ok(())
 }
-pub fn spawn(root: &Path,force_first_log:bool)->Result<Child,String> {
+pub fn spawn(root: &Path,force_first_log:bool,sdl3:Option<&Path>)->Result<Child,String> {
     verify_prepared(root)?;
-    spawn_impl(root,force_first_log)
+    spawn_impl(root,force_first_log,sdl3)
 }
 pub fn spawn_unchecked(root: &Path)->Result<Child,String> {
-    spawn_impl(root,false)
+    spawn_impl(root,false,None)
 }
-fn spawn_impl(root: &Path,force_first_log:bool)->Result<Child,String> {
+fn spawn_impl(root: &Path,force_first_log:bool,sdl3:Option<&Path>)->Result<Child,String> {
     let game=root.join(GAME_FOLDER);
     let mut command=Command::new(game.join("splanetw.exe"));
     command.current_dir(&game);
     configure(&mut command,root,force_first_log)?;
+    crate::sdl3_runtime::configure_process(&mut command,sdl3);
+    crate::sdl3_runtime::configure_early_probe(&mut command,root,sdl3,true);
     command.spawn().map_err(|e|format!("Cannot launch Matrox Mystique OEM: {e}"))
 }
 
@@ -468,11 +473,15 @@ mod tests {
         let _=fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("ScorchedPlanetFix.ini"),
-            b"[scorch]\nFPSLimit=120\n[matrox]\nDither=1\nPresentationSmooth=1\nRenderer=auto\n").unwrap();
+            b"[Graphics]\nShowFPS=1\n[scorch]\nFPSLimit=120\n[matrox]\nDither=1\nPresentationSmooth=1\nRenderer=auto\n").unwrap();
         let mut c=Command::new("unused");
         configure(&mut c,&root,false).unwrap();
+        let signature=format!("ScorchedPlanetFix {}-{} - Matrox",env!("CARGO_PKG_VERSION"),env!("SCORCHED_COMMIT"));
+        assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_FIX_SIGNATURE" &&
+            v==Some(std::ffi::OsStr::new(&signature))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_FPS_LIMIT" &&
             v==Some(std::ffi::OsStr::new("120"))));
+        assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_SHOW_FPS" && v==Some(std::ffi::OsStr::new("1"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_DITHER" &&
             v==Some(std::ffi::OsStr::new("1"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_PRESENTATION_SMOOTH" &&
@@ -483,6 +492,7 @@ mod tests {
             v==Some(std::ffi::OsStr::new("0"))));
         fs::write(root.join("ScorchedPlanetFix.ini"),b"[Debug]\nLog=1\n").unwrap();
         configure(&mut c,&root,false).unwrap();
+        assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_SHOW_FPS" && v==Some(std::ffi::OsStr::new("0"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_PRESENTATION_SMOOTH" &&
             v==Some(std::ffi::OsStr::new("0"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_LOG" &&

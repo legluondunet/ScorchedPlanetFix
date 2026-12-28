@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read-only, strict install verification before any game launch.
+//! Full read-only install audit, followed by exact-version EXE migration if needed.
 //! Uses owner-supplied SHA-256 reference inventories for immutable game assets.
 //! Save slots (*.sav) and splanet.ini are mutable, so validate structure and
 //! safety rather than requiring their original hashes.
@@ -132,29 +132,49 @@ fn inspect_file(root:&Path, entry:&ReferenceFile)->Result<u64,String>{
     }
     Ok(size)
 }
-/// Verify a playable, *patched* edition. This function never modifies data.
-/// Original executable is required in its same-name .bak backup.
-fn verify_install_internal(folder:&Path,require_glide:bool,mut log:impl FnMut(&str))->Result<Report,String>{
+struct AssetAudit {
+    report: Report,
+    installed_hash: String,
+    profile: scorched_planet_fix::FadeProfile,
+}
+
+fn profile_for_audit(digest:&str,allow_upgrade:bool)->Result<scorched_planet_fix::FadeProfile,String>{
+    let profile=profile_from_hash(digest)
+        .ok_or_else(||format!("Unrecognized executable: SHA-256 {digest}"))?;
+    if digest!=profile.patched_hash && !allow_upgrade {
+        return Err(format!("Executable {} is not patched with the current version. Run ScorchedPlanetFix.exe normally to upgrade; --verify is read-only.",
+            profile.label));
+    }
+    Ok(profile)
+}
+
+/// Always read-only. Only normal launch may admit a recognized older EXE
+/// for later migration; strict verification requires the current patch.
+fn verify_install_internal(folder:&Path,require_glide:bool,allow_upgrade:bool,mut log:impl FnMut(&str))->Result<AssetAudit,String>{
     regular_directory(folder)?;
     log("VERIFY: starting full immutable-file SHA-256 audit");
     let exe=scorched_planet_fix::find_installed_exe(folder)?;
     let (_,digest)=hash_file(&exe)?;
-    let profile=profile_from_hash(&digest)
-        .ok_or_else(||format!("Unrecognized executable: SHA-256 {digest}"))?;
-    if digest!=profile.patched_hash{
-        return Err(format!("Executable {} is not patched. Run ScorchedPlanetFix.exe --install-only to repair a recognized older installation.",
-            profile.label));
-    }
+    let profile=profile_for_audit(&digest,allow_upgrade)?;
     // A backup must match the exact edition: never blindly trust a .bak.
     // Construct backup from the file name to stay in its own directory.
     let mut name=exe.file_name().ok_or("Missing executable filename")?.to_os_string();
     name.push(".bak");
     let backup=exe.with_file_name(name);
-    let (_,backup_hash)=hash_file(&backup)?;
-    if backup_hash!=profile.original_hash {
-        return Err(format!("Original backup does not match expected file: {} (SHA-256 {backup_hash})",
-            backup.display()));
-    }
+    // An exact stock EXE can safely supply its own original backup, but
+    // only after the entire installation passes the read-only launch audit.
+    let backup_hash=match fs::symlink_metadata(&backup) {
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound
+            && allow_upgrade && digest==profile.original_hash => None,
+        _ => {
+            let (_,original_hash)=hash_file(&backup)?;
+            if original_hash!=profile.original_hash {
+                return Err(format!("Original backup does not match expected file: {} (SHA-256 {original_hash})",
+                    backup.display()));
+            }
+            Some(original_hash)
+        }
+    };
     let (video,language)=read_scorch_ini(&resolve_case_fold(folder,"splanet.ini")?)?;
     if !video.eq_ignore_ascii_case("video"){
         return Err(format!("INI: video must be relative (video= video), currently {video:?}. Fix the INI before launching."));
@@ -188,36 +208,71 @@ fn verify_install_internal(folder:&Path,require_glide:bool,mut log:impl FnMut(&s
     }
     // Preserve user's game saves (original SP00...SP07.SAV can change during
     // gameplay), and do not require the mutable INI to match original media.
-    log(&format!("VERIFY OK: edition={} executable={} original_backup={} files={} bytes={} video= video",
-        profile.label,digest,backup_hash,data.len(),total));
-    Ok(Report{
-        edition:profile.label,
-        checked_files:data.len()+2, // exe and original backup
-        checked_bytes:total,
-        executable:exe,
+    if digest==profile.patched_hash {
+        log(&format!("VERIFY OK: edition={} executable={} original_backup={} files={} bytes={} video= video",
+            profile.label,digest,profile.original_hash,data.len(),total));
+    } else {
+        log(&format!("VERIFY: all game assets authenticated; recognized executable upgrade required edition={} executable={} original_backup={} files={} bytes={} video= video",
+            profile.label,digest,backup_hash.as_deref().unwrap_or("pending creation from verified original"),data.len(),total));
+    }
+    Ok(AssetAudit{
+        report:Report{
+            edition:profile.label,
+            checked_files:data.len()+2, // exe and original backup (ensured by upgrade)
+            checked_bytes:total,
+            executable:exe,
+        },
+        installed_hash:digest,
+        profile,
     })
 }
 /// Strict user-requested read-only audit, including the installed Glide DLL.
 pub fn verify_install(folder:&Path,log:impl FnMut(&str))->Result<Report,String>{
-    verify_install_internal(folder,true,log)
+    Ok(verify_install_internal(folder,true,false,log)?.report)
 }
 
-/// Used before installing a *missing* optional Glide runtime. The game
-/// executable, original .bak and every immutable original game asset are
-/// verified once before any file in the game folder is created.
-pub fn verify_game_assets(folder:&Path,log:impl FnMut(&str))->Result<Report,String>{
-    verify_install_internal(folder,false,log)
+/// Audit all immutable assets once before modifying anything. Upgrade an
+/// authenticated stock/older EXE if needed before returning a playable report.
+/// Unrecognized executables and incompatible data are never overwritten.
+pub fn prepare_game_assets_for_launch(folder:&Path,mut log:impl FnMut(&str))->Result<Report,String>{
+    let audit=verify_install_internal(folder,false,true,&mut log)?;
+    if audit.installed_hash!=audit.profile.patched_hash {
+        gameframe::preflight_glide(folder)?;
+        log(&format!("PATCH: automatically upgrading {} from {} to {}",
+            audit.profile.label,audit.installed_hash,audit.profile.patched_hash));
+        let result=scorched_planet_fix::apply_verified_upgrade(&audit.report.executable,&audit.installed_hash)?;
+        log(&result);
+        // The patcher already checks the exact published target fingerprint
+        // after atomic replacement and verifies (or creates) the original backup.
+        log(&format!("VERIFY OK: edition={} executable={} original_backup={} files={} bytes={} video= video",
+            audit.profile.label,audit.profile.patched_hash,audit.profile.original_hash,
+            audit.report.checked_files-2,audit.report.checked_bytes));
+    }
+    Ok(audit.report)
+}
+
+// These exact verified editions were examined for native WinMM and engine
+// phase signatures. Other retail executables remain opt-out pending analysis.
+fn native_gamepad_supported(edition:&str)->bool{
+    edition==scorched_planet_fix::EN_ES_IT_PROFILE.label
+        || edition==scorched_planet_fix::FR_DE_PROFILE.label
+        || edition==scorched_planet_fix::US_PROFILE.label
 }
 
 /// Consume the report from an already completed, full game-data audit.
 /// The wrapper is independently validated immediately before spawning.
 pub fn launch_preverified(report:Report,folder:&Path,session_id:&str,
-                           force_first_log:bool,mut log:impl FnMut(&str))->Result<Child,String>{
+                           force_first_log:bool,sdl3:Option<&Path>,mut log:impl FnMut(&str))->Result<Child,String>{
     log(&format!("LAUNCH: verified {} immutable files for {} before starting game",
         report.checked_files,report.edition));
     let mut command=Command::new(&report.executable);
     command.current_dir(folder);
     gameframe::configure_process(&mut command,folder,session_id,force_first_log,|message|log(message))?;
+    crate::sdl3_runtime::configure_process(&mut command,sdl3);
+    if let Some(root)=folder.parent(){
+        let status=crate::sdl3_runtime::configure_early_probe(&mut command,root,sdl3,native_gamepad_supported(report.edition));
+        log(&format!("SDL3: native input {} ({})",status,report.edition));
+    }
     command.spawn()
         .map_err(|e|format!("Unable to launch {}: {e}",report.executable.display()))
 }
@@ -225,6 +280,36 @@ pub fn launch_preverified(report:Report,folder:&Path,session_id:&str,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn only_launch_admits_recognized_executable_upgrades(){
+        use scorched_planet_fix::*;
+        for (profile,previous) in [
+            (US_PROFILE,US_PREVIOUS_PATCHED_SHA256),
+            (EN_ES_IT_PROFILE,EN_ES_IT_PREVIOUS_PATCHED_SHA256),
+            (FR_DE_PROFILE,FR_DE_PREVIOUS_PATCHED_SHA256),
+            (FR_DE_ALT_PROFILE,FR_DE_ALT_PREVIOUS_PATCHED_SHA256),
+        ] {
+            for hash in [profile.original_hash,previous] {
+                assert_eq!(profile_for_audit(hash,true).unwrap(),profile);
+                assert!(profile_for_audit(hash,false).is_err());
+            }
+            for allow_upgrade in [true,false] {
+                assert_eq!(profile_for_audit(profile.patched_hash,allow_upgrade).unwrap(),profile);
+            }
+        }
+        for (hash,profile) in [(FADELOW_SHA256,US_PROFILE),(EN_ES_IT_FADELOW_SHA256,EN_ES_IT_PROFILE)] {
+            assert_eq!(profile_for_audit(hash,true).unwrap(),profile);
+            assert!(profile_for_audit(hash,false).is_err());
+        }
+        assert!(profile_for_audit("unknown",true).is_err());
+        assert!(profile_for_audit("unknown",false).is_err());
+    }
+    #[test] fn native_gamepad_verified_retail_gate(){
+        assert!(native_gamepad_supported(scorched_planet_fix::EN_ES_IT_PROFILE.label));
+        assert!(native_gamepad_supported(scorched_planet_fix::FR_DE_PROFILE.label));
+        assert!(!native_gamepad_supported(scorched_planet_fix::FR_DE_ALT_PROFILE.label));
+        assert!(native_gamepad_supported(scorched_planet_fix::US_PROFILE.label));
+        assert!(!native_gamepad_supported("unknown"));
+    }
     #[test] fn detect_edition_manifest_and_supported_languages(){
         for (edition,files,min) in [
             ("US 1.08",manifest_for("US 1.08").unwrap(),80usize),
