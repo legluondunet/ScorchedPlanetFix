@@ -668,6 +668,52 @@ static void test_engine_screens(void){
     sc_pad_session_stop(NULL);
 }
 
+/* Test the actual results dispatch, including cross-context edge gating. */
+static void test_score_keyboard(void){
+    DWORD phase=3,stage=6,slot=0,lang=1,width=640,height=480;
+    static uint16_t scans[6][256];
+    scans[1][0x1e]='A';scans[1][0x30]='B';scans[1][0x1c]=13;
+    scans[1][0x0e]=8;scans[1][0x39]=32;
+    sample=(ScPadSample){.id=17};foreground=1;minimized=0;
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed&&fixture_import_count()==1);
+    engine_state=&phase;score_stage=&stage;score_slot=&slot;score_vk_installed=1;
+    score_width=&width;score_height=&height;
+    save_vk_language=&lang;save_vk_scans=&scans[0][0];
+    JOYCAPSA caps;assert(fixture_import_caps(0,&caps,sizeof(caps))==JOYERR_NOERROR);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    unsigned enters=drop_down,keys=vk_down,escapes=escape_down;
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==++enters);
+    stage=7;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(score_vk.active&&!score_vk.armed&&drop_down==enters);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(score_vk.armed);
+    vk_expected_key='A';vk_expected_scan=0x1e;
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(vk_down==++keys&&vk_up==keys&&drop_down==enters);
+    sc_pad_session_outer_tick(fixture_window(),NULL);assert(vk_down==keys);
+    sample.buttons=0;sample.rx=22000;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(score_vk.selected==1);
+    sample.rx=0;sample.buttons=SP_SOUTH;vk_expected_key='B';vk_expected_scan=0x30;
+    sc_pad_session_outer_tick(fixture_window(),NULL);assert(vk_down==++keys);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_START;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(escape_down==escapes&&vk_down==keys);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_NORTH;vk_expected_key=13;vk_expected_scan=0x1c;
+    sc_pad_session_outer_tick(fixture_window(),NULL);assert(vk_down==++keys);
+    stage=8;vk_expected_key=0;
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(!score_vk.active&&drop_down==enters);
+    sample.buttons=0;sc_pad_session_outer_tick(fixture_window(),NULL);
+    sample.buttons=SP_SOUTH;sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(drop_down==++enters);
+    sc_pad_session_stop(NULL);score_vk_installed=0;score_stage=score_slot=score_width=score_height=NULL;
+    vk_down=vk_up=0;
+}
+
 /* Qualified native state is substituted explicitly; this fixture has
  * no retail game binary. Exercise the real session's routing, not a
  * duplicate mapper, with a simulated rotation/name-edit state. */
@@ -1329,6 +1375,7 @@ int main(void){
     test_binding();
     test_intro();
     test_engine_screens();
+    test_score_keyboard();
     test_save_carousel();
     test_static_briefing();
     test_save_arrows();
