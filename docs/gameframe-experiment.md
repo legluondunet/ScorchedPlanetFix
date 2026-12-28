@@ -651,3 +651,691 @@ independent and remains disabled by default. Matrox is unchanged.
 The FR/DE layout was statically qualified; in-game FR/DE and Wine
 validation remains outstanding. The default 60 FPS path is validated,
 not an assertion that all simulation is independent of every FPS cap.
+
+### Tests I/J: distinguish flat horizon geometry from local shadows
+
+The controller/save work and the later timing corrections have been validated
+independently. Do not mix those changes with another aesthetic atmosphere
+trial. The previous flat RGB(8,8,8) state predicate also matched shadows, so
+changing its constant colour is not safe. The Glide 2.4 reference (grFogTable
+and guFogTableIndexToW) agrees with GameFrame's table-index knot positions and
+fog blend; this does not establish hardware-exact interpolation or prove a
+compatibility fault. Reference:
+https://www.bitsavers.org/components/3dfx/Glide_Reference_Manual_2.4_199707.pdf
+
+With the normal 60 FPS settings, `[3DFX] EnhancedAtmosphere=0` and
+`[Debug] Log=1`, test from the 3DFX installation in PowerShell:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_HORIZON_TRIAL = "flat-fog"
+.\ScorchedPlanetFix.exe
+```
+
+Save one screenshot at the opening of mission 1 and one near a clearly
+visible bird/building shadow. If useful, repeat from the same positions with
+`$env:SCORCHED_GLIDE_HORIZON_TRIAL = "flat-w"`. The first test labels the
+actual fog-table opacity; the second labels the eye-space W derived from
+the same reciprocal-W input used by the GameFrame shader.
+
+| Debug colour | Flat-fog (0–255) | Flat-w |
+| --- | --- | --- |
+| Red | <64 | <16 |
+| Orange | 64–<128 | 16–<64 |
+| Yellow | 128–<192 | 64–<256 |
+| Green | 192–<230 | 256–<1024 |
+| Cyan | 230–<250 | 1024–<4096 |
+| Blue | 250–<254.5 | 4096–<16384 |
+| Magenta | >=254.5 | >=16384 |
+
+Only the exact previously matched flat black-table-fog constant state
+receives a marker. Restoring the uniform to zero for every other state
+prevents it leaking into textured terrain, other effects or UI. Neither
+mode changes clears, alpha/chroma tests, depth state, geometry, movement,
+timing or the ordinary/default atmosphere. The colours are diagnostics,
+not a proposed appearance or a proof of geometric provenance. Some
+shadows may use other state, so an uncoloured shadow is not a measurement.
+The log contains `SCORCHED_HORIZON_TRIAL mode=FlatFog` / `FlatW` and up to
+four distinct `SCORCHED_HORIZON_DISTANCE` native fog tables.
+
+Restore ordinary output:
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL -ErrorAction SilentlyContinue
+```
+
+If the horizon and shadows occupy distinct fog/distance ranges, an
+optional selective enhancement can subsequently be tested at the measured
+boundary. If they overlap, use native draw provenance or a reference
+capture instead of tuning an arbitrary colour/depth cutoff. No production
+change should be enabled from this test alone.
+
+Local verification on the exact pinned GameFrame files: all four relevant
+patch stages applied, Python syntax passed, actual scene shaders compiled
+and linked on Mesa with GLSL 1.30 and 1.50; 17 synthetic fragment
+checks passed (both seven-band palettes, two default-output samples and
+the previous source marker). Windows CI and physical screenshots are
+needed to validate the complete integration.
+
+### Test I result / tests K and L: selective far-fog enhancement
+
+December 26 Windows playtest (`ScorchedPlanetFix(20261226-113031).log`,
+FlatFog, EnhancedAtmosphere=0): the horizon band was cyan (fog 230..<250),
+while visible nearby building shadows and some bird fragments were red
+(fog <64). The native table was the same black fog profile, starting at
+7 and saturating at 255. The screenshots establish separation for those
+particular positions, not all distant shadows or other levels. Typical
+in-game telemetry stayed near 59 FPS; no timing changes are involved.
+
+Retain the original fog opacity and blend towards the previous warm
+haze RGB(48,35,30) only for high-opacity fog: exact original colour up to
+192/255, smooth transition from 192 to 230/255, full haze fog colour
+at 230/255 and above. This is a proposed optional visual enhancement,
+not a demonstrated Glide accuracy fix. It preserves the native texture
+contribution and does not change alpha, depth, clears, geometry, gamma,
+input, or game timing. Nearby flat shadows in the measured red band
+are untouched; distant shadows may blend into the same haze naturally.
+The same previously observed three world-state predicates constrain the
+correction; other draws stay native. No default setting changes.
+
+For the coherent far-horizon + textured-world comparison (test K),
+with `[3DFX] EnhancedAtmosphere=1` and `[Debug] Log=1`:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+.\ScorchedPlanetFix.exe
+```
+
+Look for mode=FarWorld and matched=far_flat / far_textured.
+Check the starting horizon, approach a building (including its shadow),
+watch birds, and drive and fire for several minutes. Compare against
+EnhancedAtmosphere=0. If the combination appears problematic, test L
+uses the same ramp on flat geometry alone, with
+`$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-horizon"`.
+This isolates far flat geometry while keeping textured-world fog native;
+a visible seam is possible. It is not expected to improve all dark hills.
+The earlier modes are retained for diagnostic comparison, not validated
+as defaults. Restore EnhancedAtmosphere=0 when done.
+
+Local verification: exact pinned source patch anchors, Python syntax, scene
+shader compile/link in GLSL 1.30 and 1.50, the prior 17 synthetic fragment
+checks and 53 additional selective fog checks (bit-identical nearby output,
+transition and endpoint colours, texture contribution, alpha/chroma,
+fog-free and texture-disabled paths). Physical K result: the horizon was lighter and the nearby shadows were
+not recoloured uniformly, but the vehicle still exhibited the known
+ground-motion fault. A subsequent run with EnhancedAtmosphere=0
+reproduced that fault; test O then corrected it independently at 60 FPS.
+The remaining visual result needs independent validation on that baseline.
+
+### Test P: repeat the selective horizon on the validated physics baseline
+
+Merge the 60 FPS ground-substep correction (#80) into this branch without
+altering the previously built far-world shader/matching predicates.
+This isolates the outstanding atmosphere validation rather than introducing
+another change to the fog ramp, render depth, or engine timing.
+Use FPSLimit=60, EnhancedAtmosphere=1, Log=1 in their existing INI sections.
+In PowerShell:
+
+```powershell
+Remove-Item Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+The runtime must report `ground_substeps_installed` and
+`SCORCHED_ATMOSPHERE enabled=1 mode=FarWorld`. Start mission 1 at the
+usual viewpoint, compare the horizon and nearby shadows, then test steep
+slopes, flight, birds, moving effects, and save preview. Maintain a few
+minutes of gameplay and report the FPS. Normal play, no diagnostic
+colouring, no depth/clear experiments. The optional enhancement still
+defaults to off and no source/geometry shadow redesign is included.
+If a visual defect appears again, separate a far-horizon-only trial from
+the far-world trial on this same physics baseline. Shadow softness and
+additional levels are separate future work.
+
+### Test Q: isolate and attenuate candidate native shadow projections
+
+Test P (Windows, 2.0.2-048308c4, December 26 log 230833) logged both
+far-world atmosphere paths and the default ground-substep correction.
+Over 182.8 seconds of phase 2 the weighted FPS was 58.7, median 58.8;
+after the entry interval all 90 intervals were 58.3–59.1 FPS. Visual
+acceptance of the horizon is still separate from this experiment.
+
+Unlike SpiderMan2k2Fix's animated-mesh coverage mask, Glide already receives
+projected triangles in screen coordinates. First check whether native
+near-flat primitives are usable as shadow geometry before intercepting
+caster meshes or generating a new mask. The Test I flat-state/fog
+classification is **not** known to be exclusive to shadows: visible
+bird fragments also used it.
+
+Add two explicitly opt-in modes in one build, on the Test P branch. No
+production DynamicShadows INI setting yet. Only mission phase 2, triangle
+batches targeting the back buffer, the exact previously observed flat
+RGB(8,8,8) state, native black table fog and untextured shader output.
+Do not affect diagnostic false colours. The per-batch uniform is reset
+to zero on ineligible batches, including primitive/phase switches.
+The native source-alpha blend is retained. The hide mode discards
+only surviving fragments with native table fog <64; attenuation scales
+the already-tested native alpha by 96/255 up to fog 64, smoothly restoring
+native alpha over fog 64..128. Far fragments (>=128) are bit-identical;
+no geometry, extra pass, depth/clear or engine timing changes. This is
+not a soft-edge mask yet. Native framebuffer alpha can differ on affected
+fragments, and overlapping projected triangles can still accumulate
+opacity. If birds or anything other than shadows disappear/become
+translucent, reject the predicate and establish native draw provenance.
+
+Use FPSLimit=60, EnhancedAtmosphere=1, Log=1 in their existing INI sections.
+Keep the baseline and all other settings identical between launches:
+
+```powershell
+Remove-Item Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "hide-near"
+.\ScorchedPlanetFix.exe
+```
+
+Check a building and its shadow up close, a flying bird and its moving
+ground shadow, the horizon and vehicle manoeuvrability. Then quit and
+repeat using:
+
+```powershell
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "alpha-near"
+.\ScorchedPlanetFix.exe
+```
+
+The log records mode and first matching **candidate state**, not a
+guarantee that a fragment was changed or that a native caster was identified.
+Restore native shadows with
+`Remove-Item Env:SCORCHED_GLIDE_SHADOW_TRIAL -ErrorAction SilentlyContinue`.
+No default behaviour changes. The horizon trial must stay explicit;
+the prior legacy INI default mode remains pending independent approval.
+
+Local verification: five exact patch anchors applied to previously
+verified GameFrame render files, Python syntax, actual scene shaders
+compiled and linked in Mesa GLSL 1.30 and 1.50, 60 synthetic blended-pixel
+assertions (hide/attenuate, smooth restoration, native distant values,
+texture/fog guards and alpha test). Windows CI and runtime screenshots
+must confirm the integrated build; no new native shadow implementation
+is claimed.
+
+### Test R: denser, feathered native projection coverage
+
+Test Q2 showed lighter shadows but visible polygon edges and overlaps.
+Test R keeps the Q predicate and the exact native geometry, and adds a
+third opt-in mode, `soft-near`. A separate native-resolution coverage
+texture receives the eligible fragments with MAX blending: overlapping
+triangles **within the same contiguous batch** cannot darken one another.
+The center opacity is capped at 153/255 (60%, versus Q2's native-alpha
+multiplier of 96/255), never more than native alpha, with the original
+fog 64..128 transition. A nine-tap bilinear tent filter softens the mask
+over approximately 2–3 native pixels. The blurred alpha is composited
+once over the world at the original batch's draw position, using dark
+neutral RGB(6,6,6), without writing framebuffer alpha. Far fragments
+(fog >=128) retain the original pass; the far horizon remains on Test P.
+Only the small affected region and a filter guard are cleared on the
+mask FBO, not the game's buffers. No readback. The optional program and
+FBO have a native fallback, and a per-frame budget (64 batches or three
+native screen areas) limits overhead. Logs report mask draws and budget
+fallbacks. No physics, input, depth, timing, production defaults, or menu
+changes. This is native projected geometry, not a new world-space shadow
+system; separate batches may still overlap, and the Q candidate was not
+proven exclusive to shadows. Reject visual regressions in birds, world
+objects, horizon, or UI; compare performance and ground motion.
+
+With FPSLimit=60, EnhancedAtmosphere=1, Log=1, in PowerShell:
+
+```powershell
+Remove-Item Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+Remove-Item Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "soft-near"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Check moving bird shadows, building silhouettes, cross-triangle seams,
+steep hills, and FPS. Return to Q2 with `alpha-near` or remove the shadow
+environment variable to use native shadows. Do not merge before the
+runtime test.
+
+### Test S: native shadow provenance (read-only)
+
+Reject R after the user reported flashing between dense and almost transparent
+shadows, distinct hard edges and rotating birds. In R's nine-minute log, at
+least 749,000 batches exhausted the coverage-mask per-frame budget; fallback
+could therefore alternate with filtered passes. No causal link to bird
+rotation is established. S disables all Q/R shadow experiments whenever
+`SCORCHED_GLIDE_SHADOW_TRACE=1`, even if a stale trial variable is set.
+It retains the existing far-world atmosphere trial and ground substep fix.
+
+At game-thread submission, record the outermost native x86 stdcall return
+address for triangle-producing Glide exports, before the compiler prologue.
+The ABI, original arguments, and original draw routine are preserved.
+Correlate the previously observed flat dark state with native module-relative
+callsite, triangle count, draw sequence, bounding rectangle, vertex reciprocal
+W and alpha range; one frame per 60 swaps, up to 24 sites/state combinations
+per sampled frame. Verify the module before reporting game RVA. No framebuffer
+readback, extra renderer draw, shader colour changes, physics or timing changes.
+The diagnostic may still add CPU overhead and its x86 thunks need runtime
+verification. A caller in shared dispatch is not itself proof of a shadow
+caster. Use the logged native RVAs to distinguish horizon, models and projected
+shadows before developing a new filter. Do not merge this diagnostic branch.
+
+With FPSLimit=60, EnhancedAtmosphere=1, Log=1:
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_SHADOW_TRIAL, Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRACE = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Play briefly near buildings and birds, compare native shadow stability and
+bird behaviour, then send the log. This is intentionally not a new shadow fix.
+
+### Test T: resolve the caller above the RenderWare flat-polygon routine
+
+S captured 25,010 candidate triangles over 253 sampled mission frames, all
+at the same return address 0x10003C6F. The maintainer's previously supplied
+RWDLVOOD.DLL has the exact verified retail hash. Static inspection shows
+that address is the return from a shared flat-polygon submission routine
+(RVA 0x3A10), not a dedicated shadow function. T passes the original entry
+stack pointer as a second diagnostic argument and checks the loaded module's
+exact prologue/call bytes before reading the known stack-frame layout.
+ReadProcessMemory safely reads the parent at entry ESP+44 and, only for the
+specific verified forwarding routine, the outer parent at ESP+56.
+Record the polygon's native material identity and two fields already used
+by its flat-color combiner. Group by caller/parent/material, not by vertex
+alpha; alpha in S was zero because this path uses constant alpha. Additional
+bounded main-image stack addresses are explicitly unproven hints, not an
+unwind. No read is used to change rendering, geometry, gameplay or timing.
+Maximum 64 groups per sampled frame. Native shadows remain selected during
+the trace; use the same commands as test S. Do not merge an experiment
+without runtime validation. There is still no new shadow effect in T.
+
+### Test U: RGB-only markers from exact native material provenance
+
+T sampled 239 mission frames (15,784 candidate triangles; zero overflow).
+The DLL signature matched. The observed EN/ES/IT game return sites grouped
+as follows: 0x7F5F8 (6,177), 0x9F3FC (9,408), 0xA1A3A (199). All use
+the same flat RenderWare routine. Material fields (255,0) account for
+6,954 triangles across the first two sites; this is consistent with the
+same black material going through normal or clipped geometry. It is not
+yet visual proof of shadow identity. U checks the verified DLL and the
+three game-call signatures, then emits a distinct tagged primitive:
+
+- Red: fields (255,0), parent 0x7F5F8 or 0x9F3FC.
+- Cyan: fields (49419263,0), parent 0x9F3FC.
+- Yellow: fields (255,1052688), parent 0xA1A3A.
+- Any unknown site/field combination: native output.
+
+Tags are captured only in mission on the game thread, then carried by the
+triangle command. Only RGB after normal fog/alpha/chroma tests changes.
+The render thread retains native blend/depth/geometry/order and flushes
+only when necessary for the new batch tag. The old Q/R trials are disabled.
+All other editions fail closed on mismatched signatures. No game memory
+writes or physics changes. Safe provenance reads on all candidate draws
+can add CPU cost; keep performance telemetry active. Not a production
+shadow fix; do not merge. With Log=1, FPSLimit=60, EnhancedAtmosphere=1:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_SHADOW_TRIAL, Env:SCORCHED_GLIDE_SHADOW_TRACE, Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_ORIGINS = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Capture the horizon, building shadows and birds in a short session, and
+share screenshots and log. If red also marks unrelated geometry, continue
+isolating the caller rather than shipping a global material filter.
+
+### Test V: soften only verified projected shadow silhouettes
+
+U confirmed red projected shadows beneath birds, civilians, buildings and
+rocks. Yellow marked parts of grey bird meshes, not their shadows. U logged
+1,057,803 red and 28,045 yellow triangles; no cyan in this session (the
+far-world atmosphere path stayed visually intact). Mission-window FPS
+averaged 58.65. V accepts red provenance only, with the additionally checked
+constant-alpha combiner [2,0,1,2,0]; yellow and any unverified geometry use
+the normal path. The diagnostic RGB mode remains separately available.
+
+V draws consecutive certified projections into a private, cleared coverage
+mask at output resolution. White opaque coverage unions overlapping
+triangles before darkening the scene once, using fixed 72% peak opacity
+and a 9-tap tent filter with 1.5 native-pixel sample spacing. It does not
+blur the terrain, models, cockpit, or atmosphere. Native framebuffer
+operations (including normal geometry, LFB, presentation and readback)
+are barriers, and incompatible clip/alpha-write states split runs. The
+original alpha-buffer write is reproduced from the unfiltered mask when
+requested. There is no per-frame budget fallback, fog threshold or
+gameplay/timing patch. Shader/FBO setup failure selects native shadows.
+The effect is still experimental: short interleaved runs can increase GPU
+cost and shadows in separate runs can overlap. It is not a shadow-map
+replacement and the existing native projections determine the silhouettes.
+
+With Log=1, FPSLimit=60, EnhancedAtmosphere=1:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_SHADOW_ORIGINS, Env:SCORCHED_GLIDE_SHADOW_TRACE, Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-soft"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Check density, softened outer contours, movement, flicker, overlapping
+shadows, horizon and FPS. No other editions are enabled until their native
+call signatures are separately verified. Do not merge before runtime validation.
+
+
+### Test W: retain V projected shadows, request vertical synchronization
+
+V confirmed the desired shadow appearance with 58.66 mission-window FPS
+(58.65 for U). Retain the same provenance, mask, opacity and penumbra
+unchanged. Test W adds only the INI setting `[3DFX] VSync=1` (default,
+automatically migrated; set 0 to disable). The launcher passes it to the
+Glide wrapper, which requests WGL swap interval 1 or 0 after creating
+the current context and when moving it onto the game's window. Missing
+extension or a rejected request is non-fatal. The log records requested
+interval, setter result and reported interval if available. Driver
+overrides may take precedence. No changes to the game-thread limiter,
+physics, atmosphere, shadow shaders or Matrox path. Wait for in-game
+validation before merging.
+
+Repeat V's PowerShell environment, with Log=1, FPSLimit=60,
+EnhancedAtmosphere=1, ShowFPS=1 and VSync=1. Compare tearing, frame
+rate, controller response, navigation of slopes, bird behavior
+and shadow flicker with V. If needed, repeat at VSync=0 after a restart.
+
+
+### Test X: cap projected-shadow density across interleaved runs
+
+Test W reported dark straight seams inside large terrain shadows. W log
+confirms the VSync request was accepted and reported interval 1; measured
+mission-window frame rate was approximately 58.73 FPS. The colour and
+penumbra were otherwise preferred. The likely cause is that overlapping
+projected runs (separated by native draw barriers) were darkened by
+successive alpha blends, although each individual run unions triangles.
+
+X adds opt-in `origin-cap`, using the exact same certified geometry,
+colour (6/255), peak opacity (0.72) and 1.5-native-pixel filter as V/W.
+It caps accumulated filtered coverage at 1 per pixel rather than
+multiplying transmittance for each run. A second private RGBA8 target
+records the previous RGB result and coverage; a separate result FBO
+samples the actual current draw-buffer RGB and resolves only the new
+opacity delta. Native draw order, alpha buffer writes, depth and frame
+limiter are preserved. RGB comparison invalidates history when a native
+draw changes a pixel; same-colour overwrites cannot be distinguished,
+and overlapping penumbrae may become slightly denser than their true
+geometric union. History resets at frame/clear/drawable boundaries.
+There are extra GPU passes and allocation; compare performance.
+Unavailable history FBOs use the W per-run path for that resolution.
+The old `origin-soft` remains available for an A/B comparison.
+
+With W's INI (VSync=1, EnhancedAtmosphere=1, FPSLimit=60, ShowFPS=1,
+Log=1), use:
+
+```powershell
+Remove-Item Env:SCORCHED_GLIDE_SHADOW_ORIGINS, Env:SCORCHED_GLIDE_SHADOW_TRACE, Env:SCORCHED_GLIDE_HORIZON_TRIAL, Env:SCORCHED_GLIDE_FOG_TRIAL, Env:SCORCHED_GLIDE_FRAME_CLEAR_TRIAL, Env:SCORCHED_PHYSICS_CADENCE, Env:SCORCHED_GROUND_SUBSTEPS -ErrorAction SilentlyContinue
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-cap"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Check seam interiors up close, shadow edges and overlapping actors,
+occlusion by opaque geometry, movement/animation, HUD, FPS and tearing.
+Do not merge until validated.
+
+### Test Y: faster capped shadows, same rendering targets
+
+X measured 57.85 FPS in mission (minimum two-second window 44.2),
+versus W 58.73 FPS (minimum 50.3). The aim is sustained 60 FPS without
+altering simulation, limiter, resolution, VSync, or the shadow style.
+
+Opt-in `origin-fast` keeps the exact X geometry, 72% opacity,
+1.5-native-pixel penumbra, per-pixel coverage cap and native draw order.
+On OpenGL 4.5+ with valid entry points, it uses an independent
+two-colour-attachment framebuffer and glTextureBarrier. The composite
+reads each output pixel from the native colour and coverage history
+exactly once and writes both outputs in the same fragment, preserving
+the alpha buffer. This replaces X's separate resolve, history blit,
+native RGB and alpha passes. A separate framebuffer avoids changing
+the native buffer's attachment/draw-buffer settings. GL 4.5, shader
+and FBO checks select X's portable cap when unavailable; no new
+mandatory GL entry points. The existing RGB-history ambiguity for
+same-colour overwrites remains unchanged. Log first use as
+`fast-path=gl45-texture-barrier mrt=2` and count `fast_runs`.
+
+The local Mesa GL 4.5 synthetic test verified cap saturation, half-mask
+joining, alpha preservation/write and replacement of a previously
+shadowed pixel by native geometry. This is not a GPU performance
+benchmark. Real Windows and Wine testing is required.
+
+Keep X's INI and change only the shadow trial:
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-fast"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Compare mission-window FPS (especially near broad overlapping shadows),
+shadow seams, occlusion, vehicle climbing/turning and birds. No
+automatic change in quality or FPS limit. Do not merge until validated.
+
+### Test Z: exact dirty-page LFB acceleration
+
+Y's single-pass GL 4.5 compositing was active for all logged shadow
+runs, but mission average was 56.98 FPS (minimum two-second window
+43.8, seven windows below 50). X measured 57.85 FPS (minimum 44.2).
+These are separate runs, not controlled identical scenery. In Y's
+3,738 sampled mission frames the synchronous Glide APIs averaged
+11.61 ms/frame, of which early-LFB captures alone averaged 8.55 ms
+(101.5 captures/frame, about 31.18 million logical pixel positions).
+The slow windows also show additional draw-side CPU time, not
+limiter waiting. Prior AVX2 scanning was already active.
+
+Z adds an opt-in Windows MEM_WRITE_WATCH staging allocation. The
+game has the same stable writable pointer, size, stride and marker.
+GetWriteWatch locates the actual written pages; only the affected
+rows in unswizzled captures are passed through the exact existing
+SIMD marker scan. The existing pixel decoding, alpha, origin,
+image construction, command order, and capture boundaries are
+unchanged. Only touched pages within the original clear prefix
+need resetting to the marker. Pages outside the prefix are retained
+for later resolution or mode changes. Swizzled/reference scans
+retain the old full-scan path; invalid tracking or API failure
+disables tracking and falls back to the full scan/reset. No
+address-dependent guess about where the HUD is drawn.
+
+Windows tests exercise the actual write-watch allocation, query,
+reset, out-of-prefix retention, 16/32-bit bounds and plain fallback.
+The `SCORCHED_LFB_WRITEWATCH` counters report the actual dirty-page
+extent; `lfb_scan_pixels` is the old logical full-frame accounting,
+not the number of pixel positions actually scanned in this mode.
+Windows and Wine performance/compatibility remain to be verified
+on real gameplay; no automatic reduction in render resolution or
+shadow quality, and no FPS limiter, VSync or physics change.
+
+Use Y's INI and same shadow configuration for comparison:
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-fast"
+$env:SCORCHED_GLIDE_LFB_WRITEWATCH = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+For the matching baseline, remove SCORCHED_GLIDE_LFB_WRITEWATCH
+and restart without changing other settings. Check the HUD, radar,
+effects, save thumbnails and the same large-shadow gameplay area.
+Do not merge until validated.
+
+### Test AA: narrow bright seams in the mothership's shadow
+
+Z measured 58.84 FPS in mission (58.90 excluding the initial transition
+window, minimum 58.4 thereafter). LFB capture time averaged 2.29 ms
+versus 8.55 ms in Y. The tester reports only the remaining fine lines in
+the large mothership shadow; the screenshot shows light interior seams.
+The precise cause is not yet proven: narrow gaps in the projected mask
+are a plausible explanation, distinct from X's excessive overlap.
+
+Opt-in `origin-seam` retains origin-fast's verified silhouettes, caps,
+72% opacity, 1.5-native-pixel penumbra, draw order, and raw native-alpha
+writes. The same nine mask samples already used for filtered coverage
+also estimate directional enclosure. Three of four opposite pairs
+must have strong coverage before the filter lifts under-coverage;
+continuous support avoids distance/size thresholds. At a covered crack
+shoulder, conditionally sample beyond deficient tent taps to avoid
+leaving a second line beside the original seam. The GL 4.5 fast and
+portable cap shaders share this test. No additional GPU passes; fully
+covered and entirely empty pixels need no extra samples. The cost of
+conditional seam/edge confirmation reads must be measured in game.
+No change to LFB, VSync or simulation.
+This is a local approximation, not reconstruction of geometry:
+wider openings, seams between separate runs, and lines caused by the
+terrain itself are not guaranteed to be repaired. Small real enclosed
+gaps may be softened as well.
+
+Local synthetic EGL/Mesa checks compiled and linked both baseline and
+seam versions of both shaders. The portable composite filled one-output-
+pixel horizontal, vertical and diagonal gaps in a 2x-scale mask;
+straight axial boundaries, wide gaps, entirely clear and entirely
+covered masks matched the old shader. The actual GL 4.5 MRT shader
+also resolved the narrow seam and its shoulder to the interior colour
+with unchanged native alpha and exterior colour in a synthetic
+separate-input test. Real Windows/Wine FPS and mothership rendering
+still require validation. Rust unit tests also
+cover the directional support rule.
+
+Keep Z settings:
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-seam"
+$env:SCORCHED_GLIDE_LFB_WRITEWATCH = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+For A/B, use origin-fast (Z) with all other settings unchanged and
+restart. Check the mothership's shadow at multiple viewpoints, small
+bird/building shadows, slope behaviour, FPS. Do not merge before
+validation.
+
+### Test AB: F12 shadow provenance capture (no rendering tweak)
+
+AA was confirmed active (`origin-seam`, GL 4.5 fast path, write-watch
+and VSync enabled). Its post-transition mission windows averaged
+58.87 FPS, minimum 58.3; AA did not remove the remaining mothership
+lines. Instead of making the per-run filter wider, AB collects evidence
+from the actual frame. Use Z's `origin-fast` baseline, without AA's
+extra heuristic, and enable the independent diagnostics.
+
+Press F12 briefly while the 3DFX game is focused and the large shadow
+is on-screen (preferably stationary). The next frame is captured before
+swap and history reset. Only that frame records tagged projected
+geometry, with a bounded allocation, and replays its exact union into
+the existing private mask. No native drawing or shadow blending is
+changed. The BMP in the launcher log folder
+(`ScorchedShadow-<timestamp>-<frame>.bmp`) contains four lossless
+output-resolution panels:
+
+- top-left: final native scene before presentation gamma/overlay;
+- top-right: raw projected coverage union (white = projected polygon,
+  black = no polygon), ignoring later native occlusion;
+- bottom-left: accumulated filtered coverage in grayscale, magenta
+  where a later draw changed the recorded shadow RGB;
+- bottom-right: approximate pre-shadow scene, inverted only for pixels
+  whose recorded RGB still matches the final RGB.
+
+The history comparison cannot identify a same-colour overwrite, nor
+reconstruct original RGB exactly after quantization. This is diagnostic
+evidence rather than an automatic line removal. Only the requested
+capture frame incurs extra readbacks, replay and file IO. A hitch is
+possible; outside a capture the existing shadow and timing paths
+remain unchanged.
+
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-fast"
+$env:SCORCHED_GLIDE_LFB_WRITEWATCH = "1"
+$env:SCORCHED_GLIDE_SHADOW_DUMP = "1"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+Keep Log=1. Send the original BMP (not a resized screenshot) and log.
+Do not merge until the source of the residual seam is established.
+
+### Test AC: resolve the accumulated raw union interior
+
+AB captured both frames 7995 and 8237 at 1280x960 output. In each,
+the fine lines are absent from the raw geometry union but are present
+in filtered history with unchanged final RGB. In the fully covered
+7x7 interior, 2260 and 1947 pixels respectively have positive coverage
+below 255; most have exactly 191 (12/16 tent weight). The exact nine
+tap union footprint admits 2264 and 1952 pixels. This indicates missing
+coverage after individual runs, not a geometric hole in the projected
+union. The captures do not identify which interleaved draw or run
+boundary causes the partial coverage.
+
+AC is separately opt-in (GL 4.5 fast path only). Keep the existing
+per-run R-channel coverage and accumulate the raw union in the
+otherwise unused mask alpha channel: clear alpha once per history
+epoch, then clear RGB only in each run's guard. Overlapping polygons
+write opaque alpha idempotently. Before swap, one bounded MRT resolve
+reads the existing scene/history at the same pixel and samples the
+raw union (a detached texture). Only a partially shadowed pixel whose
+current RGB still matches history, and whose entire original nine-tap
+footprint is covered by the union, is topped up to full coverage.
+This excludes silhouette edges, zero-coverage pixels, and later RGB
+overwrites. Preserve native alpha, the original opacity of 0.72, draw
+order and simulation. The history RGB test cannot detect a same-colour
+overwrite or distinguish all geometric occlusions. No extra geometry
+replay or readback in normal play; one additional bounded GPU pass and
+a mask clear per frame. If GL4.5 or shader/FBO support is unavailable,
+retain the existing cap/fast path. F12 remains optional and includes
+the resolved result in its history panel.
+
+The actual GLSL was compiled and exercised locally with Mesa GL4.5
+on synthetic RGBA8 feedback textures (MRT, texture barrier, preserved
+alpha and overwritten/zero/full/edge pixels); channel-selective clear
+was also tested. Windows live performance and visuals remain to be
+verified. AB's active windows (frame ends 6072..8370 excluding the
+two capture windows) averaged 57.38 FPS, so do not claim a locked 60.
+
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-union"
+$env:SCORCHED_GLIDE_LFB_WRITEWATCH = "1"
+$env:SCORCHED_GLIDE_SHADOW_DUMP = "0"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Keep Log=1; inspect the mothership shadow and the FPS during the
+wave, with ordinary gameplay and no capture. If lines remain, enable
+the optional dump for the next run. Do not merge before validation.
+
+
+### AC validation and consolidation (2026-12-28)
+
+The maintainer approved AC after observing the mothership shadow without
+the earlier lines. The Windows test used GL 4.5 MRT, VSync interval 1,
+far-world atmosphere and write-watch; 24 complete mission windows
+(48.188 seconds) averaged 58.44 FPS, minimum 57.1 and maximum 58.9.
+This is not a locked 60 FPS guarantee.
+
+Normal launcher configuration now enables AC through
+`[3DFX] DynamicShadows=1` (default), and selects the validated far-world
+path when `EnhancedAtmosphere=1` (default remains 0). VSync remains on
+by default. Write-watch is normally enabled, with exact full-scan fallback;
+the explicit environment override is still supported. Disable either
+visual feature in the INI to restore its original path. No new diagnostic
+capture or physics probe is enabled by default. Previous experiment
+commands are retained above for historical reproduction; remove
+trial overrides for the normal configuration. Supported game signatures
+and GL fallback remain unchanged. Other editions and Wine still require
+live confirmation of the consolidated settings.

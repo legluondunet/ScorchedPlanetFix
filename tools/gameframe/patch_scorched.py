@@ -103,7 +103,28 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
     else if (uFog == 1) c = mix(c, uFogColor, vColor.a);
     // Keep alpha, chroma and rasterization unchanged. Mark only fragments
     // whose final RGB is nearly black (8/255 or below before presentation).
-    if (uScorchedHorizon != 0 && all(lessThanEqual(c, vec3(8.0 / 255.0)))) {
+    if (uScorchedHorizon == 3 || uScorchedHorizon == 4) {
+        // Only the exact flat RGB(8,8,8) state receives marker 3/4.
+        // Respect all of the existing alpha/chroma tests. The colour bands
+        // reveal whether the horizon and the shadows share fog coordinates.
+        int band;
+        if (uScorchedHorizon == 3) {
+            float f = fogTable(vOow);
+            band = f < 64.0 ? 0 : f < 128.0 ? 1 : f < 192.0 ? 2 :
+                   f < 230.0 ? 3 : f < 250.0 ? 4 : f < 254.5 ? 5 : 6;
+        } else {
+            float w = 1.0 / max(vOow, 1e-9);
+            band = w < 16.0 ? 0 : w < 64.0 ? 1 : w < 256.0 ? 2 :
+                   w < 1024.0 ? 3 : w < 4096.0 ? 4 : w < 16384.0 ? 5 : 6;
+        }
+        if      (band == 0) c = vec3(1.0, 0.0, 0.0); // red
+        else if (band == 1) c = vec3(1.0, 0.5, 0.0); // orange
+        else if (band == 2) c = vec3(1.0, 1.0, 0.0); // yellow
+        else if (band == 3) c = vec3(0.0, 1.0, 0.0); // green
+        else if (band == 4) c = vec3(0.0, 1.0, 1.0); // cyan
+        else if (band == 5) c = vec3(0.0, 0.0, 1.0); // blue
+        else                c = vec3(1.0, 0.0, 1.0); // magenta
+    } else if (uScorchedHorizon != 0 && all(lessThanEqual(c, vec3(8.0 / 255.0)))) {
         if (any(greaterThan(beforeFog, vec3(8.0 / 255.0)))) {
             c = vec3(0.0, 1.0, 0.0); // green: darkened by fog
         } else if (uScorchedHorizon == 2 && uCC.x == 1 && uCC.z == 1 &&
@@ -138,9 +159,15 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
         // variable is read once per process, so normal mode needs no GL call.
         let marker = scorched_horizon_marker(horizon);
         if marker != 0 {
-            (gl.Uniform1i)(p.loc("uScorchedHorizon"), marker);
+            // In the selective trials, reset to zero for every ineligible
+            // state. No false-colour carry-over to terrain, HUD or menus.
+            let selected = scorched_horizon_state_marker(horizon, s, fog);
+            (gl.Uniform1i)(p.loc("uScorchedHorizon"), selected);
+            if selected >= 3 {
+                scorched_horizon_distance_table(s);
+            }
         }
-        if horizon != ScorchedHorizonTrial::Normal {
+        if horizon != ScorchedHorizonTrial::Normal && marker < 3 {
             scorched_horizon_state(s, fog);
         }""")
     replace("render/state.rs",
@@ -155,13 +182,15 @@ uniform int uScorchedHorizon; // diagnostic-only false colours""")
 
 // Explicit, process-local diagnostics. Neither mode is enabled by default.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ScorchedHorizonTrial { Normal, Classify, Source, DepthAlways }
+enum ScorchedHorizonTrial { Normal, Classify, Source, DepthAlways, FlatFog, FlatW }
 
 fn scorched_horizon_trial_from(value: &str) -> ScorchedHorizonTrial {
     match value {
         "classify" => ScorchedHorizonTrial::Classify,
         "source" => ScorchedHorizonTrial::Source,
         "depth-always" => ScorchedHorizonTrial::DepthAlways,
+        "flat-fog" => ScorchedHorizonTrial::FlatFog,
+        "flat-w" => ScorchedHorizonTrial::FlatW,
         _ => ScorchedHorizonTrial::Normal,
     }
 }
@@ -182,8 +211,26 @@ fn scorched_horizon_marker(trial: ScorchedHorizonTrial) -> i32 {
     match trial {
         ScorchedHorizonTrial::Classify => 1,
         ScorchedHorizonTrial::Source => 2,
+        ScorchedHorizonTrial::FlatFog => 3,
+        ScorchedHorizonTrial::FlatW => 4,
         _ => 0,
     }
+}
+
+fn scorched_horizon_state_marker(trial: ScorchedHorizonTrial, s: &State, fog: i32) -> i32 {
+    let marker = scorched_horizon_marker(trial);
+    if marker >= 3 && scorched_atmosphere_kind(s, fog) != 1 { 0 } else { marker }
+}
+
+// Record the exact native fog table for the marked flat state. At most four
+// distinct tables per process, not per draw or frame.
+fn scorched_horizon_distance_table(s: &State) {
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<Vec<[u8; 64]>>> = OnceLock::new();
+    let mut seen = SEEN.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() >= 4 || seen.contains(&s.fog_table) { return; }
+    seen.push(s.fog_table);
+    crate::log::log!("SCORCHED_HORIZON_DISTANCE constant=0x{:08X} table={:?}", s.constant, s.fog_table);
 }
 
 fn scorched_horizon_depth_func(trial: ScorchedHorizonTrial, requested: u32) -> u32 {
@@ -191,7 +238,7 @@ fn scorched_horizon_depth_func(trial: ScorchedHorizonTrial, requested: u32) -> u
 }
 
 fn scorched_horizon_clear(trial: ScorchedHorizonTrial, rgb: [f32; 3]) -> [f32; 3] {
-    if scorched_horizon_marker(trial) != 0 && rgb == [0.0; 3] {
+    if matches!(trial, ScorchedHorizonTrial::Classify | ScorchedHorizonTrial::Source) && rgb == [0.0; 3] {
         [0.0, 1.0, 1.0] // cyan: black game clear colour, not a drawn triangle
     } else { rgb }
 }
@@ -234,11 +281,30 @@ fn scorched_horizon_state(s: &State, effective_fog: i32) {
 mod scorched_horizon_trial_tests {
     use super::*;
     #[test]
+    fn selective_distance_markers_exclude_other_states() {
+        let mut s = State::new(640, 480);
+        for (trial, marker) in [(ScorchedHorizonTrial::FlatFog, 3), (ScorchedHorizonTrial::FlatW, 4)] {
+            s.fog_mode = 2;
+            s.blend = [1, 5, 4, 0];
+            s.alpha_test = [5, 0];
+            s.cc = [1, 0, 1, 2, 0];
+            s.constant = 0xff08_0808;
+            assert_eq!(scorched_horizon_state_marker(trial, &s, 2), marker);
+            assert_eq!(scorched_horizon_state_marker(trial, &s, 0), 0);
+            s.constant = 0xff00_0000;
+            assert_eq!(scorched_horizon_state_marker(trial, &s, 2), 0);
+            s.constant = 0xff08_0808;
+            s.cc = [3, 1, 0, 1, 0];
+            assert_eq!(scorched_horizon_state_marker(trial, &s, 2), 0);
+        }
+    }
+
+    #[test]
     fn horizon_diagnostics_are_independent_and_opt_in() {
-        for value in ["", "0", "1", "invalid", "Classify", "off", "classify", "source", "depth-always"] {
+        for value in ["", "0", "1", "invalid", "Classify", "off", "classify", "source", "depth-always", "flat-fog", "flat-w"] {
             let trial = scorched_horizon_trial_from(value);
             assert_eq!(scorched_horizon_marker(trial), match value {
-                "classify" => 1, "source" => 2, _ => 0
+                "classify" => 1, "source" => 2, "flat-fog" => 3, "flat-w" => 4, _ => 0
             });
             for func in 0..=15 {
                 assert_eq!(scorched_horizon_depth_func(trial, func),
@@ -259,7 +325,7 @@ def apply_atmosphere_patch() -> None:
     replace("render/shaders.rs",
             "uniform int uScorchedHorizon; // diagnostic-only false colours",
             """uniform int uScorchedHorizon; // diagnostic-only false colours
-uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world""")
+uniform int uScorchedAtmosphere; // 0 original, 1/2 legacy, 3/4 selective far fog""")
     replace("render/shaders.rs",
             "    if (uFog == 2) c = mix(c, uFogColor, fogTable(vOow) / 255.0);",
             """    if (uFog == 2) {
@@ -271,6 +337,14 @@ uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world
             c = haze;
         } else if (uScorchedAtmosphere == 2 && uTexFn != 0 && uTexFn != 10) {
             c = mix(c, haze, f * f);
+        } else if (uScorchedAtmosphere == 3 ||
+                   (uScorchedAtmosphere == 4 && uTexFn != 0 && uTexFn != 10)) {
+            // Test I: near shadows <64/255; the far flat band is 230..<250.
+            // Keep native opacity and the exact native RGB below 192/255.
+            // Fade only the fog colour (not the whole object) through the
+            // gap to full warm haze at 230/255; no changes to alpha/depth.
+            float farWeight = smoothstep(192.0 / 255.0, 230.0 / 255.0, f);
+            c = mix(c, mix(uFogColor, haze, farWeight), f);
         } else {
             c = mix(c, uFogColor, f);
         }
@@ -298,7 +372,7 @@ uniform int uScorchedAtmosphere; // 0 original, 1 flat horizon, 2 textured world
 // One build can test either treatment by itself; the selected mode is fixed
 // for the entire process to keep the comparison and uniform reset predictable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ScorchedAtmosphereMode { Off, Both, HorizonOnly, FogOnly }
+enum ScorchedAtmosphereMode { Off, Both, HorizonOnly, FogOnly, FarHorizon, FarWorld }
 
 fn scorched_atmosphere_from(value: &str, trial: &str) -> ScorchedAtmosphereMode {
     if value != "1" { return ScorchedAtmosphereMode::Off; }
@@ -306,6 +380,8 @@ fn scorched_atmosphere_from(value: &str, trial: &str) -> ScorchedAtmosphereMode 
         "" | "both" => ScorchedAtmosphereMode::Both,
         "horizon-only" => ScorchedAtmosphereMode::HorizonOnly,
         "fog-only" => ScorchedAtmosphereMode::FogOnly,
+        "far-horizon" => ScorchedAtmosphereMode::FarHorizon,
+        "far-world" => ScorchedAtmosphereMode::FarWorld,
         _ => ScorchedAtmosphereMode::Off,
     }
 }
@@ -326,6 +402,8 @@ fn scorched_atmosphere_filter(mode: ScorchedAtmosphereMode, kind: i32) -> i32 {
     match (mode, kind) {
         (ScorchedAtmosphereMode::Both | ScorchedAtmosphereMode::HorizonOnly, 1) => 1,
         (ScorchedAtmosphereMode::Both | ScorchedAtmosphereMode::FogOnly, 2) => 2,
+        (ScorchedAtmosphereMode::FarHorizon | ScorchedAtmosphereMode::FarWorld, 1) => 3,
+        (ScorchedAtmosphereMode::FarWorld, 2) => 4,
         _ => 0,
     }
 }
@@ -339,7 +417,7 @@ fn scorched_atmosphere_kind(s: &State, effective_fog: i32) -> i32 {
         return 0;
     }
     if s.cc == [1, 0, 1, 2, 0] && s.constant == 0xff08_0808 && !s.uses_texture() {
-        1 // original flat RGB(8,8,8) horizon
+        1 // flat RGB(8,8,8): far horizon and some nearby shadows
     } else if (s.cc == [3, 1, 0, 1, 0] || s.cc == [3, 1, 1, 1, 0]) && s.uses_texture() {
         2 // textured world; shader also checks actual texture binding
     } else { 0 }
@@ -352,7 +430,13 @@ fn scorched_atmosphere_log(kind: i32) {
     let bit = 1u8 << kind;
     if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
         crate::log::log!("SCORCHED_ATMOSPHERE matched={} haze=0x30231E",
-            if kind == 1 { "flat_horizon" } else { "textured_world" });
+            match kind {
+                1 => "flat_horizon",
+                2 => "textured_world",
+                3 => "far_flat fog_ramp=192..230",
+                4 => "far_textured fog_ramp=192..230",
+                _ => "unknown",
+            });
     }
 }
 
@@ -362,7 +446,7 @@ mod scorched_atmosphere_tests {
     #[test]
     fn only_explicit_one_enables_enhancement() {
         for value in ["", "0", "true", "off", "2"] {
-            for trial in ["", "both", "horizon-only", "fog-only", "invalid"] {
+            for trial in ["", "both", "horizon-only", "fog-only", "far-horizon", "far-world", "invalid"] {
                 assert_eq!(scorched_atmosphere_from(value, trial), ScorchedAtmosphereMode::Off);
             }
         }
@@ -371,6 +455,8 @@ mod scorched_atmosphere_tests {
             ("both",ScorchedAtmosphereMode::Both,[0,1,2]),
             ("horizon-only",ScorchedAtmosphereMode::HorizonOnly,[0,1,0]),
             ("fog-only",ScorchedAtmosphereMode::FogOnly,[0,0,2]),
+            ("far-horizon",ScorchedAtmosphereMode::FarHorizon,[0,3,0]),
+            ("far-world",ScorchedAtmosphereMode::FarWorld,[0,3,4]),
             ("invalid",ScorchedAtmosphereMode::Off,[0,0,0]),
         ] {
             assert_eq!(scorched_atmosphere_from("1", trial), mode);
@@ -414,6 +500,250 @@ mod scorched_atmosphere_tests {
     }
 }
 """)
+
+
+def apply_shadow_trial_patch() -> None:
+    # First shadow A/B: reuse the native flat projection. The measured near
+    # fog band is a candidate, not established caster identity (bird bodies
+    # can share it). Never recolour the horizon or change depth/order/timing.
+    replace("render/shaders.rs",
+            "uniform int uScorchedAtmosphere; // 0 original, 1/2 legacy, 3/4 selective far fog",
+            """uniform int uScorchedAtmosphere; // 0 original, 1/2 legacy, 3/4 selective far fog
+uniform int uScorchedShadowTrial; // 0 native, 1 isolate, 2 attenuate native alpha""")
+    replace("render/shaders.rs",
+            "    oColor = vec4(c, a);",
+            """    // The existing source-alpha blend already composites with the
+    // terrain. Change opacity only after the native alpha/chroma tests;
+    // leave the far fog colour, texture, depth and all other draws intact.
+    if (uScorchedShadowTrial != 0 && uFog == 2 && uTexFn == 10) {
+        float shadowFog = fogTable(vOow);
+        if (uScorchedShadowTrial == 1 && shadowFog < 64.0) discard;
+        if (uScorchedShadowTrial == 2 && shadowFog < 128.0) {
+            float nativeWeight = smoothstep(64.0, 128.0, shadowFog);
+            a *= mix(96.0 / 255.0, 1.0, nativeWeight);
+        }
+    }
+    oColor = vec4(c, a);""")
+    replace("render/shaders.rs",
+            '"uFogColor", "uScorchedHorizon", "uScorchedAtmosphere",',
+            '"uFogColor", "uScorchedHorizon", "uScorchedAtmosphere", "uScorchedShadowTrial",')
+    # Update at batch submission, not only dirty state transitions: a
+    # mission/menu transition or triangle/line switch may reuse the state.
+    replace("render/mod.rs",
+            "            (gl.DrawArrays)(self.prim, 0, n as i32);",
+            """            let trial = state::scorched_shadow_trial();
+            if trial != 0 {
+                let marker = state::scorched_shadow_marker(
+                    trial, &self.state, crate::scorched_pad::visual_phase(),
+                    self.prim == TRIANGLES, g.frame.front);
+                (gl.Uniform1i)(g.programs.scene.loc("uScorchedShadowTrial"), marker);
+                state::scorched_shadow_log(marker);
+            }
+            (gl.DrawArrays)(self.prim, 0, n as i32);""")
+    with (ROOT / "render/state.rs").open("a", encoding="utf-8") as out:
+        out.write(r"""
+
+// Diagnostic only. Do not expose a production setting until shadow
+// provenance (including birds, buildings and other levels) is established.
+fn scorched_shadow_from(value: &str) -> i32 {
+    match value {
+        "hide-near" => 1,
+        "alpha-near" => 2,
+        _ => 0,
+    }
+}
+
+pub(super) fn scorched_shadow_trial() -> i32 {
+    static TRIAL: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *TRIAL.get_or_init(|| {
+        let trial = scorched_shadow_from(
+            &std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").unwrap_or_default());
+        if trial != 0 {
+            crate::log::log!("SCORCHED_SHADOW_TRIAL mode={} scope=mission-back-triangles",
+                if trial == 1 { "hide-near" } else { "alpha-near" });
+        }
+        trial
+    })
+}
+
+fn scorched_shadow_candidate(trial: i32, s: &State, phase: u32,
+                            triangles: bool, front: bool) -> i32 {
+    if matches!(trial, 1 | 2) && phase == 2 && triangles && !front &&
+        s.color_mask.0 && scorched_atmosphere_kind(s, 2) == 1 {
+        trial
+    } else { 0 }
+}
+
+pub(super) fn scorched_shadow_marker(trial: i32, s: &State, phase: u32,
+                                    triangles: bool, front: bool) -> i32 {
+    if scorched_horizon_trial() != ScorchedHorizonTrial::Normal ||
+        scorched_fog_trial(s, 2) != 2 {
+        return 0;
+    }
+    scorched_shadow_candidate(trial, s, phase, triangles, front)
+}
+
+pub(super) fn scorched_shadow_log(marker: i32) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    if marker != 0 && !SEEN.swap(true, Ordering::Relaxed) {
+        crate::log::log!("SCORCHED_SHADOW_TRIAL matched=flat-candidate mode={} fog_hide_lt=64 fog_alpha_ramp=64..128 peak_alpha_scale=96/255",
+            if marker == 1 { "hide-near" } else { "alpha-near" });
+    }
+}
+
+#[cfg(test)]
+mod scorched_shadow_tests {
+    use super::*;
+    #[test]
+    fn disabled_unless_explicit_and_never_touches_other_states() {
+        for value in ["", "0", "1", "on", "soft", "invalid"] {
+            assert_eq!(scorched_shadow_from(value), 0);
+        }
+        assert_eq!(scorched_shadow_from("hide-near"), 1);
+        assert_eq!(scorched_shadow_from("alpha-near"), 2);
+        let mut s = State::new(640, 480);
+        s.fog_mode = 2;
+        s.blend = [1, 5, 4, 0];
+        s.alpha_test = [5, 0];
+        s.cc = [1, 0, 1, 2, 0];
+        s.constant = 0xff08_0808;
+        for trial in [1, 2] {
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), trial);
+            assert_eq!(scorched_shadow_candidate(0, &s, 2, true, false), 0);
+            for phase in [0, 1, 3, 4, 5] {
+                assert_eq!(scorched_shadow_candidate(trial, &s, phase, true, false), 0);
+            }
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, false, false), 0);
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, true), 0);
+            s.cc = [3, 1, 1, 1, 0];
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.cc = [1, 0, 1, 2, 0];
+            s.depth_mask = true;
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.depth_mask = false;
+            s.color_mask.0 = false;
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.color_mask.0 = true;
+            s.constant = 0xff00_0000;
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.constant = 0xff08_0808;
+            s.fog_mode = 0;
+            assert_eq!(scorched_shadow_candidate(trial, &s, 2, true, false), 0);
+            s.fog_mode = 2;
+        }
+    }
+}
+""")
+
+
+
+def apply_shadow_mask_trial_patch() -> None:
+    # R: coverage union before alpha blend, scoped to native Q candidates.
+    (ROOT / "render/scorched_shadow_mask.rs").write_text(
+        Path(__file__).with_name("scorched_shadow_mask.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("render/state.rs",
+            '        "alpha-near" => 2,',
+            '        "alpha-near" => 2,\n        "soft-near" => 3,')
+    replace("render/state.rs",
+            'if trial == 1 { "hide-near" } else { "alpha-near" }',
+            'match trial { 1 => "hide-near", 2 => "alpha-near", _ => "soft-near" }')
+    replace("render/state.rs", "matches!(trial, 1 | 2)", "matches!(trial, 1 | 2 | 3)")
+    replace("render/state.rs",
+            'peak_alpha_scale=96/255",\n            if marker == 1 { "hide-near" } else { "alpha-near" });',
+            'alpha_scale_q2=96/255 alpha_cap_r=153/255",\n            match marker { 1 => "hide-near", 2 => "alpha-near", _ => "soft-near" });')
+    replace("render/state.rs",
+            '        assert_eq!(scorched_shadow_from("alpha-near"), 2);',
+            '        assert_eq!(scorched_shadow_from("alpha-near"), 2);\n        assert_eq!(scorched_shadow_from("soft-near"), 3);')
+    replace("render/state.rs", "for trial in [1, 2] {", "for trial in [1, 2, 3] {")
+    replace("render/shaders.rs",
+            "uniform int uScorchedShadowTrial; // 0 native, 1 isolate, 2 attenuate native alpha",
+            "uniform int uScorchedShadowTrial; // 0 native, 1 isolate, 2 attenuate, 3 far replay, 4 coverage")
+    replace("render/shaders.rs",
+            "        if (uScorchedShadowTrial == 1 && shadowFog < 64.0) discard;",
+            """        if (uScorchedShadowTrial == 3 && shadowFog < 128.0) discard;
+        if (uScorchedShadowTrial == 4) {
+            if (shadowFog >= 128.0) discard;
+            // Keep the native alpha test and never increase opacity above
+            // the original fragment. GL_MAX unions overlapping coverage.
+            float coverage = mix(min(a, 153.0 / 255.0), a,
+                                 smoothstep(64.0, 128.0, shadowFog));
+            oColor = vec4(coverage);
+            return;
+        }
+        if (uScorchedShadowTrial == 1 && shadowFog < 64.0) discard;""")
+    replace("render/shaders.rs", "const LFB_FS: &str", r"""// Coverage texture in native game pixels. 9 bilinear taps form a
+// separable tent filter; only the outer silhouette gets a penumbra.
+const SHADOW_FS: &str = r#"#version 130
+uniform sampler2D uMask;
+uniform vec2 uScreen;
+uniform vec2 uOutput;
+out vec4 oColor;
+void main() {
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    vec2 stepUV = 1.5 / uScreen;
+    float a = 0.0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            float weight = float((i == 0 ? 2 : 1) * (j == 0 ? 2 : 1));
+            a += weight * texture(uMask, uv + vec2(float(i), float(j)) * stepUV).r;
+        }
+    }
+    oColor = vec4(vec3(6.0 / 255.0), a / 16.0);
+}
+"#;
+
+const LFB_FS: &str""")
+    replace("render/shaders.rs", "    pub present: Program,", "    pub present: Program,\n    pub shadow: Option<Program>,")
+    replace("render/shaders.rs", "        Ok(Programs {", """        // An optional shader must never stop the normal renderer starting.
+        let shadow = if super::state::scorched_shadow_trial() == 3 {
+            match program(gl, QUAD_VS, SHADOW_FS, &[]) {
+                Ok(id) => Some(with_uniforms(gl, id, &["uRect", "uScreen", "uMask", "uOutput"])),
+                Err(e) => {
+                    crate::log::log!("SCORCHED_SHADOW_MASK unavailable=shader fallback=native: {e}");
+                    None
+                }
+            }
+        } else { None };
+        Ok(Programs {
+            shadow,""")
+    replace("render/mod.rs", "mod shaders;", "mod shaders;\nmod scorched_shadow_mask;")
+    replace("render/mod.rs", "    lfb_size: (u32, u32),",
+            "    lfb_size: (u32, u32),\n    shadow_mask: scorched_shadow_mask::ShadowMask,")
+    replace("render/mod.rs", "lfb_size: (0, 0) });",
+            "lfb_size: (0, 0), shadow_mask: Default::default() });")
+    replace("render/mod.rs", """        let Some(g) = &self.gpu else {
+            self.batch.clear();""",
+            """        let Some(g) = &mut self.gpu else {
+            self.batch.clear();""")
+    replace("render/mod.rs", """            let trial = state::scorched_shadow_trial();
+            if trial != 0 {
+                let marker = state::scorched_shadow_marker(
+                    trial, &self.state, crate::scorched_pad::visual_phase(),
+                    self.prim == TRIANGLES, g.frame.front);
+                (gl.Uniform1i)(g.programs.scene.loc("uScorchedShadowTrial"), marker);
+                state::scorched_shadow_log(marker);
+            }
+            (gl.DrawArrays)(self.prim, 0, n as i32);""",
+            """            let trial = state::scorched_shadow_trial();
+            let mut replaced = false;
+            if trial != 0 {
+                let marker = state::scorched_shadow_marker(
+                    trial, &self.state, crate::scorched_pad::visual_phase(),
+                    self.prim == TRIANGLES, g.frame.front);
+                state::scorched_shadow_log(marker);
+                if marker == 3 {
+                    if let Some(p) = &g.programs.shadow {
+                        replaced = g.shadow_mask.draw(gl, &g.frame, &g.programs.scene,
+                            p, &self.state, &self.batch, self.frames);
+                    }
+                }
+                // Failed/irrelevant coverage draws use exactly the native draw.
+                (gl.Uniform1i)(g.programs.scene.loc("uScorchedShadowTrial"),
+                    if marker == 3 { 0 } else { marker });
+            }
+            if !replaced { (gl.DrawArrays)(self.prim, 0, n as i32); }""")
 
 
 def apply_frame_clear_trial_patch() -> None:
@@ -536,6 +866,8 @@ def main() -> None:
     apply_fog_trial_patch()
     apply_horizon_trial_patch()
     apply_atmosphere_patch()
+    apply_shadow_trial_patch()
+    apply_shadow_mask_trial_patch()
     apply_frame_clear_trial_patch()
     # Keep GameFrame's existing GLIDE_LOG output file and write a shared
     # session identifier as soon as the DLL initializes, even if rendering
@@ -949,7 +1281,7 @@ impl ScorchedMenuProbe {
     fn record(&mut self, cmd: &Cmd) {
         if !self.enabled { return; }
         match cmd {
-            Cmd::Triangle(_) | Cmd::Line(_) | Cmd::Point(_) => self.current[0]+=1,
+            Cmd::Triangle(_) | Cmd::ScorchedOriginTriangle(_, _) | Cmd::Line(_) | Cmd::Point(_) => self.current[0]+=1,
             Cmd::Lfb(_) => self.current[1]+=1,
             Cmd::Clear { .. } => self.current[2]+=1,
             Cmd::Swap => {
@@ -1539,11 +1871,631 @@ fn image_from_bounds(l: &Lfb, bounds: (usize, usize, usize, usize),
             """image_scanned(l, w, h,
                 crate::scorched_lfb_scan::scan16(buf, STRIDE, w as usize, h as usize, mark16),
                 |x, y| Some(buf[y * STRIDE + x] as u32).filter(|v| *v != mark16 as u32))""")
+    apply_lfb_writewatch_patch()
+    apply_shadow_trace_patch()
+    apply_shadow_origin_visual_patch()
+    apply_projected_shadow_patch()
+    apply_vsync_patch()
+
     print("Pinned GameFrame Scorched Planet overrides applied: desktop borderless + native input HWND + one-shot startup foreground + INI-configured FPS + menu telemetry + root-menu version overlay + passive SDL3")
     for file in ["window.rs","win32.rs","api/sst.rs"]:
         text=(ROOT/file).read_text()
         if "ChangeDisplaySettings" in text:
             raise RuntimeError(f"Forbidden display mode switch introduced in {file}")
+
+
+
+
+def apply_lfb_writewatch_patch() -> None:
+    # Z: optional exact Windows dirty-page acceleration, retaining the
+    # stable native LFB pointer, all pixel conversion and draw ordering.
+    replace("lib.rs", "mod scorched_lfb_scan;",
+            "mod scorched_lfb_scan;\n#[cfg(windows)]\nmod scorched_lfb_watch;")
+    (ROOT / "scorched_lfb_watch.rs").write_text(
+        Path(__file__).with_name("scorched_lfb_watch.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("api/lfb.rs", "    write: Vec<u32>,",
+            "    write: crate::scorched_lfb_watch::WriteBuffer,")
+    replace("api/lfb.rs", "        write: vec![mark32(); STRIDE * 1024],",
+            "        write: crate::scorched_lfb_watch::WriteBuffer::new(STRIDE * 1024, mark32()),")
+    replace("api/lfb.rs",
+            "        let (mark16, mark32) = (mark16(), mark32());\n        let img = if l.swizzle",
+            "        let (mark16, mark32) = (mark16(), mark32());\n        let dirty = l.write.dirty_prefix(STRIDE * h as usize, mark32);\n        let img = if l.swizzle")
+    replace("api/lfb.rs",
+            "crate::scorched_lfb_scan::scan32(buf, STRIDE, w as usize, h as usize, mark32),",
+            "crate::scorched_lfb_watch::scan32(buf, STRIDE, w as usize, h as usize, mark32, dirty.as_ref()),")
+    replace("api/lfb.rs",
+            "crate::scorched_lfb_scan::scan16(buf, STRIDE, w as usize, h as usize, mark16),",
+            "crate::scorched_lfb_watch::scan16(buf, STRIDE, w as usize, h as usize, mark16, dirty.as_ref()),")
+    replace("api/lfb.rs", "        l.write[..STRIDE * h as usize].fill(mark32);",
+            "        l.write.clear_prefix(STRIDE * h as usize, mark32, dirty.as_ref());")
+
+
+def apply_shadow_trace_patch() -> None:
+    # S: only trace game-thread submission, with native shadow output.
+    replace("lib.rs", "mod scorched_lfb_scan;",
+            "mod scorched_lfb_scan;\n#[cfg(windows)]\nmod scorched_shadow_trace;")
+    (ROOT / "scorched_shadow_trace.rs").write_text(
+        Path(__file__).with_name("scorched_shadow_trace.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("render/state.rs",
+            '        let trial = scorched_shadow_from(\n',
+            '        if crate::scorched_shadow_trace::enabled() {\n'
+            '            crate::log::log!("SCORCHED_SHADOW_TRACE enabled=1 mode=native sample_swaps=60 provenance=renderware-parent");\n'
+            '            return 0;\n        }\n'
+            '        let trial = scorched_shadow_from(\n')
+    replace("api/sst.rs", "    let frame_started=scorched_frame_enter();",
+            "    let frame_started=scorched_frame_enter();\n    crate::scorched_shadow_trace::frame_end();")
+    replace("api/draw.rs", "    push(Cmd::Triangle(t.map(|v| prepare(v, s))));",
+            "    crate::scorched_shadow_trace::observe(s, &t);\n"
+            "    push(Cmd::Triangle(t.map(|v| prepare(v, s))));")
+    # x86 stdcall thunks read the genuine return address before any compiler
+    # prologue. A copy of the arguments plus the caller goes to the original
+    # Rust body; then the thunk pops exactly the original argument byte count.
+    # No unwinder or frame-pointer assumptions. Nested Glide calls retain the
+    # outer caller. Keep the public names and decorated stdcall ABI unchanged.
+    path = ROOT / "api/draw.rs"
+    src = path.read_text(encoding="utf-8")
+    names = {
+        "grDrawTriangle", "grDrawPolygon", "grDrawPolygonVertexList",
+        "grDrawPlanarPolygon", "grDrawPlanarPolygonVertexList",
+        "grAADrawTriangle", "grAADrawPolygon", "grAADrawPolygonVertexList",
+        "guDrawTriangleWithClip", "guAADrawTriangleWithClip",
+        "guDrawPolygonVertexListWithClip",
+    }
+    signature = re.compile(
+        r'#\[unsafe\(no_mangle\)\]\s*pub unsafe extern "system" fn (\w+)\(([^()]*)\) \{')
+    seen = set()
+    def thunk(m):
+        name, params = m.groups()
+        if name not in names:
+            return m.group(0)
+        seen.add(name)
+        args = [p.strip() for p in params.split(",")]
+        arg_names = [p.split(":")[0].strip() for p in args]
+        assert all(p.split(":")[1].strip() in {"*const Vertex", "*const i32", "i32", "u32"} for p in args)
+        n = len(args)
+        body = "scorched_body_" + name
+        # Pass both the immediate return address and entry ESP. The
+        # diagnostic reads a parent only for a signature-verified RenderWare
+        # callsite, while its stack is still live.
+        instructions = ['"mov eax, esp"', '"push eax"', '"push dword ptr [eax]"'] + [
+            f'"push dword ptr [esp + {4 * (n + 2)}]"'] * n + [
+            '"call {body}"', f'"ret {4*n}"', f'body = sym {body}']
+        return (
+            '#[cfg(target_arch = "x86")]\n#[unsafe(naked)]\n#[unsafe(no_mangle)]\n'
+            f'pub unsafe extern "system" fn {name}({params}) {{\n'
+            '    core::arch::naked_asm!(\n        ' + ',\n        '.join(instructions) + ',\n    );\n}\n\n'
+            '#[cfg(not(target_arch = "x86"))]\n#[unsafe(no_mangle)]\n'
+            f'pub unsafe extern "system" fn {name}({params}) {{\n'
+            f'    unsafe {{ {body}({", ".join(arg_names)}, 0, 0) }};\n}}\n\n'
+            '#[inline(never)]\n#[allow(non_snake_case)]\n'
+            f'unsafe extern "system" fn {body}({params}, caller: usize, entry_stack: usize) {{\n'
+            f'    let _scorched_caller = crate::scorched_shadow_trace::enter(caller, entry_stack, "{name}");')
+    src = signature.sub(thunk, src)
+    if seen != names:
+        raise RuntimeError(f"Pin mismatch shadow provenance calls: {names-seen}")
+    path.write_text(src, encoding="utf-8")
+
+def apply_shadow_origin_visual_patch() -> None:
+    # U: transport provenance as a distinct draw command, not mutable global
+    # state or fabricated vertex attributes. Only RGB is changed after fog.
+    replace("cmd.rs", "    Triangle([Vertex; 3]),",
+            "    Triangle([Vertex; 3]),\n    ScorchedOriginTriangle([Vertex; 3], i32),")
+    replace("api/draw.rs", "    push(Cmd::Triangle(t.map(|v| prepare(v, s))));",
+            """    let marker = crate::scorched_shadow_trace::origin_marker(s);
+    let vertices = t.map(|v| prepare(v, s));
+    if marker != 0 {
+        push(Cmd::ScorchedOriginTriangle(vertices, marker));
+    } else {
+        push(Cmd::Triangle(vertices));
+    }""")
+    # Keep old near-distance and expensive mask trials disabled for U.
+    replace("render/state.rs", "if crate::scorched_shadow_trace::enabled() {",
+            "if crate::scorched_shadow_trace::enabled() || crate::scorched_shadow_trace::visual_enabled() {")
+    replace("render/state.rs",
+            '            crate::log::log!("SCORCHED_SHADOW_TRACE enabled=1 mode=native sample_swaps=60 provenance=renderware-parent");',
+            '''            if crate::scorched_shadow_trace::visual_enabled() {
+                crate::log::log!("SCORCHED_SHADOW_ORIGINS enabled=1 mode=rgb-markers");
+            } else {
+                crate::log::log!("SCORCHED_SHADOW_TRACE enabled=1 mode=native sample_swaps=60 provenance=renderware-parent");
+            }''')
+    replace("render/shaders.rs",
+            "uniform int uScorchedShadowTrial;",
+            "uniform int uScorchedOrigin;\nuniform int uScorchedShadowTrial;")
+    replace("render/shaders.rs", "    oColor = vec4(c, a);",
+            """    if (uScorchedOrigin == 1) c = vec3(1.0, 0.0, 0.0);
+    else if (uScorchedOrigin == 2) c = vec3(0.0, 1.0, 1.0);
+    else if (uScorchedOrigin == 3) c = vec3(1.0, 1.0, 0.0);
+    oColor = vec4(c, a);""")
+    replace("render/shaders.rs", '"uScorchedAtmosphere", "uScorchedShadowTrial",',
+            '"uScorchedAtmosphere", "uScorchedShadowTrial", "uScorchedOrigin",')
+    replace("render/mod.rs", "    prim: u32,\n    failed: bool,",
+            "    prim: u32,\n    scorched_origin: i32,\n    failed: bool,")
+    replace("render/mod.rs", "        prim: TRIANGLES,\n        failed: false,",
+            "        prim: TRIANGLES,\n        scorched_origin: 0,\n        failed: false,")
+    # All render-command classification switches must treat the tagged
+    # triangle as an ordinary primitive, including frame-clear telemetry.
+    path = ROOT / "render/mod.rs"
+    src = path.read_text(encoding="utf-8")
+    before = "Cmd::Triangle(_) | Cmd::Line(_)"
+    if src.count(before) != 2:
+        raise RuntimeError("Pin mismatch origin primitive classification")
+    src = src.replace(before, "Cmd::Triangle(_) | Cmd::ScorchedOriginTriangle(_, _) | Cmd::Line(_)")
+    path.write_text(src, encoding="utf-8")
+    replace("render/mod.rs", "matches!(c, Triangle(_) | Line(_) | Point(_))",
+            "matches!(c, Triangle(_) | ScorchedOriginTriangle(_, _) | Line(_) | Point(_))")
+    replace("render/mod.rs", "            Triangle(v) => unsafe { self.vertices(TRIANGLES, &v) },",
+            """            Triangle(v) => unsafe { self.vertices(TRIANGLES, &v, 0) },
+            ScorchedOriginTriangle(v, marker) => unsafe { self.vertices(TRIANGLES, &v, marker) },""")
+    replace("render/mod.rs", "self.vertices(LINES, &v)", "self.vertices(LINES, &v, 0)")
+    replace("render/mod.rs", "self.vertices(POINTS, &[v])", "self.vertices(POINTS, &[v], 0)")
+    replace("render/mod.rs", "unsafe fn vertices(&mut self, prim: u32, vs: &[Vertex]) {",
+            "unsafe fn vertices(&mut self, prim: u32, vs: &[Vertex], origin: i32) {")
+    replace("render/mod.rs", "            if self.prim != prim {\n                self.draw();\n                self.prim = prim;",
+            "            if self.prim != prim || self.scorched_origin != origin {\n                self.draw();\n                self.prim = prim;\n                self.scorched_origin = origin;")
+    replace("render/mod.rs", "            if !replaced { (gl.DrawArrays)(self.prim, 0, n as i32); }",
+            """            if !replaced {
+                if crate::scorched_shadow_trace::visual_enabled() {
+                    (gl.Uniform1i)(g.programs.scene.loc("uScorchedOrigin"), self.scorched_origin);
+                }
+                (gl.DrawArrays)(self.prim, 0, n as i32);
+            }""")
+
+
+def apply_projected_shadow_patch() -> None:
+    # V uses a separate coverage shader and a single mask per consecutive
+    # run of proven projected silhouettes. No distance thresholds/budget
+    # switching, nor changes to the game-side physics.
+    (ROOT / "render/scorched_projected_shadows.rs").write_text(
+        Path(__file__).with_name("scorched_projected_shadows.rs").read_text(encoding="utf-8"),
+        encoding="utf-8")
+    replace("render/state.rs",
+            "if crate::scorched_shadow_trace::enabled() || crate::scorched_shadow_trace::visual_enabled() {",
+            "if crate::scorched_shadow_trace::enabled() || crate::scorched_shadow_trace::visual_enabled() || crate::scorched_shadow_trace::soft_enabled() {")
+    replace("render/state.rs",
+            '            if crate::scorched_shadow_trace::visual_enabled() {',
+            '''            if crate::scorched_shadow_trace::soft_enabled() {
+                crate::log::log!("SCORCHED_PROJECTED_SHADOWS enabled=1 mode={}",
+                    if crate::scorched_shadow_trace::union_enabled() {"origin-union"} else if crate::scorched_shadow_trace::seam_enabled() {"origin-seam"} else if crate::scorched_shadow_trace::fast_enabled() {"origin-fast"} else if crate::scorched_shadow_trace::cap_enabled() {"origin-cap"} else {"origin-soft"});
+            } else if crate::scorched_shadow_trace::visual_enabled() {''')
+    replace("render/shaders.rs", "const SHADOW_FS: &str", r'''// V: opaque coverage at output resolution, then a soft RGB composite.
+const PROJECTED_VS: &str = r#"#version 130
+in vec2 aXY;
+uniform vec2 uScreen;
+void main() {
+    gl_Position = vec4(aXY.x / uScreen.x * 2.0 - 1.0,
+                       1.0 - aXY.y / uScreen.y * 2.0, 0.0, 1.0);
+}
+"#;
+const PROJECTED_FS: &str = r#"#version 130
+out vec4 oColor;
+void main() { oColor = vec4(1.0); }
+"#;
+const PROJECTED_COMPOSITE_FS: &str = r#"#version 130
+uniform sampler2D uMask;
+uniform sampler2D uScene;
+uniform sampler2D uHistory;
+uniform vec2 uScreen;
+uniform vec2 uOutput;
+uniform int uAlphaOnly;
+out vec4 oColor;
+#ifdef SCORCHED_CLOSE_SEAMS
+// A missing outer tap can be a narrow seam OR the real silhouette edge.
+// Confirm coverage just beyond it before replacing that tap. No extra
+// sample for fully covered taps, or where the opposite side is open.
+float seam_tap(vec2 uv, vec2 offset, float tap, float opposite) {
+    if (tap >= 0.999 || opposite <= 0.75) return tap;
+    float support = min(opposite,texture(uMask,uv+2.0*offset).r);
+    return max(tap,support*smoothstep(0.75,1.0,support));
+}
+#endif
+void main() {
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    if (uAlphaOnly == 3) {
+        oColor = texelFetch(uScene, pixel, 0);
+        return;
+    }
+    if (uAlphaOnly == 1) {
+        if (texelFetch(uMask, pixel, 0).r < 0.5) discard;
+        oColor = vec4(1.0);
+        return;
+    }
+    vec2 stepUV = 1.5 / uScreen;
+#ifdef SCORCHED_CLOSE_SEAMS
+    // Exact same 9 samples and tent weights as origin-fast/cap. Opposing
+    // pairs distinguish narrow interior cracks from an outside edge.
+    float nw = texture(uMask,uv+vec2(-1.0,-1.0)*stepUV).r;
+    float n  = texture(uMask,uv+vec2( 0.0,-1.0)*stepUV).r;
+    float ne = texture(uMask,uv+vec2( 1.0,-1.0)*stepUV).r;
+    float w  = texture(uMask,uv+vec2(-1.0, 0.0)*stepUV).r;
+    float c  = texture(uMask,uv).r;
+    float e  = texture(uMask,uv+vec2( 1.0, 0.0)*stepUV).r;
+    float sw = texture(uMask,uv+vec2(-1.0, 1.0)*stepUV).r;
+    float s  = texture(uMask,uv+vec2( 0.0, 1.0)*stepUV).r;
+    float se = texture(uMask,uv+vec2( 1.0, 1.0)*stepUV).r;
+    float cov = nw+ne+sw+se+2.0*(n+w+e+s)+4.0*c;
+    float a0 = min(nw,se), a1 = min(n,s), a2 = min(ne,sw), a3 = min(w,e);
+    // Second smallest support = at least three enclosed directions.
+    float support = min(max(min(a0,a1),min(a2,a3)),
+                        min(max(a0,a1),max(a2,a3)));
+    // Continuous correction: do not switch on object size or distance.
+    // Preserve the outer fade; only strong multi-directional enclosure
+    // can lift existing filtered coverage. Native alpha is untouched.
+    cov = max(cov, 16.0*support*smoothstep(0.75,1.0,support));
+    // At either shoulder of a crack, the centre is covered but a
+    // filter tap lies on the gap. Recover the tent contribution only
+    // if the sample beyond that missing tap is covered too.
+    if (c >= 0.999 && cov < 15.999) {
+        float fnw=seam_tap(uv,vec2(-1.0,-1.0)*stepUV,nw,se);
+        float fn0=seam_tap(uv,vec2( 0.0,-1.0)*stepUV,n,s);
+        float fne=seam_tap(uv,vec2( 1.0,-1.0)*stepUV,ne,sw);
+        float fw =seam_tap(uv,vec2(-1.0, 0.0)*stepUV,w,e);
+        float fe =seam_tap(uv,vec2( 1.0, 0.0)*stepUV,e,w);
+        float fsw=seam_tap(uv,vec2(-1.0, 1.0)*stepUV,sw,ne);
+        float fs0=seam_tap(uv,vec2( 0.0, 1.0)*stepUV,s,n);
+        float fse=seam_tap(uv,vec2( 1.0, 1.0)*stepUV,se,nw);
+        cov = max(cov,fnw+fne+fsw+fse+2.0*(fn0+fw+fe+fs0)+4.0*c);
+    }
+#else
+    float cov = 0.0;
+    for (int j=-1; j<=1; ++j) {
+        for (int i=-1; i<=1; ++i) {
+            float weight = float((i == 0 ? 2 : 1) * (j == 0 ? 2 : 1));
+            cov += weight * texture(uMask, uv + vec2(float(i),float(j))*stepUV).r;
+        }
+    }
+#endif
+    const vec3 shadow = vec3(6.0/255.0);
+    cov /= 16.0;
+    if (uAlphaOnly == 2) {
+        vec3 current = texelFetch(uScene, pixel, 0).rgb;
+        vec4 prior = texelFetch(uHistory, pixel, 0);
+        // An intervening native RGB draw invalidates history at that pixel
+        // when colour changed. Do not apply a stale opacity to a new surface.
+        bool same = all(lessThan(abs(current-prior.rgb), vec3(0.5/255.0)));
+        float previous = same ? prior.a : 0.0;
+        // Saturate coverage rather than multiplying transmittances. Two
+        // half-coverages join at full coverage; opaque overlaps never exceed
+        // the selected peak. Quantize to the history texture's exact steps.
+        float total = floor(min(1.0, previous+cov)*255.0+0.5)/255.0;
+        float delta = 0.72 * max(total-previous,0.0) / (1.0-0.72*previous);
+        oColor = vec4(mix(current,shadow,delta), total);
+        return;
+    }
+    // V remains the original per-run blend for the A/B comparison.
+    oColor = vec4(shadow, 0.72 * cov);
+}
+"#;
+
+
+// Y: GL 4.5 single-pass cap. Each fragment reads only its own texel
+// from the two attached textures, once, after glTextureBarrier.
+const PROJECTED_FAST_VS: &str = r#"#version 450
+void main() {
+    vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+    gl_Position = vec4(c * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+const PROJECTED_FAST_FS: &str = r#"#version 450
+uniform sampler2D uMask;
+uniform sampler2D uScene;
+uniform sampler2D uHistory;
+uniform vec2 uScreen;
+uniform vec2 uOutput;
+uniform int uAlphaWrite;
+layout(location=0) out vec4 oScene;
+layout(location=1) out vec4 oHistory;
+#ifdef SCORCHED_CLOSE_SEAMS
+// A missing outer tap can be a narrow seam OR the real silhouette edge.
+// Confirm coverage just beyond it before replacing that tap. No extra
+// sample for fully covered taps, or where the opposite side is open.
+float seam_tap(vec2 uv, vec2 offset, float tap, float opposite) {
+    if (tap >= 0.999 || opposite <= 0.75) return tap;
+    float support = min(opposite,texture(uMask,uv+2.0*offset).r);
+    return max(tap,support*smoothstep(0.75,1.0,support));
+}
+#endif
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    vec2 stepUV = 1.5 / uScreen;
+#ifdef SCORCHED_CLOSE_SEAMS
+    // Exact same 9 samples and tent weights as origin-fast/cap. Opposing
+    // pairs distinguish narrow interior cracks from an outside edge.
+    float nw = texture(uMask,uv+vec2(-1.0,-1.0)*stepUV).r;
+    float n  = texture(uMask,uv+vec2( 0.0,-1.0)*stepUV).r;
+    float ne = texture(uMask,uv+vec2( 1.0,-1.0)*stepUV).r;
+    float w  = texture(uMask,uv+vec2(-1.0, 0.0)*stepUV).r;
+    float c  = texture(uMask,uv).r;
+    float e  = texture(uMask,uv+vec2( 1.0, 0.0)*stepUV).r;
+    float sw = texture(uMask,uv+vec2(-1.0, 1.0)*stepUV).r;
+    float s  = texture(uMask,uv+vec2( 0.0, 1.0)*stepUV).r;
+    float se = texture(uMask,uv+vec2( 1.0, 1.0)*stepUV).r;
+    float cov = nw+ne+sw+se+2.0*(n+w+e+s)+4.0*c;
+    float a0 = min(nw,se), a1 = min(n,s), a2 = min(ne,sw), a3 = min(w,e);
+    // Second smallest support = at least three enclosed directions.
+    float support = min(max(min(a0,a1),min(a2,a3)),
+                        min(max(a0,a1),max(a2,a3)));
+    // Continuous correction: do not switch on object size or distance.
+    // Preserve the outer fade; only strong multi-directional enclosure
+    // can lift existing filtered coverage. Native alpha is untouched.
+    cov = max(cov, 16.0*support*smoothstep(0.75,1.0,support));
+    // At either shoulder of a crack, the centre is covered but a
+    // filter tap lies on the gap. Recover the tent contribution only
+    // if the sample beyond that missing tap is covered too.
+    if (c >= 0.999 && cov < 15.999) {
+        float fnw=seam_tap(uv,vec2(-1.0,-1.0)*stepUV,nw,se);
+        float fn0=seam_tap(uv,vec2( 0.0,-1.0)*stepUV,n,s);
+        float fne=seam_tap(uv,vec2( 1.0,-1.0)*stepUV,ne,sw);
+        float fw =seam_tap(uv,vec2(-1.0, 0.0)*stepUV,w,e);
+        float fe =seam_tap(uv,vec2( 1.0, 0.0)*stepUV,e,w);
+        float fsw=seam_tap(uv,vec2(-1.0, 1.0)*stepUV,sw,ne);
+        float fs0=seam_tap(uv,vec2( 0.0, 1.0)*stepUV,s,n);
+        float fse=seam_tap(uv,vec2( 1.0, 1.0)*stepUV,se,nw);
+        cov = max(cov,fnw+fne+fsw+fse+2.0*(fn0+fw+fe+fs0)+4.0*c);
+    }
+#else
+    float cov = 0.0;
+    for (int j=-1; j<=1; ++j) {
+        for (int i=-1; i<=1; ++i) {
+            float weight = float((i == 0 ? 2 : 1) * (j == 0 ? 2 : 1));
+            cov += weight * texture(uMask, uv + vec2(float(i),float(j))*stepUV).r;
+        }
+    }
+#endif
+    vec4 current = texelFetch(uScene, pixel, 0);
+    vec4 prior = texelFetch(uHistory, pixel, 0);
+    bool same = all(lessThan(abs(current.rgb-prior.rgb), vec3(0.5/255.0)));
+    float previous = same ? prior.a : 0.0;
+    float total = floor(min(1.0, previous+cov/16.0)*255.0+0.5)/255.0;
+    float delta = 0.72 * max(total-previous,0.0) / (1.0-0.72*previous);
+    // Both targets store the same RGBA8 colour. Preserve native alpha
+    // except for the exact unblurred mask write.
+    vec3 rgb = mix(current.rgb,vec3(6.0/255.0),delta);
+    float a = current.a;
+    if (uAlphaWrite != 0 && texelFetch(uMask,pixel,0).r >= 0.5) a = 1.0;
+    oScene = vec4(rgb,a);
+    oHistory = vec4(rgb,total);
+}
+"#;
+
+// AC: a single final resolve of fully covered union interiors. The
+// previous per-run compositor and native draw order are unchanged.
+// A changed RGB or unshadowed pixel is never touched. Only the mask
+// alpha (not attached to the destination FBO) is read at neighbours.
+const PROJECTED_UNION_FS: &str = r#"#version 450
+uniform sampler2D uMask;
+uniform sampler2D uScene;
+uniform sampler2D uHistory;
+uniform vec2 uScreen;
+uniform vec2 uOutput;
+layout(location=0) out vec4 oScene;
+layout(location=1) out vec4 oHistory;
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec4 prior = texelFetch(uHistory,pixel,0);
+    if (prior.a <= 0.0 || prior.a >= 1.0) discard;
+    vec4 current = texelFetch(uScene,pixel,0);
+    if (any(greaterThanEqual(abs(current.rgb-prior.rgb),vec3(0.5/255.0)))) discard;
+    if (texelFetch(uMask,pixel,0).a < 0.999) discard;
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    vec2 stepUV = 1.5 / uScreen;
+    // Do not change any silhouette edge or its existing penumbra:
+    // every tap of the original tent must lie in the raw union.
+    for (int j=-1; j<=1; ++j) {
+        for (int i=-1; i<=1; ++i) {
+            if (i==0 && j==0) continue;
+            if (texture(uMask,uv+vec2(float(i),float(j))*stepUV).a < 0.999) discard;
+        }
+    }
+    float delta = 0.72*(1.0-prior.a)/(1.0-0.72*prior.a);
+    vec3 rgb = mix(current.rgb,vec3(6.0/255.0),delta);
+    oScene = vec4(rgb,current.a);
+    oHistory = vec4(rgb,1.0);
+}
+"#;
+
+fn projected_seam_source(src: &str) -> std::borrow::Cow<'_, str> {
+    if !crate::scorched_shadow_trace::seam_enabled() {
+        return std::borrow::Cow::Borrowed(src);
+    }
+    let (version, body) = src.split_once('\n').expect("projected GLSL version");
+    std::borrow::Cow::Owned(format!("{version}\n#define SCORCHED_CLOSE_SEAMS 1\n{body}"))
+}
+
+const SHADOW_FS: &str''')
+    replace("render/shaders.rs", "    pub shadow: Option<Program>,",
+            "    pub shadow: Option<Program>,\n    pub projected: Option<(Program, Program)>,\n    pub projected_fast: Option<Program>,\n    pub projected_union: Option<Program>,")
+    replace("render/shaders.rs", "        Ok(Programs {\n            shadow,",
+            '''        let projected = if crate::scorched_shadow_trace::soft_enabled() {
+            match (program(gl, PROJECTED_VS, PROJECTED_FS, &[c"aXY"]),
+                program(gl, QUAD_VS, &projected_seam_source(PROJECTED_COMPOSITE_FS), &[])) {
+                (Ok(mask), Ok(composite)) => Some((
+                    with_uniforms(gl, mask, &["uScreen"]),
+                    with_uniforms(gl, composite, &["uRect","uScreen","uOutput","uMask","uAlphaOnly","uScene","uHistory"]))),
+                _ => {
+                    crate::log::log!("SCORCHED_PROJECTED_SHADOWS unavailable=shader fallback=native");
+                    None
+                }
+            }
+        } else { None };
+        let projected_fast = if crate::scorched_shadow_trace::fast_enabled() &&
+            super::scorched_projected_shadows::fast_api(gl).is_some() {
+            match program(gl, PROJECTED_FAST_VS, &projected_seam_source(PROJECTED_FAST_FS), &[]) {
+                Ok(id) => Some(with_uniforms(gl,id,&["uScreen","uOutput","uMask","uScene","uHistory","uAlphaWrite"])),
+                Err(e) => {
+                    crate::log::log!("SCORCHED_PROJECTED_SHADOWS fast-unavailable=shader fallback=origin-cap: {e}");
+                    None
+                }
+            }
+        } else { None };
+        let projected_union = if crate::scorched_shadow_trace::union_enabled() && projected_fast.is_some() {
+            match program(gl, PROJECTED_FAST_VS, PROJECTED_UNION_FS, &[]) {
+                Ok(id) => Some(with_uniforms(gl,id,&["uScreen","uOutput","uMask","uScene","uHistory"])),
+                Err(e) => {
+                    crate::log::log!("SCORCHED_SHADOW_UNION unavailable=shader fallback=origin-fast: {e}");
+                    None
+                }
+            }
+        } else { None };
+        Ok(Programs {
+            shadow,
+            projected,
+            projected_fast,
+            projected_union,''')
+    replace("render/frame.rs", "    /// Bind the buffer drawing goes to: the back one, or the front one.",
+            """    /// The current drawable's colour texture (sample only from another FBO).
+    pub(super) fn scorched_draw_color(&self) -> u32 {
+        self.color[self.back ^ self.front as usize]
+    }
+
+    /// Bind the buffer drawing goes to: the back one, or the front one.""")
+    replace("render/mod.rs", "mod scorched_shadow_mask;",
+            "mod scorched_shadow_mask;\nmod scorched_projected_shadows;")
+    replace("render/mod.rs", "    shadow_mask: scorched_shadow_mask::ShadowMask,",
+            "    shadow_mask: scorched_shadow_mask::ShadowMask,\n    projected: scorched_projected_shadows::ProjectedShadows,")
+    replace("render/mod.rs", "shadow_mask: Default::default() });",
+            "shadow_mask: Default::default(), projected: Default::default() });")
+    replace("render/mod.rs", "    unsafe fn exec(&mut self, c: Cmd) {", '''    unsafe fn flush_projected(&mut self) {
+        if let Some(g) = &mut self.gpu {
+            if g.projected.pending() {
+                if let Some((coverage, composite)) = &g.programs.projected {
+                    unsafe {
+                        g.projected.flush(&g.gl, &g.frame, g.vbo, coverage, composite, g.programs.projected_fast.as_ref(), g.programs.projected_union.is_some());
+                    }
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    unsafe fn projected_triangle(&mut self, v: &[Vertex; 3]) {
+        // Finish earlier native geometry before entering the mask run.
+        unsafe { self.draw() };
+        let valid = v.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.oow.is_finite());
+        let clip = self.state.clip;
+        let alpha_write = self.state.color_mask.1;
+        if self.gpu.as_ref().is_some_and(|g| !g.projected.compatible(clip, alpha_write)) {
+            unsafe { self.flush_projected() };
+        }
+        if valid {
+            if let Some(g) = &mut self.gpu {
+                if !g.frame.front && g.programs.projected.is_some() {
+                    let ready = unsafe { g.projected.prepare(&g.gl, &g.frame, g.programs.projected_fast.is_some()) };
+                    self.dirty = true;
+                    if ready {
+                        g.projected.add(v, clip, alpha_write);
+                        return;
+                    }
+                }
+            }
+        }
+        // Unavailable/invalid input: preserve original primitive in order.
+        unsafe {
+            self.flush_projected();
+            self.vertices(TRIANGLES, v, 0);
+        }
+    }
+
+    unsafe fn exec(&mut self, c: Cmd) {''')
+    # Preserve the existing clear-trial telemetry, then catch the specific
+    # opt-in tagged draw. All framebuffer operations (including save
+    # snapshots/readback and future new commands) are barriers by default.
+    replace("render/mod.rs",
+            "        unsafe { self.scorched_trial_before_command(&c) };\n        use Cmd::*;",
+            '''        unsafe { self.scorched_trial_before_command(&c) };
+        if let Cmd::ScorchedOriginTriangle(ref v, 4) = c {
+            unsafe { self.projected_triangle(v) };
+            return;
+        }
+        if crate::scorched_shadow_trace::soft_enabled() &&
+            !scorched_projected_shadows::state_only(&c) {
+            unsafe { self.flush_projected() };
+            // AC: resolve raw-union interiors only after all native
+            // draws. No later readback or game logic is reordered.
+            if matches!(&c, Cmd::Swap) && self.gpu.as_ref().is_some_and(|g| g.projected.union_pending()) {
+                unsafe { self.draw() };
+                if let Some(g) = &mut self.gpu {
+                    if let Some(program) = &g.programs.projected_union {
+                        unsafe { g.projected.finish_union(&g.gl, &g.frame, program) };
+                    }
+                }
+                self.dirty = true;
+            }
+            // F12 diagnostics must see the actual last game draw and the
+            // cap history BEFORE it is invalidated or the buffers swap.
+            if matches!(&c, Cmd::Swap) && scorched_projected_shadows::diagnostic_enabled() {
+                unsafe { self.draw() };
+                if let Some(g) = &mut self.gpu {
+                    if let Some((coverage, _)) = &g.programs.projected {
+                        unsafe { g.projected.diagnostic_swap(&g.gl, &g.frame, g.vbo,
+                            coverage, g.hwnd, self.frames as u64) };
+                    }
+                }
+                self.dirty = true;
+            }
+            // Reset the persistent cap only at a surface/frame boundary.
+            // Logical changes and intervening native draws keep order;
+            // per-pixel RGB comparison detects changed native pixels.
+            if crate::scorched_shadow_trace::cap_enabled() {
+                if let Some(g) = &mut self.gpu {
+                    let reset = match &c {
+                        Cmd::Open { .. } | Cmd::Clear { .. } | Cmd::Swap => true,
+                        Cmd::RenderBuffer(b) => g.frame.front != (*b == crate::consts::BUFFER_FRONT),
+                        _ => false,
+                    };
+                    if reset {
+                        g.projected.reset_history();
+                        if !matches!(&c, Cmd::Swap) { g.projected.reset_diagnostic_geometry(); }
+                    }
+                }
+            }
+        }
+        use Cmd::*;''')
+
+def apply_vsync_patch() -> None:
+    # The swap interval belongs to the presentation drawable, not the
+    # game-thread limiter. Set it only after the actual WGL context is current,
+    # including the handoff from the early startup window to the game HWND.
+    replace("window.rs",
+            "/// An OpenGL context on the window's device context, made current on this thread.",
+            r"""/// Apply the requested swap interval on this render thread's current drawable.
+pub fn configure_scorched_vsync() {
+    let requested = if std::env::var("SCORCHED_GLIDE_VSYNC").as_deref() == Ok("0") { 0 } else { 1 };
+    unsafe {
+        // WGL can return null or the sentinel addresses 1, 2, 3, -1
+        // when an extension is not supported.
+        let setter = wglGetProcAddress(c"wglSwapIntervalEXT".as_ptr().cast());
+        if (setter as usize) < 4 || setter as isize == -1 {
+            log!("SCORCHED_VSYNC requested={requested} applied=false reason=extension-unavailable");
+            return;
+        }
+        let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(setter);
+        let applied = set(requested) != 0;
+        let getter = wglGetProcAddress(c"wglGetSwapIntervalEXT".as_ptr().cast());
+        let reported = if (getter as usize) < 4 || getter as isize == -1 {
+            None
+        } else {
+            let get: unsafe extern "system" fn() -> i32 = std::mem::transmute(getter);
+            Some(get())
+        };
+        // Failure is non-fatal: retain whatever interval the driver supplies.
+        // A successful request is not a guarantee against driver overrides.
+        log!("SCORCHED_VSYNC requested={requested} applied={applied} reported={reported:?}");
+    }
+}
+
+/// An OpenGL context on the window's device context, made current on this thread.""")
+    replace("render/mod.rs",
+            "                    (g.dc, g.hwnd) = (dc, hwnd);",
+            """                    (g.dc, g.hwnd) = (dc, hwnd);
+                    crate::window::configure_scorched_vsync();""")
+    replace("render/mod.rs",
+            "            let dc = crate::window::context(hwnd)?;",
+            """            let dc = crate::window::context(hwnd)?;
+            crate::window::configure_scorched_vsync();""")
 
 
 if __name__ == "__main__":
