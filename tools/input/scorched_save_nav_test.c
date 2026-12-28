@@ -75,6 +75,24 @@ int main(void){
     assert(sc_save_vk_hit(0,(86.0f-64.0f)/120.0f,640,480)==-1);
     assert(sc_save_vk_hit(-.3375f,-.5f,640,480)==SC_VK_CANCEL);
     assert(sc_save_vk_hit(0,0,800,600)==-1);
+    /* The results editor reuses the pad's neutral/edge gate but does
+     * not send Escape (native results name entry has no cancel action). */
+    ScSaveKeyboard score={.active=1};
+    assert(!sc_score_vk_step(&score,0,0,SP_SOUTH,SP_SOUTH,0,1)&&!score.armed);
+    assert(!sc_score_vk_step(&score,0,0,0,0,0,2)&&score.armed);
+    assert(sc_score_vk_step(&score,0,0,SP_SOUTH,SP_SOUTH,0,3)=='A');
+    assert(!sc_score_vk_step(&score,-22000,0,0,0,0,4)&&score.selected==17);
+    assert(!sc_score_vk_step(&score,0,22000,0,0,0,5)&&score.selected==35);
+    assert(sc_score_vk_step(&score,0,0,SP_SOUTH,SP_SOUTH,0,6)=='9');
+    assert(!sc_score_vk_step(&score,22000,0,0,0,0,7)&&score.selected==18);
+    assert(!sc_score_vk_step(&score,22000,0,0,0,0,226)&&score.selected==18);
+    assert(!sc_score_vk_step(&score,22000,0,0,0,0,227)&&score.selected==19);
+    assert(sc_score_vk_step(&score,0,0,SP_WEST,SP_WEST,0,228)==8);
+    assert(sc_score_vk_step(&score,0,0,SP_LB,SP_LB,0,229)==32);
+    assert(sc_score_vk_step(&score,0,0,SP_NORTH,SP_NORTH,0,230)==13);
+    assert(!sc_score_vk_step(&score,0,0,SP_EAST,SP_EAST,0,231));
+    assert(!sc_score_vk_step(&score,0,0,0,0,1,232));
+    puts("SCORCHED_SCORE_KEYBOARD_PASS entry, wrap, repeat, editing and no cancel");
     /* Model native English, French and German tables independently
      * of the host keyboard layout, testing the reverse lookup. */
     const char *rows[][4]={

@@ -161,16 +161,16 @@ static inline void sc_save_vk_move(ScSaveKeyboard *k,int d){
     }
     k->selected=row*6u+col;
 }
-static inline unsigned sc_save_vk_step(ScSaveKeyboard *k,int rx,int ry,
+static inline unsigned sc_name_vk_step(ScSaveKeyboard *k,int rx,int ry,
                                       uint32_t physical,uint32_t pressed,
-                                      unsigned escape,uint32_t now){
+                                      unsigned escape,uint32_t now,unsigned score){
     if(!k->active)return 0;
     int neutral=rx>=-8000&&rx<=8000&&ry>=-8000&&ry<=8000;
     if(!k->armed){
         if(neutral&&!physical&&!pressed&&!escape)k->armed=1;
         return 0;
     }
-    if(escape||(pressed&SP_EAST))return 27u;
+    if(escape||(pressed&SP_EAST))return score?0u:27u;
     if(pressed&SP_NORTH)return 13u;
     if(pressed&SP_WEST)return 8u;
     if(pressed&SP_LB)return 32u;
@@ -192,8 +192,24 @@ static inline unsigned sc_save_vk_step(ScSaveKeyboard *k,int rx,int ry,
     }
     if(d==k->direction&&(uint32_t)(now-k->last)<220u)return 0;
     k->direction=d;k->last=now;
-    sc_save_vk_move(k,d);
+    if(score){
+        /* The results screen has room for two rows of eighteen keys. */
+        unsigned row=k->selected/18u,col=k->selected%18u;
+        if(d==1||d==-1)col=(col+(d>0?1u:17u))%18u;
+        else row=1u-row;
+        k->selected=row*18u+col;
+    }else sc_save_vk_move(k,d);
     return 0;
+}
+static inline unsigned sc_save_vk_step(ScSaveKeyboard *k,int rx,int ry,
+                                      uint32_t physical,uint32_t pressed,
+                                      unsigned escape,uint32_t now){
+    return sc_name_vk_step(k,rx,ry,physical,pressed,escape,now,0);
+}
+static inline unsigned sc_score_vk_step(ScSaveKeyboard *k,int rx,int ry,
+                                       uint32_t physical,uint32_t pressed,
+                                       unsigned escape,uint32_t now){
+    return sc_name_vk_step(k,rx,ry,physical,pressed,escape,now,1);
 }
 static inline int sc_save_vk_hit(float x,float y,unsigned w,unsigned h){
     if((w!=320u&&w!=640u)||(h!=200u&&h!=400u&&h!=480u)||

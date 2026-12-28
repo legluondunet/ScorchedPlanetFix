@@ -163,6 +163,22 @@ static unsigned save_vk_installed,save_vk_painted,save_vk_last_selection;
 static const volatile DWORD *save_vk_language;
 static const uint16_t *save_vk_scans;
 static int save_vk_last_type;
+/* Independent native results editor, never a save-menu context. */
+typedef int (WINAPI *ScScoreFont)(const char*,int,int,DWORD,DWORD,unsigned);
+static ScSaveKeyboard score_vk;
+static ScScoreFont score_font;
+static const volatile DWORD *score_stage,*score_slot,*score_width,*score_height;
+static unsigned score_vk_installed;
+static unsigned sc_score_vk_geometry(void){
+    if(!score_width||!score_height)return 0;
+    unsigned w=*score_width,h=*score_height;
+    return (w==320u&&h==200u)||(w==640u&&(h==400u||h==480u));
+}
+static unsigned sc_score_vk_context(void){
+    return score_vk_installed&&engine_state&&*engine_state==3u&&score_stage&&
+        *score_stage==7u&&score_slot&&*score_slot<10u&&save_vk_scans&&save_vk_language&&
+        *save_vk_language>=1u&&*save_vk_language<=5u&&sc_score_vk_geometry();
+}
 static const volatile DWORD *save_submenu;
 static ScStatusFont save_name_font;
 static unsigned save_arrow_visible;
@@ -824,6 +840,67 @@ static void sc_native_normalize_message(MSG *msg){
         }
     }
 }
+/* Draw through the original 2D results-screen font, in its own pixel
+ * coordinates. The original title, rows, blinking caret and scoring are
+ * untouched. Never draw when the native editor is not waiting for a name. */
+static int WINAPI sc_score_title(const char *title,int x,int y,DWORD font,DWORD dest,unsigned style){
+    int result=score_font(title,x,y,font,dest,style);
+    if(!sc_score_vk_context()||!score_vk.active||!pad.id||!font||
+       !score_width||!score_height||style!=1u)return result;
+    unsigned w=*score_width,h=*score_height;
+    if(!((w==320u&&h==200u)||(w==640u&&(h==400u||h==480u))))return result;
+    int scale=(int)(w/320u),glyph=8*scale;
+    int ox=x-120*scale,oy=y-10*scale;
+    if(ox<0||oy<0||ox+320*scale>(int)w||oy+200*scale>(int)h)return result;
+    int type=sc_sdl3_controller_type(&pad);
+    const char *hint=sc_guide_ps(type)?"X=ADD SQ=DEL L1=SPACE TRI=OK":"A=ADD X=DEL LB=SPACE Y=OK";
+    int hint_width=score_font(hint,0,0,font,dest,2u);
+    if(hint_width>0&&hint_width<=(int)w)
+        score_font(hint,ox+((int)w-hint_width)/2,oy,font,dest,1u);
+    for(unsigned i=0;i<36u;i++){
+        char key[3]={' ',(char)sc_save_vk_key(i),0};
+        /* Draw the selection marker only in the selected cell. */
+        int px=ox+16*scale+(int)(i%18u)*2*glyph;
+        int py=oy+(184+(int)(i/18u)*8)*scale;
+        if(i==score_vk.selected){key[0]='>';score_font(key,px,py,font,dest,1u);}
+        else score_font(key+1,px+glyph,py,font,dest,1u);
+    }
+    return result;
+}
+static void sc_score_vk_install(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
+    if(score_vk_installed||i!=0u||!briefing_peek_installed)return;
+    /* EN/ES/IT 1.06: qualify the native editor, score insertion,
+     * font entry and this single title-draw call. Other editions retain
+     * their original results handling until their own sites are verified. */
+    static const ScSaveAnchor anchors[]={
+        {0x456edc,18u,"\x83\x3d\xec\xd6\x4c\x00\x07\x0f\x85\xc7\x00\x00\x00\xa1\xe8\xd6\x4c\x00"},
+        {0x456f96,5u,"\x83\xf9\x10\x7d\x07"},
+        {0x457475,10u,"\xc7\x05\xec\xd6\x4c\x00\x07\x00\x00\x00"},
+        {0x40d870,13u,"\x83\xec\x2c\xa1\xfc\x8e\x52\x00\x2d\xc8\x00\x00\x00"},
+        {0x4575b4,5u,"\xe8\xb7\x62\xfb\xff"}
+    };
+    for(unsigned k=0;k<sizeof(anchors)/sizeof(anchors[0]);k++){
+        const ScSaveAnchor *a=anchors+k;
+        const unsigned char *b=sc_game_range(base,size,a->address-0x400000u,a->size);
+        if(!b)return;
+        for(unsigned j=0;j<a->size;j++)if(b[j]!=(unsigned char)a->bytes[j])return;
+    }
+    const volatile DWORD *stage=sc_game_range(base,size,0xcd6ecu,4);
+    const volatile DWORD *slot=sc_game_range(base,size,0xcd6e8u,4);
+    const volatile DWORD *width=sc_game_range(base,size,0x1746a4u,4);
+    const volatile DWORD *height=sc_game_range(base,size,0x128efcu,4);
+    if(!stage||!slot||!width||!height)return;
+    unsigned char *call=sc_game_range(base,size,0x575b4u,5);
+    if(!call)return;
+    ScCarouselPlan plan={0};
+    plan.patch[plan.count++]=(ScCarouselPatch){
+        1u,4u,sc_carousel_read(call+1,4),(DWORD)(uintptr_t)sc_score_title-(DWORD)(uintptr_t)(call+5)};
+    score_font=(ScScoreFont)(uintptr_t)0x40d870u;
+    unsigned installed=sc_apply_carousel_plan(base,call,5u,&plan);
+    score_vk_installed=installed==1u||installed==3u;
+    if(score_vk_installed){score_stage=stage;score_slot=slot;score_width=width;score_height=height;}
+    if(report)report(score_vk_installed?"score_keyboard_installed":"score_keyboard_unavailable",i,installed,0,0);
+}
 static void sc_bind_briefing_peek(unsigned char *exe,ScPadReport report);
 static void sc_native_key_install(ScPadReport report){
     if(sc_native_key_installed)return;
@@ -847,6 +924,7 @@ static void sc_native_key_install(ScPadReport report){
         if(briefing_peek_installed){
             sc_native_key_installed=1;sc_native_input_report=report;
             sc_guide_bind_host_layout();
+            sc_score_vk_install(base,size,i,report);
             if(report)report("keyboard_host_message_installed",i,sc_native_key_retry,0,0);
             return;
         }
@@ -868,6 +946,7 @@ static void sc_save_vk_install(unsigned char *base,DWORD size,unsigned i,ScPadRe
             if(report)report("keyboard_host_message_installed",i,3,0,0);
         }
     }
+    sc_score_vk_install(base,size,i,report);
     const ScSaveVkSite *s=save_vk_sites+i;
     const ScSaveAnchor *groups[]={s->draw,s->font,s->blit};
     const unsigned counts[]={9,2,2};
@@ -1843,7 +1922,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     if(!pad.module)return;
     refresh_engine_phase(report);
     if(!sc_sdl3_poll(&pad,foreground,&edges)){
-        escape_pending=extra_pending=0;layout=(ScLayoutState){0};
+        escape_pending=extra_pending=0;layout=(ScLayoutState){0};score_vk.armed=0;score_vk.direction=0;
         if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,&sc_layout_native_map);
         return;
     }
@@ -1858,7 +1937,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     if(!usable||layout_owner!=pad.id||layout_window!=hwnd){
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};
         save_nav=controls_nav=(ScSaveNav){0};
-        save_vk.armed=0;save_vk.direction=0;
+        save_vk.armed=0;save_vk.direction=0;score_vk.armed=0;score_vk.direction=0;
         layout_owner=pad.id;layout_window=hwnd;
     }
     if(menu_rearm&&foreground&&pad.state.armed&&context_neutral())menu_rearm=0;
@@ -1866,6 +1945,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
         unsigned actions=context_menu()?edges.pressed&SP_SOUTH:
             context_confirm()?edges.pressed&SP_SOUTH:
             context_flight()?sc_layout_gameplay(&layout,&pad.state,edges.pressed):0;
+        if(sc_score_vk_context())actions=edges.pressed&(SP_SOUTH|SP_WEST|SP_NORTH|SP_LB|SP_EAST);
         if(context_back())actions|=edges.pressed&SP_EAST;
         if(sc_save_vk_active()&&context_menu())actions|=edges.pressed&(SP_WEST|SP_NORTH|SP_LB);
         else if(context_menu()&&sc_save_delete_context())actions|=edges.pressed&SP_WEST;
@@ -1952,11 +2032,14 @@ static BOOL queue_key(HWND hwnd,UINT key,DWORD scan,const char *event,ScPadRepor
 }
 /* Preserve native asynchronous menu dispatch, but use the game's
  * current language table instead of the host keyboard's layout. */
-static BOOL queue_save_key(HWND hwnd,unsigned key,ScPadReport report){
+static BOOL queue_name_key(HWND hwnd,unsigned key,const char *event,ScPadReport report){
     unsigned language=save_vk_language?*save_vk_language:0;
     if(!save_vk_scans||language<1u||language>5u)return FALSE;
     unsigned scan=sc_save_vk_scan(save_vk_scans+language*256u,key);
-    return scan?queue_key(hwnd,key,scan<<16,"save_keyboard_key_queued",report):FALSE;
+    return scan?queue_key(hwnd,key,scan<<16,event,report):FALSE;
+}
+static BOOL queue_save_key(HWND hwnd,unsigned key,ScPadReport report){
+    return queue_name_key(hwnd,key,"save_keyboard_key_queued",report);
 }
 /* Resolve supplemental actions through the live native key table. The
  * WinMM steering, fire and acceleration bindings remain independent. */
@@ -2015,6 +2098,12 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
        last_native_value.y==SC_JOY_CENTER&&!last_native_value.buttons)restore_control_mode(report);
     unsigned escape=escape_pending,extra=extra_pending;
     escape_pending=extra_pending=0;
+    unsigned score_context=sc_score_vk_context()&&pad.id&&native_route_active&&binding_live;
+    if(score_context!=score_vk.active){
+        if(report)report(score_context?"score_keyboard_enter":"score_keyboard_leave",pad.id,0,0,0);
+        score_vk=(ScSaveKeyboard){0};score_vk.active=score_context;
+        escape=extra=0;menu_rearm=1;
+    }
     unsigned save_panel=sc_save_menu_context(report);
     if(!save_submenu||*save_submenu!=1u||!save_edit||*save_edit!=0u)sc_save_delete_reset();
     if(!save_panel||!save_edit||*save_edit!=1u){
@@ -2026,10 +2115,17 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     }
     if(!native_route_active||!binding_live||!pad.state.armed||!hwnd||
        GetForegroundWindow()!=hwnd||IsIconic(hwnd)){
-        pointer_tick=0;save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;return;
+        pointer_tick=0;save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;score_vk.armed=0;score_vk.direction=0;return;
     }
-    if(menu_rearm){save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;return;}
+    if(menu_rearm){save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;score_vk.armed=0;score_vk.direction=0;return;}
     select_control_mode(1,report);
+    if(score_vk.active&&sc_score_vk_context()){
+        unsigned owns_edges=hwnd==escape_window&&pad.id==escape_owner;
+        unsigned key=sc_score_vk_step(&score_vk,pad.state.rx,pad.state.ry,pad.state.physical,
+            owns_edges?extra:0u,owns_edges?escape:0u,GetTickCount());
+        if(key)queue_name_key(hwnd,key,"score_keyboard_key_queued",report);
+        return;
+    }
     if(context_menu()){
         pointer_move(hwnd,report,pad.state.lx,pad.state.ly);
         if(sc_save_vk_active()){
@@ -2377,6 +2473,7 @@ void sc_pad_session_stop(ScPadReport report){
     save_menu_checked=save_menu_active=save_menu_reports=0;save_menu_last_slot=8u;save_nav=controls_nav=(ScSaveNav){0};
     save_submenu=NULL;save_arrow_visible=0;
     sc_save_vk_reset();save_vk_installed=0;save_vk_language=NULL;save_vk_scans=NULL;
+    score_vk=(ScSaveKeyboard){0};
     sc_save_delete_reset();save_delete_enabled=0;sc_status.save_panel_key=NULL;
     sc_native_key_retry=sc_native_key_installed=sc_native_key_observed=0;sc_native_input_report=NULL;
     engine_control_mode=NULL;engine_mode_owned=engine_mode_saved=engine_mode_reports=0;
