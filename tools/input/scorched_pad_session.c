@@ -868,7 +868,7 @@ static int WINAPI sc_score_title(const char *title,int x,int y,DWORD font,DWORD 
     return result;
 }
 static void sc_score_vk_install(unsigned char *base,DWORD size,unsigned i,ScPadReport report){
-    if(score_vk_installed||i!=2u||!briefing_peek_installed)return;
+    if(score_vk_installed||i!=0u||!briefing_peek_installed)return;
     /* EN/ES/IT 1.06: qualify the native editor, score insertion,
      * font entry and this single title-draw call. Other editions retain
      * their original results handling until their own sites are verified. */
