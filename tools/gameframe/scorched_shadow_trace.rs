@@ -13,24 +13,31 @@ pub fn visual_enabled() -> bool {
 pub fn soft_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| !visual_enabled() &&
-        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-soft" | "origin-cap" | "origin-fast" | "origin-seam")))
+        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-soft" | "origin-cap" | "origin-fast" | "origin-seam" | "origin-union")))
 }
 // X: same certified silhouettes as V, with a per-pixel accumulation cap.
 pub fn cap_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| soft_enabled() &&
-        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-cap" | "origin-fast" | "origin-seam")))
+        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-cap" | "origin-fast" | "origin-seam" | "origin-union")))
 }
 pub fn fast_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| cap_enabled() &&
-        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-fast" | "origin-seam")))
+        matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-fast" | "origin-seam" | "origin-union")))
 }
 // AA: repair under-coverage narrowly enclosed on multiple axes.
 pub fn seam_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| cap_enabled() &&
         matches!(std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref(), Ok("origin-seam")))
+}
+// AC: preserve the unfiltered union in the mask alpha and resolve
+// insufficient interior coverage once, after the last native draw.
+pub fn union_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| fast_enabled() &&
+        std::env::var("SCORCHED_GLIDE_SHADOW_TRIAL").as_deref()==Ok("origin-union"))
 }
 fn tag_enabled() -> bool { visual_enabled() || soft_enabled() }
 pub fn enabled() -> bool {

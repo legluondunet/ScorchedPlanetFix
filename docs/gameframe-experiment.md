@@ -1268,3 +1268,53 @@ $env:SCORCHED_PHYSICS_PROBE = "1"
 ```
 Keep Log=1. Send the original BMP (not a resized screenshot) and log.
 Do not merge until the source of the residual seam is established.
+
+### Test AC: resolve the accumulated raw union interior
+
+AB captured both frames 7995 and 8237 at 1280x960 output. In each,
+the fine lines are absent from the raw geometry union but are present
+in filtered history with unchanged final RGB. In the fully covered
+7x7 interior, 2260 and 1947 pixels respectively have positive coverage
+below 255; most have exactly 191 (12/16 tent weight). The exact nine
+tap union footprint admits 2264 and 1952 pixels. This indicates missing
+coverage after individual runs, not a geometric hole in the projected
+union. The captures do not identify which interleaved draw or run
+boundary causes the partial coverage.
+
+AC is separately opt-in (GL 4.5 fast path only). Keep the existing
+per-run R-channel coverage and accumulate the raw union in the
+otherwise unused mask alpha channel: clear alpha once per history
+epoch, then clear RGB only in each run's guard. Overlapping polygons
+write opaque alpha idempotently. Before swap, one bounded MRT resolve
+reads the existing scene/history at the same pixel and samples the
+raw union (a detached texture). Only a partially shadowed pixel whose
+current RGB still matches history, and whose entire original nine-tap
+footprint is covered by the union, is topped up to full coverage.
+This excludes silhouette edges, zero-coverage pixels, and later RGB
+overwrites. Preserve native alpha, the original opacity of 0.72, draw
+order and simulation. The history RGB test cannot detect a same-colour
+overwrite or distinguish all geometric occlusions. No extra geometry
+replay or readback in normal play; one additional bounded GPU pass and
+a mask clear per frame. If GL4.5 or shader/FBO support is unavailable,
+retain the existing cap/fast path. F12 remains optional and includes
+the resolved result in its history panel.
+
+The actual GLSL was compiled and exercised locally with Mesa GL4.5
+on synthetic RGBA8 feedback textures (MRT, texture barrier, preserved
+alpha and overwritten/zero/full/edge pixels); channel-selective clear
+was also tested. Windows live performance and visuals remain to be
+verified. AB's active windows (frame ends 6072..8370 excluding the
+two capture windows) averaged 57.38 FPS, so do not claim a locked 60.
+
+```powershell
+$env:SCORCHED_GLIDE_ATMOSPHERE_TRIAL = "far-world"
+$env:SCORCHED_GLIDE_SHADOW_TRIAL = "origin-union"
+$env:SCORCHED_GLIDE_LFB_WRITEWATCH = "1"
+$env:SCORCHED_GLIDE_SHADOW_DUMP = "0"
+$env:SCORCHED_PHYSICS_PROBE = "1"
+.\ScorchedPlanetFix.exe
+```
+
+Keep Log=1; inspect the mothership shadow and the FPS during the
+wave, with ordinary gameplay and no capture. If lines remain, enable
+the optional dump for the next run. Do not merge before validation.

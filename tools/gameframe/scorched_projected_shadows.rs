@@ -20,6 +20,8 @@ pub(super) struct ProjectedShadows {
     fast_api: Option<FastApi>,
     fast_runs: u64,
     history_valid: bool,
+    union_rect: Option<[u32;4]>,
+    union_frames: u64,
     size: (u32, u32),
     disabled: bool,
     vertices: Vec<f32>,
@@ -118,7 +120,7 @@ pub(super) unsafe fn fast_api(gl: &Gl) -> Option<FastApi> {
 
 impl ProjectedShadows {
     // Lazy clear on the first projected run of a new frame / drawable.
-    pub(super) fn reset_history(&mut self) { self.history_valid = false; }
+    pub(super) fn reset_history(&mut self) { self.history_valid = false; self.union_rect = None; }
 
     pub(super) fn reset_diagnostic_geometry(&mut self) {
         self.diagnostic_vertices.clear();
@@ -242,7 +244,7 @@ impl ProjectedShadows {
             self.cap_ready = false;
             self.fast_api = None;
             self.fast_color = 0;
-            self.history_valid = false;
+            self.reset_history();
             if ok && crate::scorched_shadow_trace::cap_enabled() {
                 self.cap_ready = history_target(gl, &mut self.history_fbo, &mut self.history_tex, f.ow, f.oh) &&
                     history_target(gl, &mut self.result_fbo, &mut self.result_tex, f.ow, f.oh);
@@ -288,7 +290,7 @@ impl ProjectedShadows {
     // texture-barrier read/modify/write). The two outputs replace the
     // separate resolve, history blit, native alpha and native RGB passes.
     unsafe fn fast_composite(&mut self, gl: &Gl, f: &Frame, rect: [u32;4],
-                             program: &Program) -> bool {
+                             program: &Program, count_run: bool) -> bool {
         let Some(api) = self.fast_api else { return false; };
         unsafe {
             let color = f.scorched_draw_color();
@@ -314,6 +316,7 @@ impl ProjectedShadows {
                 self.history_valid = true;
                 (gl.BindFramebuffer)(FRAMEBUFFER, self.fast_fbo);
             }
+            (gl.Viewport)(0,0,f.ow as i32,f.oh as i32);
             state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
             (gl.UseProgram)(program.id);
             (gl.Uniform2f)(program.loc("uScreen"), f.w as f32,f.h as f32);
@@ -328,6 +331,8 @@ impl ProjectedShadows {
             (gl.ActiveTexture)(TEXTURE0+3);
             (gl.BindTexture)(TEXTURE_2D,self.history_tex);
             (gl.Uniform1i)(program.loc("uHistory"),3);
+            (gl.Disable)(DEPTH_TEST);
+            (gl.DepthMask)(0);
             (gl.ColorMask)(1,1,1,1);
             (gl.Disable)(BLEND);
             (api.barrier)();
@@ -341,17 +346,34 @@ impl ProjectedShadows {
             (gl.ActiveTexture)(TEXTURE0);
             f.bind_back(gl);
         }
-        self.fast_runs += 1;
-        if self.fast_runs == 1 {
-            crate::log::log!("SCORCHED_PROJECTED_SHADOWS fast-path=gl45-texture-barrier mrt=2");
+        if count_run {
+            self.fast_runs += 1;
+            if self.fast_runs == 1 {
+                crate::log::log!("SCORCHED_PROJECTED_SHADOWS fast-path=gl45-texture-barrier mrt=2");
+            }
         }
         true
+    }
+
+    pub(super) fn union_pending(&self) -> bool { self.union_rect.is_some() }
+
+    // Same-pixel scene/history feedback, with NEIGHBOUR samples only from
+    // the detached, read-only union mask. No native alpha/depth change.
+    pub(super) unsafe fn finish_union(&mut self, gl: &Gl, f: &Frame, program: &Program) {
+        let Some(rect) = self.union_rect.take() else { return; };
+        if !self.history_valid || f.front || self.size != (f.ow,f.oh) { return; }
+        if unsafe { self.fast_composite(gl,f,rect,program,false) } {
+            self.union_frames += 1;
+            if self.union_frames == 1 || self.union_frames % 600 == 0 {
+                crate::log::log!("SCORCHED_SHADOW_UNION frames={} rect={:?} pass=gl45",self.union_frames,rect);
+            }
+        }
     }
 
     // Only the silhouettes of all consecutive certified shadow triangles
     // enter this mask. Overlap is idempotent (opaque white, no blending).
     pub(super) unsafe fn flush(&mut self, gl: &Gl, f: &Frame, vbo: u32,
-                               coverage: &Program, composite: &Program, fast: Option<&Program>) {
+                               coverage: &Program, composite: &Program, fast: Option<&Program>, union: bool) {
         if !self.pending() { return; }
         let Some(rect) = bounds(&self.vertices, self.clip, f.w, f.h) else {
             self.vertices.clear();
@@ -372,9 +394,21 @@ impl ProjectedShadows {
             (gl.DepthMask)(0);
             (gl.Disable)(BLEND);
             (gl.ColorMask)(1, 1, 1, 1);
-            state::scissor(gl, guard, f.w, f.h, f.ow, f.oh);
             (gl.ClearColor)(0.,0.,0.,0.);
+            // AC: alpha accumulates raw projected coverage across all
+            // runs. Clear it once per drawable/frame, then clear only RGB
+            // in the local guard for the original per-run filter.
+            let keep_union = union && self.fast_api.is_some();
+            if keep_union {
+                if self.union_rect.is_none() {
+                    (gl.Disable)(SCISSOR_TEST);
+                    (gl.Clear)(COLOR_BUFFER_BIT);
+                }
+                (gl.ColorMask)(1,1,1,0);
+            }
+            state::scissor(gl, guard, f.w, f.h, f.ow, f.oh);
             (gl.Clear)(COLOR_BUFFER_BIT);
+            (gl.ColorMask)(1,1,1,1);
             state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
             (gl.UseProgram)(coverage.id);
             (gl.Uniform2f)(coverage.loc("uScreen"), f.w as f32, f.h as f32);
@@ -384,7 +418,15 @@ impl ProjectedShadows {
             (gl.EnableVertexAttribArray)(0);
             (gl.VertexAttribPointer)(0, 2, FLOAT, 0, 8, std::ptr::null());
             (gl.DrawArrays)(TRIANGLES, 0, (self.vertices.len()/2) as i32);
-            let resolved = fast.is_some_and(|p| self.fast_composite(gl,f,rect,p));
+            let resolved = fast.is_some_and(|p| self.fast_composite(gl,f,rect,p,true));
+            if keep_union && resolved {
+                self.union_rect = Some(match self.union_rect {
+                    None => rect,
+                    Some(r) => [r[0].min(rect[0]),r[1].min(rect[1]),r[2].max(rect[2]),r[3].max(rect[3])],
+                });
+            } else if keep_union {
+                self.union_rect = None;
+            }
             if !resolved {
                 f.bind_back(gl);
                 state::scissor(gl, rect, f.w, f.h, f.ow, f.oh);
@@ -603,6 +645,25 @@ mod tests {
             let (before,after) = seam_coverage(mask);
             assert_eq!(after,before);
         }
+    }
+
+    // AC: a full raw union footprint certifies an interior, but only
+    // the still-valid, already-shadowed centre may be topped up.
+    fn union_delta(previous: f32, same_pixel: bool, taps: [f32;9]) -> f32 {
+        if !same_pixel || previous <= 0. || previous >= 1. ||
+            taps.iter().any(|&v| v < 0.999) { return 0.; }
+        0.72 * (1.-previous) / (1.-0.72*previous)
+    }
+    #[test]
+    fn union_resolves_only_full_still_valid_interiors() {
+        let (partial,cov) = apply_cap(0.8,0.,191./255.,false);
+        let full = apply_cap(0.8,0.,1.,false).0;
+        let delta = union_delta(cov,true,[1.;9]);
+        assert!((partial*(1.-delta)+(6./255.)*delta-full).abs()<1e-6);
+        for (c,same,taps) in [
+            (0.,true,[1.;9]), (1.,true,[1.;9]),
+            (cov,false,[1.;9]), (cov,true,[1.,1.,1.,1.,1.,1.,1.,1.,0.]),
+        ] { assert_eq!(union_delta(c,same,taps),0.); }
     }
 
     #[test]

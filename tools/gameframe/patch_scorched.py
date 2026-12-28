@@ -2057,7 +2057,7 @@ def apply_projected_shadow_patch() -> None:
             '            if crate::scorched_shadow_trace::visual_enabled() {',
             '''            if crate::scorched_shadow_trace::soft_enabled() {
                 crate::log::log!("SCORCHED_PROJECTED_SHADOWS enabled=1 mode={}",
-                    if crate::scorched_shadow_trace::seam_enabled() {"origin-seam"} else if crate::scorched_shadow_trace::fast_enabled() {"origin-fast"} else if crate::scorched_shadow_trace::cap_enabled() {"origin-cap"} else {"origin-soft"});
+                    if crate::scorched_shadow_trace::union_enabled() {"origin-union"} else if crate::scorched_shadow_trace::seam_enabled() {"origin-seam"} else if crate::scorched_shadow_trace::fast_enabled() {"origin-fast"} else if crate::scorched_shadow_trace::cap_enabled() {"origin-cap"} else {"origin-soft"});
             } else if crate::scorched_shadow_trace::visual_enabled() {''')
     replace("render/shaders.rs", "const SHADOW_FS: &str", r'''// V: opaque coverage at output resolution, then a soft RGB composite.
 const PROJECTED_VS: &str = r#"#version 130
@@ -2261,6 +2261,42 @@ void main() {
 }
 "#;
 
+// AC: a single final resolve of fully covered union interiors. The
+// previous per-run compositor and native draw order are unchanged.
+// A changed RGB or unshadowed pixel is never touched. Only the mask
+// alpha (not attached to the destination FBO) is read at neighbours.
+const PROJECTED_UNION_FS: &str = r#"#version 450
+uniform sampler2D uMask;
+uniform sampler2D uScene;
+uniform sampler2D uHistory;
+uniform vec2 uScreen;
+uniform vec2 uOutput;
+layout(location=0) out vec4 oScene;
+layout(location=1) out vec4 oHistory;
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec4 prior = texelFetch(uHistory,pixel,0);
+    if (prior.a <= 0.0 || prior.a >= 1.0) discard;
+    vec4 current = texelFetch(uScene,pixel,0);
+    if (any(greaterThanEqual(abs(current.rgb-prior.rgb),vec3(0.5/255.0)))) discard;
+    if (texelFetch(uMask,pixel,0).a < 0.999) discard;
+    vec2 uv = gl_FragCoord.xy / uOutput;
+    vec2 stepUV = 1.5 / uScreen;
+    // Do not change any silhouette edge or its existing penumbra:
+    // every tap of the original tent must lie in the raw union.
+    for (int j=-1; j<=1; ++j) {
+        for (int i=-1; i<=1; ++i) {
+            if (i==0 && j==0) continue;
+            if (texture(uMask,uv+vec2(float(i),float(j))*stepUV).a < 0.999) discard;
+        }
+    }
+    float delta = 0.72*(1.0-prior.a)/(1.0-0.72*prior.a);
+    vec3 rgb = mix(current.rgb,vec3(6.0/255.0),delta);
+    oScene = vec4(rgb,current.a);
+    oHistory = vec4(rgb,1.0);
+}
+"#;
+
 fn projected_seam_source(src: &str) -> std::borrow::Cow<'_, str> {
     if !crate::scorched_shadow_trace::seam_enabled() {
         return std::borrow::Cow::Borrowed(src);
@@ -2271,7 +2307,7 @@ fn projected_seam_source(src: &str) -> std::borrow::Cow<'_, str> {
 
 const SHADOW_FS: &str''')
     replace("render/shaders.rs", "    pub shadow: Option<Program>,",
-            "    pub shadow: Option<Program>,\n    pub projected: Option<(Program, Program)>,\n    pub projected_fast: Option<Program>,")
+            "    pub shadow: Option<Program>,\n    pub projected: Option<(Program, Program)>,\n    pub projected_fast: Option<Program>,\n    pub projected_union: Option<Program>,")
     replace("render/shaders.rs", "        Ok(Programs {\n            shadow,",
             '''        let projected = if crate::scorched_shadow_trace::soft_enabled() {
             match (program(gl, PROJECTED_VS, PROJECTED_FS, &[c"aXY"]),
@@ -2295,10 +2331,20 @@ const SHADOW_FS: &str''')
                 }
             }
         } else { None };
+        let projected_union = if crate::scorched_shadow_trace::union_enabled() && projected_fast.is_some() {
+            match program(gl, PROJECTED_FAST_VS, PROJECTED_UNION_FS, &[]) {
+                Ok(id) => Some(with_uniforms(gl,id,&["uScreen","uOutput","uMask","uScene","uHistory"])),
+                Err(e) => {
+                    crate::log::log!("SCORCHED_SHADOW_UNION unavailable=shader fallback=origin-fast: {e}");
+                    None
+                }
+            }
+        } else { None };
         Ok(Programs {
             shadow,
             projected,
-            projected_fast,''')
+            projected_fast,
+            projected_union,''')
     replace("render/frame.rs", "    /// Bind the buffer drawing goes to: the back one, or the front one.",
             """    /// The current drawable's colour texture (sample only from another FBO).
     pub(super) fn scorched_draw_color(&self) -> u32 {
@@ -2317,7 +2363,7 @@ const SHADOW_FS: &str''')
             if g.projected.pending() {
                 if let Some((coverage, composite)) = &g.programs.projected {
                     unsafe {
-                        g.projected.flush(&g.gl, &g.frame, g.vbo, coverage, composite, g.programs.projected_fast.as_ref());
+                        g.projected.flush(&g.gl, &g.frame, g.vbo, coverage, composite, g.programs.projected_fast.as_ref(), g.programs.projected_union.is_some());
                     }
                 }
                 self.dirty = true;
@@ -2367,6 +2413,17 @@ const SHADOW_FS: &str''')
         if crate::scorched_shadow_trace::soft_enabled() &&
             !scorched_projected_shadows::state_only(&c) {
             unsafe { self.flush_projected() };
+            // AC: resolve raw-union interiors only after all native
+            // draws. No later readback or game logic is reordered.
+            if matches!(&c, Cmd::Swap) && self.gpu.as_ref().is_some_and(|g| g.projected.union_pending()) {
+                unsafe { self.draw() };
+                if let Some(g) = &mut self.gpu {
+                    if let Some(program) = &g.programs.projected_union {
+                        unsafe { g.projected.finish_union(&g.gl, &g.frame, program) };
+                    }
+                }
+                self.dirty = true;
+            }
             // F12 diagnostics must see the actual last game draw and the
             // cap history BEFORE it is invalidated or the buffers swap.
             if matches!(&c, Cmd::Swap) && scorched_projected_shadows::diagnostic_enabled() {
