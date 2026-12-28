@@ -642,3 +642,25 @@ Diagnostics: `save_delete_installed`, `save_delete_empty_cached`,
 `save_delete_recoverable`, `save_delete_failed`.
 Verify on both renderers, including empty slots, cancel, repeated
 deletion, reopening, restoration and other saved thumbnails.
+
+### High-score name-entry trial (3dfx EN/ES/IT 1.06)
+
+The native results screen keeps the original scores, ranking, name field
+and persistence. When the verified native editor is accepting a new
+record name and a controller is connected, a compact two-row virtual
+keyboard appears. Right stick or D-pad navigates; A/Cross enters the
+selected character, X/Square deletes the last character, LB/L1 enters a
+space, and Y/Triangle confirms the native name. The original 16-character
+limit and physical keyboard input remain in effect. The native editor
+does not cancel with Escape, so Start/B are consumed while editing.
+A fresh press is required when entering/leaving the editor. No changes
+to game timing, rendering during play or save-file handling.
+Other retail editions retain the original behavior until their own
+results-screen addresses are qualified.
+
+Manual acceptance: earn a new high score, enter a name containing Z, W
+and digits, correct a character, confirm, restart and verify the name
+and score persisted. Check the subsequent results/continue screen,
+disconnect/reconnect while editing, and ensure the physical keyboard
+still works. Test build only; native rendering/interaction requires
+in-game validation.
