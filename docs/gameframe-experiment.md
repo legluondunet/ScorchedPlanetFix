@@ -1339,3 +1339,81 @@ commands are retained above for historical reproduction; remove
 trial overrides for the normal configuration. Supported game signatures
 and GL fallback remain unchanged. Other editions and Wine still require
 live confirmation of the consolidated settings.
+
+
+### Test AD: isolate limiter wake-up overshoot without accelerating the game
+
+AC's 24 complete mission windows (frames 1122..3937, 2816 frames)
+took 48.188 seconds: 58.438 FPS, 17.112 ms/frame versus the 16.667 ms
+target. On average 8.306 ms/frame were spent in the game-thread limiter.
+21 windows still spent at least 5 ms/frame in the limiter; the three
+most CPU-intensive windows spent only 1.13–1.62 ms/frame there.
+The limiter previously slept until the intended deadline and then
+scheduled the next deadline from its actual wake-up, so scheduler
+overshoot could accumulate even when the frame was otherwise cheap.
+This is a plausible contributor, not proof that all slow frames are
+sleep-related.
+
+AD initially was opt-in. After live validation, precise pacing is the
+normal default; only the explicit `SCORCHED_GLIDE_PACING_TRIAL=legacy`
+diagnostic override restores the former limiter. The precise mode
+sleeps until 800 us before the deadline, then uses a short bounded
+spin to reach the original deadline. A frame that is already late does
+not wait or catch up. The next deadline is still actual completion plus
+the exact same period (ceil(1e9/FPSLimit) ns). No global timer resolution,
+thread priority, VSync, render queue, game update, native shadow or
+physics changes. A small additional CPU cost is expected; a slow frame
+is not made faster by this change. Log windows distinguish scheduler
+wake-up lateness from frames already late on entry to the limiter.
+
+Use FPSLimit=60, ShowFPS=1, DynamicShadows=1, EnhancedAtmosphere=1,
+VSync=1 and Log=1 in their existing INI sections. Clear previous visual
+and physics diagnostic overrides from the PowerShell session. Compare
+the same level/start and route, preferably one full mission including
+a mothership attack, slopes and flight. Use the same display resolution
+and controller. Restart for each mode.
+
+```powershell
+# Clear only the old experiment overrides; INI and controller are untouched.
+$oldTrials = @(
+    'SCORCHED_GLIDE_ATMOSPHERE_TRIAL', 'SCORCHED_GLIDE_SHADOW_TRIAL',
+    'SCORCHED_GLIDE_SHADOW_DUMP', 'SCORCHED_GLIDE_SHADOW_TRACE',
+    'SCORCHED_GLIDE_SHADOW_ORIGINS', 'SCORCHED_GLIDE_HORIZON_TRIAL',
+    'SCORCHED_GLIDE_FOG_TRIAL', 'SCORCHED_GLIDE_FRAME_CLEAR_TRIAL',
+    'SCORCHED_GLIDE_LFB_WRITEWATCH', 'SCORCHED_PHYSICS_PROBE',
+    'SCORCHED_PHYSICS_CADENCE', 'SCORCHED_GROUND_SUBSTEPS'
+)
+$oldTrials | ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
+$env:SCORCHED_GLIDE_PACING_TRIAL = "legacy"
+.\ScorchedPlanetFix.exe
+# Quit the game, preserve the first log, then:
+$env:SCORCHED_GLIDE_PACING_TRIAL = "precise"
+.\ScorchedPlanetFix.exe
+```
+
+Look at actual FPS and frame stability, controls and bird motion;
+retain both logs. SCORCHED_PACING_WINDOW records the summed/max wake-up
+overshoot on waited frames separately from work arriving after a deadline,
+as well as total final-spin wall time. Compare complete mission windows
+from SCORCHED_FRAME_BUDGET rather than transitions, videos or menus.
+
+### AD validation and promotion (2026-12-28)
+
+Windows live tests, same build 2.0.2-934ab8cb with 60 FPS cap,
+VSync, selective atmosphere and origin-union shadows active. Excluding
+the first pacing window after each mission entry:
+
+| Mode | Mission frames | Time (s) | Measured FPS | Mean wake lateness |
+| --- | ---: | ---: | ---: | ---: |
+| legacy | 10440 | 177.654 | 58.766 | 348.33 us |
+| precise | 29640 | 494.273 | 59.967 | 0.57 us |
+
+244 of 247 complete precise-mode windows reached at least 59.9 FPS.
+Two windows dipped to 55.653 and 57.526 FPS; waiting cannot fix workload
+overruns. The final spin averaged 0.494 ms per frame. The user approved
+merging the validated mode. Default precise pacing uses the same
+configured FPS limit, and zero still disables the limiter. No new INI
+setting is needed; clear the diagnostic environment override to use
+the normal default. The old mode remains available for A/B diagnosis.
+Linux/Wine scheduler behavior and other frame caps still need live
+confirmation; heavyweight rendering remains a separate optimization.
