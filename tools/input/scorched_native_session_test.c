@@ -1374,6 +1374,56 @@ static DWORD WINAPI fixture_bird_query(DWORD actor,DWORD mask){
     ++bird_queries;
     return bird_hit;
 }
+static unsigned bird_rotations;
+static DWORD WINAPI fixture_bird_rotate(DWORD matrix,float x,float y,float z,float angle,DWORD mode){
+    assert(!x&&y==1.f&&!z&&angle==10.f&&mode==2u);
+    ++bird_rotations;
+    float *m=(float*)(uintptr_t)matrix;
+    /* A non-zero local X offset projects onto Y only after rotation. */
+    m[1]=1.f;m[5]=0.f;
+    return matrix;
+}
+static void test_bird_clearance(void){
+    ScBirdProfile profile=sc_bird_profiles[0];
+    DWORD body[SC_BIRD_STRIDE/4]={0},obstacle[0x9c/4]={0};
+    float m[16]={0},top=1.f,center_x=0.01f;
+    DWORD matrix=(DWORD)(uintptr_t)m;
+    profile.query=(DWORD)(uintptr_t)fixture_bird_query;
+    profile.rotate=(DWORD)(uintptr_t)fixture_bird_rotate;
+    sc_bird_profile=&profile;
+    bird_actor=(DWORD)(uintptr_t)body;
+    bird_hit=(DWORD)(uintptr_t)obstacle;
+    obstacle[0x54/4]=0x80;
+    memcpy(obstacle+0x98/4,&top,4);
+    body[0x18/4]=matrix;body[0x30/4]=0x3dcccccdu;body[0x80/4]=1;
+    memcpy(body+0x24/4,&center_x,4);
+    unsigned before=bird_queries;
+    for(unsigned test=0;test<6;++test){
+        memset(&sc_birds,0,sizeof(sc_birds));
+        sc_bird_clearance=test!=2u;
+        sc_birds.active=1;sc_birds.level=test==3u?4u:1u+test%2u;
+        profile.workers=test==1u?0x10000u:bird_actor;
+        profile.soldiers=test==1u?bird_actor:0x20000u;
+        body[0x54/4]=test==1u?0x20u:2u;
+        body[0x84/4]=test==4u;
+        body[0x18/4]=matrix+(test==5u?4u:0u);
+        for(unsigned n=1;n<=8;n++){
+            m[1]=0.f;m[5]=1.f;m[13]=1.075f;
+            assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+            assert(sc_bird_rotate(matrix,0,1,0,10,2)==matrix);
+            assert(!sc_birds.pending_actor&&sc_birds.longest==n&&sc_birds.turns==n);
+            if(test<2u&&n==8u){
+                assert(m[13]>1.09499f&&m[13]<1.09501f&&sc_birds.lifts==1u);
+            }else assert(m[13]>1.07499f&&m[13]<1.07501f&&!sc_birds.lifts);
+        }
+        assert(sc_birds.attempts==(test!=2u&&test!=3u?1u:0u));
+        assert(!sc_birds.misses);
+    }
+    assert(bird_queries-before==48&&bird_rotations==48);
+    sc_bird_profile=NULL;sc_bird_clearance=0;
+    memset(&sc_birds,0,sizeof(sc_birds));
+    puts("SCORCHED_BIRD_CLEARANCE_PASS");
+}
 static void test_bird_transport(void){
     ScBirdProfile profile=sc_bird_profiles[0];
     DWORD obstacle[0x58/4]={0};
@@ -1401,6 +1451,7 @@ static void test_bird_transport(void){
 
 int main(void){
     test_bird_transport();
+    test_bird_clearance();
     test_ground_policy();
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));

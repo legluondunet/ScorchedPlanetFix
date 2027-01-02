@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include "scorched_bird_probe.h"
 
@@ -36,6 +37,81 @@ static void check_contacts(void){
     *c=(ScBirdContacts){0};
     for(unsigned i=0;i<8;i++)sc_bird_contact(c,3,0x80);
     assert(c->peak==8&&c->mask==0x80&&sc_bird_repeated(&t));
+}
+
+static void check_streak(void){
+    ScBirdStreak s={0};
+    for(unsigned i=0;i<7;i++)assert(!sc_bird_stuck(&s,1,0x80));
+    assert(!sc_bird_stuck(&s,2,0x80)&&s.obstacle==2&&s.run==1);
+    for(unsigned i=1;i<7;i++)assert(!sc_bird_stuck(&s,2,0x80));
+    assert(sc_bird_stuck(&s,2,0x80));
+    assert(sc_bird_stuck(&s,2,0x80));
+    assert(!sc_bird_stuck(&s,0,0x80)&&!s.obstacle&&!s.run);
+    /* A combined mask can count as a diagnostic turn but must never
+     * qualify this obstacle for a correction. */
+    const uint32_t invalid[]={0,0x10,0x81,0x90,0x1080};
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){
+        for(unsigned j=0;j<7;j++)assert(!sc_bird_stuck(&s,3,0x80));
+        assert(!sc_bird_stuck(&s,3,invalid[i])&&!s.obstacle&&!s.run);
+    }
+}
+
+static void check_lift(void){
+    float m[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 8,1.075f,8,1};
+    float center[3]={0};
+    float lift=sc_bird_lift(m,center,.1f,1.f);
+    assert(lift>.029999f&&lift<.030001f);
+    m[13]+=lift;
+    assert(sc_bird_lift(m,center,.1f,1.f)==0);
+    m[13]=1.075f;
+    center[1]=.04f;
+    assert(sc_bird_lift(m,center,.1f,1.f)==0);
+    center[1]=-.044f;
+    lift=sc_bird_lift(m,center,.1f,1.f);
+    assert(lift>.073999f&&lift<.074001f);
+    center[1]=-.046f;
+    assert(sc_bird_lift(m,center,.1f,1.f)==0);
+
+    /* Rotating the local center projects all three coordinates onto Y. */
+    const float tilted[16]={.8f,.36f,-.48f,0, 0,.8f,.6f,0,
+                            .6f,-.48f,.64f,0, 8,1.075f,8,1};
+    const float offset[3]={.03f,-.01f,.02f};
+    lift=sc_bird_lift(tilted,offset,.1f,1.f);
+    assert(lift>.036799f&&lift<.036801f);
+    center[1]=0;
+    for(int sign=-1;sign<=1;sign+=2){
+        m[13]=1.075f+sign*.00005f;
+        assert(sc_bird_lift(m,center,.1f,1.f)>0);
+        m[13]=1.075f+sign*.0002f;
+        assert(sc_bird_lift(m,center,.1f,1.f)==0);
+        float top=sign*129.f;
+        m[13]=top+.075f;
+        assert(sc_bird_lift(m,center,.1f,top)==0);
+    }
+    m[13]=1.075f;
+    center[0]=.101f;
+    assert(sc_bird_lift(m,center,.1f,1.f)==0);
+    center[0]=0;
+    m[1]=1.02f;
+    assert(sc_bird_lift(m,center,.1f,1.f)==0);
+    m[1]=0;
+    assert(sc_bird_lift(m,center,.09f,1.f)==0);
+    assert(sc_bird_lift(m,center,.11f,1.f)==0);
+    const float invalid[]={NAN,INFINITY,-INFINITY};
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){
+        float bad=invalid[i];
+        assert(sc_bird_lift(m,center,bad,1.f)==0);
+        assert(sc_bird_lift(m,center,.1f,bad)==0);
+        center[1]=bad;
+        assert(sc_bird_lift(m,center,.1f,1.f)==0);
+        center[1]=0;
+        m[5]=bad;
+        assert(sc_bird_lift(m,center,.1f,1.f)==0);
+        m[5]=1;
+        m[13]=bad;
+        assert(sc_bird_lift(m,center,.1f,1.f)==0);
+        m[13]=1.075f;
+    }
 }
 
 static void check_motion(void){
@@ -77,7 +153,9 @@ static void check_motion(void){
 int main(void){
     check_slots();
     check_contacts();
+    check_streak();
+    check_lift();
     check_motion();
-    puts("SCORCHED_BIRD_PROBE_PASS pools, contacts, motion and resets");
+    puts("SCORCHED_BIRD_PROBE_PASS pools, contacts, streaks, clearance, motion and resets");
     return 0;
 }

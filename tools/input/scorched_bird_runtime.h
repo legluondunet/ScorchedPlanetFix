@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Log-only 3DFX 1.06 flight probe. Included from the game-thread session
+ * 3DFX 1.06 flight probe and optional clearance trial. Included from the game-thread session
  * after sc_phys_bind, sc_phys_read and the cadence profile definitions. */
 #ifndef SCORCHED_BIRD_RUNTIME_H
 #define SCORCHED_BIRD_RUNTIME_H
@@ -13,9 +13,12 @@ static const ScBirdProfile sc_bird_profiles[]={
     {0x410d22,0x5746e0,0x52c1d0,0x41f100,0x52c18c,0x4b820c,0x479268,0x4210f0,0x48be70}
 };
 static const ScBirdProfile *sc_bird_profile;
-static unsigned sc_bird_checked;
+static unsigned sc_bird_checked,sc_bird_clearance;
 static struct {
     ScBirdTrack track[SC_FLYERS];
+    ScBirdStreak streak[SC_FLYERS];
+    unsigned pending_actor,attempts,lifts,longest;
+    float max_lift;
     unsigned active,level,calls,turns,windows,tight,repeated,both,misses,details;
     DWORD start,last,summary;
 } sc_birds;
@@ -48,12 +51,29 @@ static int sc_bird_qualify(const ScBirdProfile *p){
         sc_game_u32(flight+69)==p->rotate-(p->call+67u);
 }
 
+/* Independently qualify the 0x80 box path, inclusive upper Y bound,
+ * original clearance, and six-argument stdcall rotation. If any anchor
+ * is unknown, the original measurement can still run by itself. */
+static int sc_bird_can_lift(const ScBirdProfile *p){
+    unsigned char box[11],upper[24],rotate[16],tail[11],height[4];
+    return sc_phys_read(p->query+0x2b8u,box,sizeof(box))&&
+        !memcmp(box,"\x3d\x80\x00\x00\x00\x0f\x84\x01\x02\x00\x00",sizeof(box))&&
+        sc_phys_read(p->query+0x531u,upper,sizeof(upper))&&
+        !memcmp(upper,"\xd9\x87\x98\x00\x00\x00\xd8\x46\x30\xd8\x5c\x24\x28\xdf\xe0\xf6\xc4\x01\x0f\x85\xb7\x00\x00\x00",sizeof(upper))&&
+        sc_phys_read(0x4b55b8u,height,sizeof(height))&&sc_game_u32(height)==0x3d99999au&&
+        sc_phys_read(p->rotate,rotate,sizeof(rotate))&&
+        !memcmp(rotate,"\x83\xec\x1c\x56\x8b\x74\x24\x24\x85\xf6\x0f\x84\xa9\x00\x00\x00",sizeof(rotate))&&
+        sc_phys_read(p->rotate+0x9bu,tail,sizeof(tail))&&
+        !memcmp(tail,"\x8b\xf0\x8b\xc6\x5e\x83\xc4\x1c\xc2\x18\x00",sizeof(tail));
+}
+
 typedef DWORD (WINAPI *ScBirdQuery)(DWORD,DWORD);
 /* Forward once, with the original arguments. Count the same obstacle
  * predicate as the caller. No floating point, logging or game writes here. */
 static DWORD WINAPI sc_bird_query(DWORD actor,DWORD mask){
     const ScBirdProfile *p=sc_bird_profile;
     DWORD hit=((ScBirdQuery)(uintptr_t)p->query)(actor,mask);
+    sc_birds.pending_actor=0;
     if(sc_birds.active&&mask==0x1391u){
         unsigned slot=sc_bird_slot(actor,p->workers,p->soldiers);
         if(slot<SC_FLYERS){
@@ -64,11 +84,44 @@ static DWORD WINAPI sc_bird_query(DWORD actor,DWORD mask){
             sc_bird_contact(&sc_birds.track[slot].contact,hit,flags);
             ++sc_birds.calls;
             if(flags&0x1390u)++sc_birds.turns;
+            ScBirdStreak *s=&sc_birds.streak[slot];
+            if(sc_bird_stuck(s,hit,flags)&&sc_bird_clearance&&
+               (sc_birds.level==1u||sc_birds.level==2u))sc_birds.pending_actor=actor;
+            if(s->run>sc_birds.longest)sc_birds.longest=s->run;
         }
     }
     return hit;
 }
-static unsigned sc_bird_install(const ScPhysicsProfile *phys){
+/* This is the single rotation call immediately following the query on the
+ * game thread. Always preserve its arguments, return value and orientation.
+ * The current matrix is the one the original routine has just written. */
+typedef DWORD (WINAPI *ScBirdRotate)(DWORD,float,float,float,float,DWORD);
+static DWORD WINAPI sc_bird_rotate(DWORD matrix,float x,float y,float z,float angle,DWORD mode){
+    const ScBirdProfile *p=sc_bird_profile;
+    DWORD actor=sc_birds.pending_actor;
+    sc_birds.pending_actor=0;
+    DWORD result=((ScBirdRotate)(uintptr_t)p->rotate)(matrix,x,y,z,angle,mode);
+    if(!actor||!matrix||result!=matrix||!sc_birds.active)return result;
+    unsigned slot=sc_bird_slot(actor,p->workers,p->soldiers);
+    if(slot>=SC_FLYERS)return result;
+    ++sc_birds.attempts;
+    DWORD a[0x88/4],hit=sc_birds.streak[slot].obstacle;
+    float top,body[4];
+    if(!hit||hit>0xffffff63u||!sc_phys_read(actor,a,sizeof(a))||
+       !sc_phys_read(hit+0x98u,&top,sizeof(top))){++sc_birds.misses;return result;}
+    if(a[0x18/4]!=matrix||a[0x80/4]!=1u||a[0x84/4]!=0u||
+       a[0x54/4]!=(slot<SC_WORKERS?2u:0x20u))return result;
+    memcpy(body,a+0x24/4,sizeof(body));
+    float *m=(float*)(uintptr_t)matrix;
+    float lift=sc_bird_lift(m,body,body[3],top);
+    if(lift>0.f){
+        m[13]+=lift;
+        ++sc_birds.lifts;
+        if(lift>sc_birds.max_lift)sc_birds.max_lift=lift;
+    }
+    return result;
+}
+static unsigned sc_bird_install(const ScPhysicsProfile *phys,unsigned trial){
     if(!phys)return 0;
     unsigned idx=(unsigned)(phys-sc_phys_profiles);
     if(idx>=sizeof(sc_bird_profiles)/sizeof(sc_bird_profiles[0]))return 0;
@@ -78,18 +131,26 @@ static unsigned sc_bird_install(const ScPhysicsProfile *phys){
     plan.count=1;
     plan.patch[0]=(ScCarouselPatch){0,4,p->query-p->call-5u,
                                    (DWORD)(uintptr_t)sc_bird_query-p->call-5u};
+    sc_bird_clearance=trial&&sc_bird_can_lift(p);
+    if(sc_bird_clearance){
+        plan.patch[1]=(ScCarouselPatch){62,4,p->rotate-p->call-67u,
+                                       (DWORD)(uintptr_t)sc_bird_rotate-p->call-67u};
+        plan.count=2;
+    }
     sc_bird_profile=p;
     unsigned status=sc_apply_carousel_plan((unsigned char*)(uintptr_t)0x400000u,
-        (unsigned char*)(uintptr_t)(p->call+1u),4,&plan);
-    if(status!=1u&&status!=3u)sc_bird_profile=NULL;
+        (unsigned char*)(uintptr_t)(p->call+1u),sc_bird_clearance?66u:4u,&plan);
+    if(status!=1u&&status!=3u){sc_bird_profile=NULL;sc_bird_clearance=0;}
     return status;
 }
 static void sc_bird_summary(ScPadReport report,DWORD now,const char *event){
     char line[320];
     int n=snprintf(line,sizeof(line),
-        "bird_%s level=%u ms=%u calls=%u turns=%u windows=%u tight=%u repeated=%u both=%u misses=%u details=%u",
+        "bird_%s level=%u ms=%u calls=%u turns=%u windows=%u tight=%u repeated=%u both=%u misses=%u details=%u "
+        "longest80=%u attempts=%u lifts=%u max_lift_1e3=%u",
         event,sc_birds.level,(unsigned)(now-sc_birds.start),sc_birds.calls,sc_birds.turns,
-        sc_birds.windows,sc_birds.tight,sc_birds.repeated,sc_birds.both,sc_birds.misses,sc_birds.details);
+        sc_birds.windows,sc_birds.tight,sc_birds.repeated,sc_birds.both,sc_birds.misses,sc_birds.details,
+        sc_birds.longest,sc_birds.attempts,sc_birds.lifts,(unsigned)(sc_birds.max_lift*1000.f+0.5f));
     if(n>0&&(unsigned)n<sizeof(line))report(line,0,0,0,0);
     sc_birds.summary=now;
 }
@@ -100,13 +161,14 @@ static void sc_bird_end(ScPadReport report,DWORD now){
 static void sc_bird_observe(ScPadReport report,DWORD now,unsigned slot,const DWORD *a){
     ScBirdTrack *t=&sc_birds.track[slot];
     DWORD ptr=a[0x18/4],model=a[0x84/4],state=a[0x80/4];
+    if(!state||!ptr||t->matrix!=ptr||t->model!=model)sc_birds.streak[slot]=(ScBirdStreak){0};
     if(!state||!ptr){*t=(ScBirdTrack){0};return;}
     float m[15];
     if(ptr>0xffffffffu-sizeof(m)||!sc_phys_read(ptr,m,sizeof(m))){
-        ++sc_birds.misses;*t=(ScBirdTrack){0};return;
+        ++sc_birds.misses;*t=(ScBirdTrack){0};sc_birds.streak[slot]=(ScBirdStreak){0};return;
     }
     ScBirdSample sample={m[12],m[13],m[14],m[8],m[10]};
-    if(!sc_bird_valid(sample))++sc_birds.misses;
+    if(!sc_bird_valid(sample)){++sc_birds.misses;sc_birds.streak[slot]=(ScBirdStreak){0};}
     sc_bird_sample(t,now,ptr,model,sample);
     if(!t->samples||now-t->begin<SC_BIRD_WINDOW_MS)return;
     unsigned tight=sc_bird_tight(t),repeated=sc_bird_repeated(t);
@@ -141,8 +203,11 @@ static void sc_bird_outer(ScPadReport report){
         if(GetEnvironmentVariableW(L"SCORCHED_BIRD_PROBE",trial,4)==1u&&trial[0]==L'0'){
             report("bird_probe_disabled",0,0,0,0);return;
         }
-        unsigned status=sc_bird_install(sc_phys_bind());
+        unsigned off=GetEnvironmentVariableW(L"SCORCHED_BIRD_CLEARANCE",trial,4)==1u&&trial[0]==L'0';
+        unsigned status=sc_bird_install(sc_phys_bind(),!off);
         report(sc_bird_profile?"bird_probe_installed":"bird_probe_unsupported",status,0,0,0);
+        if(sc_bird_profile)report(sc_bird_clearance?"bird_clearance_installed":
+            off?"bird_clearance_disabled":"bird_clearance_unsupported",status,0,0,0);
     }
     const ScBirdProfile *p=sc_bird_profile;
     if(!p)return;
@@ -159,6 +224,7 @@ static void sc_bird_outer(ScPadReport report){
         sc_bird_summary(report,now,"begin");
     }else if(now-sc_birds.last>250u){
         memset(sc_birds.track,0,sizeof(sc_birds.track));
+        memset(sc_birds.streak,0,sizeof(sc_birds.streak));
     }
     sc_birds.last=now;
     /* Two bulk reads followed by one checked matrix read per live slot. */
@@ -167,6 +233,7 @@ static void sc_bird_outer(ScPadReport report){
         unsigned count=group?SC_SOLDIERS:SC_WORKERS,first=group?SC_WORKERS:0;
         if(!sc_phys_read(group?p->soldiers:p->workers,pool,count*sizeof(pool[0]))){
             ++sc_birds.misses;
+            memset(sc_birds.streak+first,0,count*sizeof(ScBirdStreak));
             memset(sc_birds.track+first,0,count*sizeof(ScBirdTrack));continue;
         }
         for(unsigned i=0;i<count;++i)sc_bird_observe(report,now,first+i,pool[i]);

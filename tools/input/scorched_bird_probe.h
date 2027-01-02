@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * 3DFX diagnostic only. Keep the measurement independent of Win32 and
+ * 3DFX flight trial. Keep the measurements and geometry independent of Win32 and
  * the game's memory layout so the same logic runs on synthetic samples. */
 #ifndef SCORCHED_BIRD_PROBE_H
 #define SCORCHED_BIRD_PROBE_H
@@ -19,6 +19,34 @@ typedef struct {
     uint32_t matrix,model,begin,samples;
     float max_r2,max_dy,min_dot;
 } ScBirdTrack;
+
+/* Keep the actual contact streak independent of the log window boundary. */
+typedef struct { uint32_t obstacle,run; } ScBirdStreak;
+static inline int sc_bird_stuck(ScBirdStreak *s,uint32_t hit,uint32_t flags){
+    if(!hit||flags!=0x80u){*s=(ScBirdStreak){0};return 0;}
+    if(hit!=s->obstacle)*s=(ScBirdStreak){hit,0};
+    ++s->run;
+    return s->run>=8u;
+}
+
+/* The native response has just put the matrix origin at top + 0.075.
+ * The collision query tests the transformed sphere centre, including
+ * equality at top + radius. Clear it by 0.005, never lower the bird
+ * or allow a displacement larger than the original clearance. */
+static inline float sc_bird_lift(const float *m,const float *center,float radius,float top){
+    /* Exact binary32 0.1 on x87 as well as SSE. */
+    if(radius!=0x1.99999ap-4f||!(top>=-128.f&&top<=128.f))return 0.f;
+    float error=m[13]-(top+0.075f);
+    if(!(error>=-0.0001f&&error<=0.0001f))return 0.f;
+    float offset=0.f;
+    for(unsigned i=0;i<3;i++){
+        float axis=m[4*i+1],c=center[i];
+        if(!(axis>=-1.01f&&axis<=1.01f&&c>=-radius&&c<=radius))return 0.f;
+        offset+=axis*c;
+    }
+    float lift=top+radius+0.005f-offset-m[13];
+    return lift>0.f&&lift<=0.075f?lift:0.f;
+}
 
 static inline unsigned sc_bird_slot(uint32_t actor,uint32_t workers,uint32_t soldiers){
     uint32_t w=actor-workers,s=actor-soldiers;

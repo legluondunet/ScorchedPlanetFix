@@ -1,8 +1,9 @@
 # 3DFX flight diagnostic
 
-This test build measures the reported bird turning in place. The normal
-mission update, angle, speed, collision result, ground integration and
-frame cap stay unchanged. No game assets or saves are needed to build it.
+This test build measures tight turns and tries a small vertical correction
+after repeated contact with the same obstacle. The flight trial preserves
+the native turn angle, speed, collision result, ground integration and
+frame cap. No game assets or saves are needed to build it.
 
 ## Windows test
 
@@ -10,22 +11,43 @@ Use the 3DFX edition and enable `Log=1` under `[Debug]` in
 `ScorchedPlanetFix.ini`. Run the test launcher normally at 60 FPS.
 Start from the same save and watch a flying enemy for a few seconds
 if it appears stuck. Exit the game and keep the new `ScorchedPlanetFix.log`.
-A successful installation reports `bird_probe_installed`. Check the
-session ID when repeating a test. To disable only this diagnostic on
-the test branch, set `SCORCHED_BIRD_PROBE=0` before launch.
+A successful installation reports `bird_probe_installed` and
+`bird_clearance_installed`. Check the session ID when repeating a test.
+For a measurement-only comparison, set `SCORCHED_BIRD_CLEARANCE=0` before
+launch. Setting `SCORCHED_BIRD_PROBE=0` disables both. Both features
+require logging in this test build.
+
+## Clearance trial
+
+The original contact response puts the bird's origin 0.075 units above
+the obstacle. The collision check uses a sphere of radius 0.10 around a
+local centre transformed by the bird's matrix. The sphere can still
+intersect the obstacle after the turn and trigger another turn on the
+next update.
+
+On levels 1 and 2, the trial waits for eight consecutive queries from the
+same slot to hit the same obstacle with flags exactly `0x80`. It only
+accepts active model 0 workers and soldiers with the verified radius.
+After the original rotation, it raises the bird just enough to put the
+bottom of the sphere 0.005 units above the top. It rejects unexpected
+poses and adjustments larger than 0.075. Other levels, including the
+wasps on level 4, retain the original flight behaviour.
+
+Watch for a prolonged pivot, a vertical jump or a repeated bounce near
+an obstacle. The log does not show whether an actor was visible or which
+wing poses were drawn. A short 60 fps recording helps check any doubled
+wings frame by frame.
 
 ## What to check
 
 The two known European 1.06 code layouts dispatch 24 worker slots and
 12 soldier slots. Each group can contain several models. The shared
 flight routine scales forward motion with elapsed time but requests
-a fixed ten-degree yaw on certain obstacle contacts. Repeated contacts
-could produce a very tight circle. The log needs to show whether the
-same actor actually encounters these contacts while turning within a
-small area. A turn in open space would require a different explanation.
+a fixed ten-degree yaw on certain obstacle contacts. Compare contact
+streaks and tight turns against a measurement-only run. A turn in open
+space would require a different explanation.
 
-This is a diagnostic branch. Keep it separate from release builds
-pending an in-game trace.
+Keep this trial separate from release builds pending in-game validation.
 
 ## Trace interpretation
 
@@ -40,6 +62,10 @@ The launcher can also enable logging automatically for its first run.
   cumulative counts. Level is the one-based campaign index only when
   the requested and loaded map agree. Zero means unknown. The group
   and zero-based slot identify a flyer within a window.
+- `longest80` counts the longest uninterrupted series of contacts
+  with one `0x80` obstacle across reporting windows. `attempts` counts
+  the checks after rotation and `lifts` counts accepted corrections.
+  `max_lift_1e3` is the maximum adjustment in thousandths of a unit.
 - `bird_window` reports a 1.2-second interval with a tight turn or
   repeated contact. Movement is sampled at most every 50 ms, including
   flyers that do not use the shared collision query. Slot, matrix or
@@ -58,5 +84,5 @@ The launcher can also enable logging automatically for its first run.
   diagnostic stores no addresses in the log and modifies no save data.
 
 Run the portable detector tests with `cc -std=c11 -O2 -Wall -Wextra -Werror tools/input/scorched_bird_probe_test.c -o bird-test && ./bird-test`.
-The existing Windows x86 session fixture verifies that the collision
-query is invoked once and its result is forwarded unchanged.
+The Windows x86 session fixture checks query and rotation forwarding,
+the eighth contact, matrix ownership, model filtering and the level gate.
