@@ -679,8 +679,8 @@ deflection moves it by 2.5 visible image heights per second on each
 axis. Small movements accumulate fractional pixels. Releasing the
 stick or changing focus clears residual motion.
 
-The input tests cover 30, 60 and 120 fps, short frame intervals and
-repeated focus changes with a held button. In game, check slow and
+The input tests cover 30 and 60 FPS, shorter intervals under synthetic
+load and repeated focus changes with a held button. In game, check slow and
 fast movement, switch away and back twice, then verify that each fresh
 Cross/A press makes one click. Check that entering a mission restores
 steering. Physical controller validation is pending.

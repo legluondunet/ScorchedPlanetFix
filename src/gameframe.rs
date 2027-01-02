@@ -319,7 +319,7 @@ fn configure_process_impl(command:&mut Command,game:&Path,session_id:&str,check_
     }
     let prior=std::env::var("WINEDLLOVERRIDES").unwrap_or_default();
     command.env("WINEDLLOVERRIDES",format!("glide=n;{prior}"));
-    log(&format!("GAMEFRAME: backend=OpenGL, API=Glide 2.11, original=640x480, desktop={dw}x{dh} unchanged, 4:3 content={cw}x{ch} centered, one borderless native game HWND, cap={}fps (0=unlimited), EnhancedAtmosphere={}, VSync={}, DynamicShadows={}, override=glide=n", configured.fps_limit, configured.enhanced_3dfx_atmosphere as u8, configured.vsync_3dfx as u8, configured.dynamic_shadows_3dfx as u8));
+    log(&format!("GAMEFRAME: backend=OpenGL, API=Glide 2.11, original=640x480, desktop={dw}x{dh} unchanged, 4:3 content={cw}x{ch} centered, one borderless native game HWND, cap={}fps, EnhancedAtmosphere={}, VSync={}, DynamicShadows={}, override=glide=n", configured.fps_limit, configured.enhanced_3dfx_atmosphere as u8, configured.vsync_3dfx as u8, configured.dynamic_shadows_3dfx as u8));
     Ok(())
 }
 
@@ -469,7 +469,7 @@ mod tests{
         fs::write(base.join("ScorchedPlanetFix.ini"),b"[Graphics]\nFPSLimit=120\nShowFPS=1\n[Debug]\nLog=1\n").unwrap();
         configure_process(&mut cmd,&root,"123456-42",false,|_|{}).unwrap();
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_GLIDE_FPS_LIMIT"
-            && val==Some(std::ffi::OsStr::new("120"))));
+            && val==Some(std::ffi::OsStr::new("60"))));
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_SHOW_FPS" && val==Some(std::ffi::OsStr::new("1"))));
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_GLIDE_ADOPT_WINDOW" && val.is_some()));
         assert!(cmd.get_envs().any(|(key,val)|key=="GLIDE_SIZE" && val.is_some()));
@@ -480,8 +480,10 @@ mod tests{
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_FIX_SIGNATURE"
             && val.is_some_and(|s|{let v=s.to_string_lossy(); v.starts_with(concat!("ScorchedPlanetFix ", env!("CARGO_PKG_VERSION"), "-")) && v.ends_with(" - 3DFX")})));
         // First verified launch overrides default Log=0 without changing it.
-        fs::write(base.join("ScorchedPlanetFix.ini"),b"[Debug]\nLog=0\n").unwrap();
+        fs::write(base.join("ScorchedPlanetFix.ini"),b"[Graphics]\nFPSLimit=48\n[Debug]\nLog=0\n").unwrap();
         configure_process(&mut cmd,&root,"first-play",true,|_|{}).unwrap();
+        assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_GLIDE_FPS_LIMIT"
+            && val==Some(std::ffi::OsStr::new("48"))));
         assert!(cmd.get_envs().any(|(key,val)|key=="GLIDE_LOG" && val==Some(expected_log.as_os_str())));
         assert!(cmd.get_envs().any(|(key,val)|key=="SCORCHED_FIX_LOG"
             && val==Some(std::ffi::OsStr::new("1"))));

@@ -30,8 +30,8 @@ in the modern runtime.
 
 | Edition | Executable | Backend | Native ratio | FPS setting |
 | --- | --- | --- | --- | --- |
-| Retail 3dfx | `spvoodoo.exe` | GameFrame `glide.dll` | 4:3 | `[scorch] FPSLimit` |
-| Mystique OEM | `splanetw.exe` | clean-room `msi95.dll` | 8:5 | `[scorch] FPSLimit` |
+| Retail 3dfx | `spvoodoo.exe` | GameFrame `glide.dll` | 4:3 | `[Graphics] FPSLimit` |
+| Mystique OEM | `splanetw.exe` | clean-room `msi95.dll` | 8:5 | `[Graphics] FPSLimit` |
 
 Both backends should be packaged in **one downloadable Windows x64 launcher**,
 with the appropriate x86 DLL unpacked into the correct game directory at
@@ -126,7 +126,7 @@ Matrox installer never touches `splanet/` or its 3dfx GameFrame wrapper.
 ```text
 ScorchedPlanetFix/
 ├── ScorchedPlanetFix.exe
-├── ScorchedPlanetFix.ini            # FPSLimit in [scorch], Dither in [matrox]
+├── ScorchedPlanetFix.ini            # FPSLimit in [Graphics], Dither in [matrox]
 ├── ScorchedPlanetFix.log            # selected runtime, reset on each game start
 ├── ScorchedPlanetFix_installer.log  # launcher session, noncumulative
 ├── game/                            # ONE installed edition, all game resources
@@ -170,18 +170,21 @@ ScorchedPlanetFix/
 ## Shared INI configuration
 
 ```ini
-[scorch]
+[Graphics]
 FPSLimit=60
 
 [matrox]
 Dither=0
 ```
 
-This is **ScorchedPlanetFix.ini** beside the EXE, not the original
-`game/splanet.ini`. FPSLimit applies to GameFrame and MSI95; 0 disables
-the limiter, 1–240 caps maximum FPS. Dither=1 enables the experimental
-Matrox-only RGB565 ordered dithering; Dither=0 is the default. Unknown
-settings are preserved; malformed or duplicate known settings are rejected.
+Set `FPSLimit` in **ScorchedPlanetFix.ini** beside the EXE. GameFrame and
+MSI95 accept limits from 1 to 60 FPS, with 60 as the default and maximum.
+A normal launch converts old values of `0` or `61` through `240` to `60`
+automatically. The 3DFX VSync setting does not affect the limit.
+
+`Dither=1` enables experimental Matrox-only RGB565 ordered dithering.
+The default is `Dither=0`. The launcher preserves unknown settings and
+rejects malformed or duplicate known settings.
 
 See [unified layout implementation notes](unified-layout.md) for validation.
 

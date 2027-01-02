@@ -17,7 +17,7 @@ pub const INI_EXAMPLE: &str = "\
 ; Native game settings are stored separately in game/splanet.ini\r\n\
 \r\n\
 [Graphics]\r\n\
-; Frame-rate limit for both renderers, 0=unlimited, 1..240=maximum FPS\r\n\
+; [Graphics] FPSLimit = 1..60 FPS for both renderers (default 60)\r\n\
 FPSLimit=60\r\n\
 ; Measured FPS overlay inside the 4:3 image, 0=off (default), 1=on\r\n\
 ShowFPS=0\r\n\

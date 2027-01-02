@@ -7,9 +7,12 @@ or saves are needed to build it.
 
 ## Windows test
 
-Set `Log=1` under `[Debug]` in `ScorchedPlanetFix.ini`. Keep the existing
-60 FPS cap. Drive up a slope, take off, hold a turn and test lateral
-movement. Check for excessive steering delay or difficulty aiming.
+In `ScorchedPlanetFix.ini`, set `Log=1` under `[Debug]` and
+`FPSLimit=60` under `[Graphics]`. The default and maximum are 60 FPS
+regardless of VSync.
+
+Drive up a slope, take off, hold a turn and test lateral movement.
+Check for excessive steering delay or difficulty aiming.
 Watch birds around obstacles on levels 1 and 2. Level 4 has wasps.
 Exit normally and keep the new runtime log.
 
@@ -69,10 +72,12 @@ with synthetic inputs. They do not establish full-level behaviour.
 | Mean absolute contact-duration error in 15 ground enemy approaches | 0 ms | 422 ms | 13 ms |
 
 The approaches cover five species and three box widths on flat ground.
-At 120 Hz the mean contact-duration error falls from 599 to 15 ms, but
-scorpions and yetis can still leave the obstacle on a different heading.
-Validate at 60 FPS first. Straight shot travel, ballistic flight, civilian
-motion and falling bonuses are unchanged. A separate test found that one
+An earlier synthetic 120 Hz run reduced the mean error from 599 to 15 ms,
+but scorpions and yetis could still leave the obstacle on a different
+heading. That rate is outside the supported range of 1 to 60 FPS.
+
+Straight shot travel, ballistic flight, civilian motion and falling
+bonuses are unchanged. A separate test found that one
 explosion variant increases its collision radius per update. Altering it
 could affect damage, so this movement trial leaves it alone.
 

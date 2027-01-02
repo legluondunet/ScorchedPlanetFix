@@ -633,7 +633,8 @@ Retail 3dfx uses bundled GameFrame; Matrox OEM uses bundled open-source MSI95.
 Installer/launcher diagnostics and hardware inventory go to
 ScorchedPlanetFix_installer.log beside this EXE. During gameplay, the
 selected renderer writes ScorchedPlanetFix.log in the same directory.
-ScorchedPlanetFix.ini configures FPSLimit and Matrox Dither for both.
+ScorchedPlanetFix.ini sets FPSLimit for both renderers (1..60 FPS, default 60)
+and Dither for Matrox.
 Both logs share a session_id. No proprietary game files are redistributed.")
 }
 
