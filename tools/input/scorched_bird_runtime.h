@@ -17,7 +17,7 @@ static unsigned sc_bird_checked,sc_bird_clearance;
 static struct {
     ScBirdTrack track[SC_FLYERS];
     ScBirdStreak streak[SC_FLYERS];
-    unsigned pending_actor,attempts,lifts,longest;
+    unsigned pending_actor,pending_lift,attempts,lifts,longest;
     float max_lift;
     unsigned active,level,calls,turns,windows,tight,repeated,both,misses,details;
     DWORD start,last,summary;
@@ -69,11 +69,11 @@ static int sc_bird_can_lift(const ScBirdProfile *p){
 
 typedef DWORD (WINAPI *ScBirdQuery)(DWORD,DWORD);
 /* Forward once, with the original arguments. Count the same obstacle
- * predicate as the caller. No floating point, logging or game writes here. */
+ * predicate as the caller. No logging or game writes here. */
 static DWORD WINAPI sc_bird_query(DWORD actor,DWORD mask){
     const ScBirdProfile *p=sc_bird_profile;
     DWORD hit=((ScBirdQuery)(uintptr_t)p->query)(actor,mask);
-    sc_birds.pending_actor=0;
+    sc_birds.pending_actor=sc_birds.pending_lift=0;
     if(sc_birds.active&&mask==0x1391u){
         unsigned slot=sc_bird_slot(actor,p->workers,p->soldiers);
         if(slot<SC_FLYERS){
@@ -83,25 +83,32 @@ static DWORD WINAPI sc_bird_query(DWORD actor,DWORD mask){
             }
             sc_bird_contact(&sc_birds.track[slot].contact,hit,flags);
             ++sc_birds.calls;
-            if(flags&0x1390u)++sc_birds.turns;
+            if(flags&0x1390u){++sc_birds.turns;sc_birds.pending_actor=actor;}
             ScBirdStreak *s=&sc_birds.streak[slot];
-            if(sc_bird_stuck(s,hit,flags)&&sc_bird_clearance&&
-               (sc_birds.level==1u||sc_birds.level==2u))sc_birds.pending_actor=actor;
+            float dt=sc_motion_trial?sc_motion_delta():0.2f;
+            if(sc_bird_stuck(s,hit,flags,dt)&&sc_bird_clearance&&
+               (sc_birds.level==1u||sc_birds.level==2u))sc_birds.pending_lift=1;
             if(s->run>sc_birds.longest)sc_birds.longest=s->run;
+        }else if(hit&&sc_motion_trial){
+            DWORD human=actor-sc_motion_profile->civilians,shot=actor-sc_motion_profile->shots;
+            if(human<45u*SC_BIRD_STRIDE&&human%SC_BIRD_STRIDE==0)++sc_motion_stats.civilians;
+            if(shot<124u*SC_BIRD_STRIDE&&shot%SC_BIRD_STRIDE==0)++sc_motion_stats.shots;
         }
     }
     return hit;
 }
 /* This is the single rotation call immediately following the query on the
- * game thread. Always preserve its arguments, return value and orientation.
- * The current matrix is the one the original routine has just written. */
-typedef DWORD (WINAPI *ScBirdRotate)(DWORD,float,float,float,float,DWORD);
+ * game thread. Only the two flyer pools get a time-scaled increment.
+ * The optional lift runs separately after the original rotation. */
 static DWORD WINAPI sc_bird_rotate(DWORD matrix,float x,float y,float z,float angle,DWORD mode){
     const ScBirdProfile *p=sc_bird_profile;
     DWORD actor=sc_birds.pending_actor;
-    sc_birds.pending_actor=0;
-    DWORD result=((ScBirdRotate)(uintptr_t)p->rotate)(matrix,x,y,z,angle,mode);
-    if(!actor||!matrix||result!=matrix||!sc_birds.active)return result;
+    unsigned lift_pending=sc_birds.pending_lift;
+    sc_birds.pending_actor=sc_birds.pending_lift=0;
+    if(actor&&sc_birds.active&&x==0.f&&y==1.f&&z==0.f&&angle==10.f&&mode==2u)
+        angle=sc_motion_adjust(&sc_motion_stats.flyers,angle,sc_motion_delta());
+    DWORD result=((ScMotionRotate)(uintptr_t)p->rotate)(matrix,x,y,z,angle,mode);
+    if(!actor||!lift_pending||!matrix||result!=matrix||!sc_birds.active)return result;
     unsigned slot=sc_bird_slot(actor,p->workers,p->soldiers);
     if(slot>=SC_FLYERS)return result;
     ++sc_birds.attempts;
@@ -132,14 +139,14 @@ static unsigned sc_bird_install(const ScPhysicsProfile *phys,unsigned trial){
     plan.patch[0]=(ScCarouselPatch){0,4,p->query-p->call-5u,
                                    (DWORD)(uintptr_t)sc_bird_query-p->call-5u};
     sc_bird_clearance=trial&&sc_bird_can_lift(p);
-    if(sc_bird_clearance){
+    if(sc_bird_clearance||sc_motion_trial){
         plan.patch[1]=(ScCarouselPatch){62,4,p->rotate-p->call-67u,
                                        (DWORD)(uintptr_t)sc_bird_rotate-p->call-67u};
         plan.count=2;
     }
     sc_bird_profile=p;
     unsigned status=sc_apply_carousel_plan((unsigned char*)(uintptr_t)0x400000u,
-        (unsigned char*)(uintptr_t)(p->call+1u),sc_bird_clearance?66u:4u,&plan);
+        (unsigned char*)(uintptr_t)(p->call+1u),plan.count==2?66u:4u,&plan);
     if(status!=1u&&status!=3u){sc_bird_profile=NULL;sc_bird_clearance=0;}
     return status;
 }

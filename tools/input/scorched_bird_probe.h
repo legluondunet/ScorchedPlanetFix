@@ -21,12 +21,15 @@ typedef struct {
 } ScBirdTrack;
 
 /* Keep the actual contact streak independent of the log window boundary. */
-typedef struct { uint32_t obstacle,run; } ScBirdStreak;
-static inline int sc_bird_stuck(ScBirdStreak *s,uint32_t hit,uint32_t flags){
-    if(!hit||flags!=0x80u){*s=(ScBirdStreak){0};return 0;}
-    if(hit!=s->obstacle)*s=(ScBirdStreak){hit,0};
+typedef struct { uint32_t obstacle,run; float ticks; } ScBirdStreak;
+static inline int sc_bird_stuck(ScBirdStreak *s,uint32_t hit,uint32_t flags,float dt){
+    if(!hit||flags!=0x80u||!(dt>=0.f&&dt<=8.f)){*s=(ScBirdStreak){0};return 0;}
+    if(hit!=s->obstacle)*s=(ScBirdStreak){.obstacle=hit};
     ++s->run;
-    return s->run>=8u;
+    /* Eight nominal 60 Hz updates correspond to 1.6 engine ticks.
+     * Limit the contribution of a single stall to one 30 Hz update. */
+    if(s->ticks<1.6f)s->ticks+=dt<0.4f?dt:0.4f;
+    return dt>0.f&&s->ticks>=1.59999f;
 }
 
 /* The native response has just put the matrix origin at top + 0.075.

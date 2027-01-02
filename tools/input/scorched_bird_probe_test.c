@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include "scorched_bird_probe.h"
+#include "scorched_motion.h"
 
 static void check_slots(void){
     const uint32_t w=0x10000,s=0x20000;
@@ -41,19 +42,47 @@ static void check_contacts(void){
 
 static void check_streak(void){
     ScBirdStreak s={0};
-    for(unsigned i=0;i<7;i++)assert(!sc_bird_stuck(&s,1,0x80));
-    assert(!sc_bird_stuck(&s,2,0x80)&&s.obstacle==2&&s.run==1);
-    for(unsigned i=1;i<7;i++)assert(!sc_bird_stuck(&s,2,0x80));
-    assert(sc_bird_stuck(&s,2,0x80));
-    assert(sc_bird_stuck(&s,2,0x80));
-    assert(!sc_bird_stuck(&s,0,0x80)&&!s.obstacle&&!s.run);
+    for(unsigned i=0;i<7;i++)assert(!sc_bird_stuck(&s,1,0x80,0.2f));
+    assert(!sc_bird_stuck(&s,2,0x80,0.2f)&&s.obstacle==2&&s.run==1);
+    for(unsigned i=1;i<7;i++)assert(!sc_bird_stuck(&s,2,0x80,0.2f));
+    assert(sc_bird_stuck(&s,2,0x80,0.2f));
+    assert(sc_bird_stuck(&s,2,0x80,0.2f));
+    assert(!sc_bird_stuck(&s,0,0x80,0.2f)&&!s.obstacle&&!s.run);
     /* A combined mask can count as a diagnostic turn but must never
      * qualify this obstacle for a correction. */
     const uint32_t invalid[]={0,0x10,0x81,0x90,0x1080};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){
-        for(unsigned j=0;j<7;j++)assert(!sc_bird_stuck(&s,3,0x80));
-        assert(!sc_bird_stuck(&s,3,invalid[i])&&!s.obstacle&&!s.run);
+        for(unsigned j=0;j<7;j++)assert(!sc_bird_stuck(&s,3,0x80,0.2f));
+        assert(!sc_bird_stuck(&s,3,invalid[i],0.2f)&&!s.obstacle&&!s.run);
     }
+}
+
+static void check_timing(void){
+    const unsigned rates[]={30,48,60,120,240};
+    for(unsigned i=0;i<sizeof(rates)/sizeof(rates[0]);i++){
+        ScBirdStreak streak={0};
+        unsigned hz=rates[i],first=0;
+        float dt=12.f/hz,angle=0.f;
+        for(unsigned n=1;n<=hz;n++){
+            angle+=sc_motion_angle(10.f,dt);
+            int stuck=sc_bird_stuck(&streak,9,0x80,dt);
+            if(stuck&&!first)first=n;
+        }
+        assert(angle>299.999f&&angle<300.001f);
+        assert(first==(hz*8u+59u)/60u);
+        assert(!sc_bird_stuck(&streak,10,0x80,dt));
+        assert(streak.run==1);
+        assert(!sc_bird_stuck(&streak,10,0x80,NAN)&&streak.run==0);
+    }
+    ScBirdStreak s={0};
+    for(unsigned i=0;i<8;i++){
+        assert(!sc_bird_stuck(&s,9,0x80,0.f));
+        assert(sc_bird_stuck(&s,9,0x80,i%2?.34f:.06f)==(i==7));
+    }
+    assert(!sc_bird_stuck(&s,5,0x80,4.f));
+    assert(sc_motion_angle(4.f,0.f)==0.f);
+    assert(sc_motion_angle(4.f,4.f)==4.f);
+    assert(sc_motion_angle(4.f,NAN)==4.f);
 }
 
 static void check_lift(void){
@@ -154,6 +183,7 @@ int main(void){
     check_slots();
     check_contacts();
     check_streak();
+    check_timing();
     check_lift();
     check_motion();
     puts("SCORCHED_BIRD_PROBE_PASS pools, contacts, streaks, clearance, motion and resets");

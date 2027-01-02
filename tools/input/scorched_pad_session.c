@@ -1391,7 +1391,7 @@ static void WINAPI sc_cadence_update(DWORD arg){
     sc_cadence_previous_clock=*clock;
     sc_cadence_clock_valid=eligible;
 }
-static unsigned sc_cadence_install(const ScPhysicsProfile *phys){
+static int sc_cadence_qualify(const ScPhysicsProfile *phys){
     if(!phys)return 0;
     const DWORD image=0x400000u;
     unsigned idx=(unsigned)(phys-sc_phys_profiles);
@@ -1417,13 +1417,19 @@ static unsigned sc_cadence_install(const ScPhysicsProfile *phys){
        memcmp(callee,"\x81\xec\x0c\x04\x00\x00\x53\x56\x57\x33\xdb\x55",12)||
        memcmp(pause,"\x38\x1d",2)||sc_game_u32(pause+2)!=image+p->pause||
        memcmp(pause+6,"\x0f\x84",2))return 0;
+    return 1;
+}
+static unsigned sc_cadence_install(const ScPhysicsProfile *phys){
+    if(!sc_cadence_qualify(phys))return 0;
+    const DWORD image=0x400000u;
+    const ScCadenceProfile *p=&sc_cadence_profiles[phys-sc_phys_profiles];
     /* Reuse the game's verified-image code-edit transaction: replace only
      * the 4-byte displacement of the CALL, not its opcode or callee. */
     unsigned char *site=(unsigned char*)(uintptr_t)(image+p->dispatch+1u);
     ScCarouselPlan plan={0};
     plan.count=1;
     plan.patch[0].length=4;
-    plan.patch[0].before=sc_game_u32(dispatch+43);
+    plan.patch[0].before=p->callee-p->dispatch-5u;
     plan.patch[0].after=(DWORD)((uintptr_t)sc_cadence_update-(image+p->dispatch+5u));
     sc_cadence_profile=p;
     sc_cadence_delta=(volatile float*)(uintptr_t)(image+phys->delta);
@@ -1459,12 +1465,29 @@ static void sc_cadence_outer(ScPadReport report){
 }
 
 
-/* Validated 3dfx ground fix: preserve each world update and the native elapsed
- * time. Only the ground integration loop's conversion of delta*8.33333
- * may promote a count of one to two. The native loop divides and restores
- * its own delta, preserving total time. Never replace the shared x87
- * converter or alter any other caller. */
-#define SC_GROUND_THUNK(name,converter,phase,pause,demo,record) \
+static volatile unsigned sc_motion_zero_steps __asm__("sc_motion_zero_steps") __attribute__((used));
+#include "scorched_motion_runtime.h"
+
+/* The validated ground fix promotes one substep to two. Short positive
+ * deltas can also truncate to zero, skipping the whole integration loop.
+ * The motion trial includes those frames. Compare binary32 bits as
+ * unsigned integers to accept only positive normal deltas below 0.12
+ * without disturbing the native x87 state. The original loop divides
+ * and restores its own delta. All other converter calls stay unchanged. */
+#define SC_GROUND_SHORT(delta) \
+    "je 2f\n\t" \
+    "ja 1f\n\t" \
+    "cmpl $0x00800000, " delta "\n\t" \
+    "jb 1f\n\t" \
+    "cmpl $0x3df5c28f, " delta "\n\t" \
+    "ja 1f\n\t" \
+    "2: "
+#define SC_GROUND_COUNT_ZERO \
+    "testl %eax, %eax\n\t" \
+    "jne 3f\n\t" \
+    "incl sc_motion_zero_steps\n\t" \
+    "3: "
+#define SC_GROUND_THUNK(name,converter,phase,pause,demo,record,check,count) \
     __attribute__((naked,noinline)) static void name(void){ \
         __asm__ volatile( \
             "movl $" converter ", %eax\n\t" \
@@ -1472,7 +1495,7 @@ static void sc_cadence_outer(ScPadReport report){
             "testl %edx, %edx\n\t" \
             "jne 1f\n\t" \
             "cmpl $1, %eax\n\t" \
-            "jne 1f\n\t" \
+            check \
             "cmpl $2, " phase "\n\t" \
             "jne 1f\n\t" \
             "cmpb $0, " pause "\n\t" \
@@ -1481,20 +1504,27 @@ static void sc_cadence_outer(ScPadReport report){
             "jne 1f\n\t" \
             "cmpl $0, " record "\n\t" \
             "jne 1f\n\t" \
-            "incl %eax\n\t" \
+            count \
+            "movl $2, %eax\n\t" \
             "1: ret\n\t"); \
     }
-SC_GROUND_THUNK(sc_ground_steps_en,"0x4a4408","0x537e80","0x53bc70","0x528d34","0x53bc90")
-SC_GROUND_THUNK(sc_ground_steps_fr,"0x4a46b8","0x537eb0","0x53bca0","0x528d64","0x53bcc0")
+#define SC_GROUND_VARIANTS(lang,converter,phase,pause,demo,record,delta) \
+    SC_GROUND_THUNK(sc_ground_steps_##lang,converter,phase,pause,demo,record,"jne 1f\n\t","") \
+    SC_GROUND_THUNK(sc_ground_short_##lang,converter,phase,pause,demo,record,SC_GROUND_SHORT(delta),SC_GROUND_COUNT_ZERO)
+SC_GROUND_VARIANTS(en,"0x4a4408","0x537e80","0x53bc70","0x528d34","0x53bc90","0x5562e8")
+SC_GROUND_VARIANTS(fr,"0x4a46b8","0x537eb0","0x53bca0","0x528d64","0x53bcc0","0x556314")
+#undef SC_GROUND_VARIANTS
 #undef SC_GROUND_THUNK
+#undef SC_GROUND_COUNT_ZERO
+#undef SC_GROUND_SHORT
 
 typedef struct {
     DWORD call,restore,converter;
-    void (*thunk)(void);
+    void (*thunk)(void),(*short_thunk)(void);
 } ScGroundProfile;
 static const ScGroundProfile sc_ground_profiles[]={
-    {0x44e161,0x44ee22,0x4a4408,sc_ground_steps_en},
-    {0x44e421,0x44f0e2,0x4a46b8,sc_ground_steps_fr}
+    {0x44e161,0x44ee22,0x4a4408,sc_ground_steps_en,sc_ground_short_en},
+    {0x44e421,0x44f0e2,0x4a46b8,sc_ground_steps_fr,sc_ground_short_fr}
 };
 static unsigned sc_ground_install(const ScPhysicsProfile *phys){
     if(!phys)return 0;
@@ -1533,7 +1563,8 @@ static unsigned sc_ground_install(const ScPhysicsProfile *phys){
     plan.count=1;
     plan.patch[0].length=4;
     plan.patch[0].before=sc_game_u32(enter+35);
-    plan.patch[0].after=(DWORD)((uintptr_t)p->thunk-(p->call+5u));
+    void (*thunk)(void)=sc_motion_trial?p->short_thunk:p->thunk;
+    plan.patch[0].after=(DWORD)((uintptr_t)thunk-(p->call+5u));
     return sc_apply_carousel_plan((unsigned char*)(uintptr_t)image,
         (unsigned char*)(uintptr_t)(p->call+1u),4,&plan);
 }
@@ -2112,6 +2143,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         if(phase>0u&&phase<5u)sc_save_forget_models();
     }
     #ifndef SCORCHED_NO_PHYSICS_PROBE
+    sc_motion_outer(report);
     sc_ground_outer(report);
     sc_cadence_outer(report);
     sc_physics_probe(report);
@@ -2478,6 +2510,7 @@ void sc_pad_session_stop(ScPadReport report){
     }
     #ifndef SCORCHED_NO_PHYSICS_PROBE
     if(sc_birds.active)sc_bird_end(report,GetTickCount());
+    if(sc_motion_active)sc_motion_finish(report,GetTickCount());
     #endif
     if(native_polls)note(report,"native_poll_total",native_polls,(ScPadEdges){0});
     restore_control_mode(report);

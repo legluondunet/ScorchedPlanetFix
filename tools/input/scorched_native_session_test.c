@@ -1350,6 +1350,90 @@ static void test_keyboard_editor(void){
     sc_status=(ScStatusRuntime){0};
 }
 
+static struct {
+    DWORD matrix,mode;
+    float x,y,z,angle;
+    unsigned calls;
+} motion_rotation;
+static DWORD WINAPI fixture_motion_rotate(DWORD matrix,float x,float y,float z,float angle,DWORD mode){
+    motion_rotation.matrix=matrix;motion_rotation.mode=mode;
+    motion_rotation.x=x;motion_rotation.y=y;motion_rotation.z=z;motion_rotation.angle=angle;
+    ++motion_rotation.calls;
+    return 0xabc12345u;
+}
+static void check_motion_call(ScMotionRotate fn,float x,float y,float z,float a,DWORD mode,float expected){
+    unsigned calls=motion_rotation.calls;
+    assert(fn(0x13572468u,x,y,z,a,mode)==0xabc12345u);
+    assert(motion_rotation.calls==calls+1&&motion_rotation.matrix==0x13572468u&&motion_rotation.mode==mode);
+    assert(motion_rotation.x==x&&motion_rotation.y==y&&motion_rotation.z==z);
+    float error=motion_rotation.angle-expected;
+    assert(error>-.0001f&&error<.0001f);
+}
+static void test_motion_transport(void){
+    static const ScMotionRotate avoid[]={sc_motion_avoid_0,sc_motion_avoid_1,sc_motion_avoid_2,
+                                         sc_motion_avoid_3,sc_motion_avoid_4};
+    float dt=0.f;
+    DWORD phase=2,demo=0,record=0;
+    unsigned char pause=0;
+    sc_motion_clock=(ScMotionClock){&dt,&phase,&demo,&record,&pause};
+    sc_motion_original=fixture_motion_rotate;
+    sc_motion_trial=1;
+    /* Each row integrates one second. The last alternates 5 and 28 1/3 ms. */
+    const unsigned rates[]={30,48,60,120,60};
+    for(unsigned row=0;row<5;row++){
+        unsigned fps=rates[row];
+        sc_motion_stats=(ScMotionStats){0};
+        for(unsigned n=0;n<fps;n++){
+            dt=row==4?(n%2?.34f:.06f):12.f/fps;
+            float scale=row==4?(n%2?.85f:.15f):30.f/fps;
+            float yaw=n%2?-4.f:4.f;
+            check_motion_call(sc_motion_yaw,0,-1,0,yaw,2,yaw*scale);
+            for(unsigned i=0;i<5;i++){
+                check_motion_call(avoid[i],0,1,0,10,2,10.f*scale);
+                assert(sc_motion_stats.avoid[i]==n+1);
+            }
+        }
+        assert(sc_motion_stats.yaw==fps&&sc_motion_stats.requested==4.f*fps);
+        assert(sc_motion_stats.applied>119.999f&&sc_motion_stats.applied<120.001f);
+        assert(sc_motion_stats.scaled==(fps==30?0u:6u*fps));
+    }
+    sc_motion_stats=(ScMotionStats){0};
+    /* A zero tick never turns. A slow tick must never amplify a turn. */
+    for(unsigned n=0;n<2;n++){
+        dt=n?.8f:0.f;
+        check_motion_call(sc_motion_yaw,0,-1,0,-3,2,n?-3.f:0.f);
+        for(unsigned i=0;i<5;i++)check_motion_call(avoid[i],0,1,0,10,2,n?10.f:0.f);
+    }
+    assert(sc_motion_stats.yaw==2&&sc_motion_stats.requested==6.f&&sc_motion_stats.applied==3.f);
+    assert(sc_motion_stats.scaled==6);
+    for(unsigned i=0;i<5;i++)assert(sc_motion_stats.avoid[i]==2);
+    sc_motion_stats=(ScMotionStats){0};
+    /* Pass through inactive states, invalid deltas and unrelated rotations. */
+    for(unsigned gate=0;gate<7;gate++){
+        dt=gate==5?-.1f:gate==6?9.f:.2f;
+        sc_motion_trial=gate!=0;phase=gate==1?1u:2u;
+        pause=gate==2;demo=gate==3;record=gate==4;
+        assert(sc_motion_delta()<0.f);
+        check_motion_call(sc_motion_yaw,0,-1,0,4,2,4);
+        for(unsigned i=0;i<5;i++)check_motion_call(avoid[i],0,1,0,10,2,10);
+    }
+    dt=.2f;
+    check_motion_call(sc_motion_yaw,0,-1,0,0,2,0);
+    check_motion_call(sc_motion_yaw,0,-1,0,5,2,5);
+    check_motion_call(sc_motion_yaw,0,1,0,4,2,4);
+    check_motion_call(sc_motion_yaw,0,-1,0,4,1,4);
+    for(unsigned i=0;i<5;i++){
+        check_motion_call(avoid[i],0,1,0,9,2,9);
+        check_motion_call(avoid[i],0,-1,0,10,2,10);
+        check_motion_call(avoid[i],0,1,0,10,3,10);
+        assert(!sc_motion_stats.avoid[i]);
+    }
+    assert(!sc_motion_stats.yaw&&!sc_motion_stats.requested&&!sc_motion_stats.applied);
+    assert(!sc_motion_stats.scaled&&!sc_motion_stats.flyers&&!sc_motion_stats.civilians&&!sc_motion_stats.shots);
+    sc_motion_trial=0;sc_motion_original=NULL;sc_motion_clock=(ScMotionClock){0};
+    puts("SCORCHED_MOTION_TRANSPORT_PASS");
+}
+
 static void test_ground_policy(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",NULL));
     assert(SetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",NULL));
@@ -1375,8 +1459,9 @@ static DWORD WINAPI fixture_bird_query(DWORD actor,DWORD mask){
     return bird_hit;
 }
 static unsigned bird_rotations;
+static float bird_expected_angle=10.f;
 static DWORD WINAPI fixture_bird_rotate(DWORD matrix,float x,float y,float z,float angle,DWORD mode){
-    assert(!x&&y==1.f&&!z&&angle==10.f&&mode==2u);
+    assert(!x&&y==1.f&&!z&&angle==bird_expected_angle&&mode==2u);
     ++bird_rotations;
     float *m=(float*)(uintptr_t)matrix;
     /* A non-zero local X offset projects onto Y only after rotation. */
@@ -1420,6 +1505,35 @@ static void test_bird_clearance(void){
         assert(!sc_birds.misses);
     }
     assert(bird_queries-before==48&&bird_rotations==48);
+    /* A high-rate run still waits 133 ms. Civilian and guided projectile
+     * callers use the same code, but never inherit the previous turn. */
+    DWORD phase=2,demo=0,record=0;
+    unsigned char pause=0;
+    float dt=.1f;
+    sc_motion_profile=sc_motion_profiles;
+    sc_motion_clock=(ScMotionClock){&dt,&phase,&demo,&record,&pause};
+    sc_motion_trial=1;sc_motion_stats=(ScMotionStats){0};
+    memset(&sc_birds,0,sizeof(sc_birds));
+    sc_birds.active=1;sc_birds.level=1;
+    body[0x18/4]=matrix;body[0x84/4]=0;
+    bird_expected_angle=2.5f;
+    for(unsigned n=1;n<=16;n++){
+        m[13]=1.075f;
+        assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+        assert(sc_bird_rotate(matrix,0,1,0,10,2)==matrix);
+        assert(sc_birds.lifts==(n==16u));
+    }
+    assert(sc_motion_stats.flyers==16&&sc_motion_stats.scaled==16);
+    bird_expected_angle=10.f;
+    for(unsigned i=0;i<2;i++){
+        bird_actor=i?sc_motion_profile->shots:sc_motion_profile->civilians;
+        assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+        assert(sc_bird_rotate(matrix,0,1,0,10,2)==matrix);
+    }
+    assert(sc_birds.lifts==1&&sc_motion_stats.civilians==1&&sc_motion_stats.shots==1);
+    assert(sc_motion_stats.scaled==16&&sc_birds.calls==16);
+    sc_motion_trial=0;sc_motion_clock=(ScMotionClock){0};
+    sc_motion_stats=(ScMotionStats){0};sc_motion_profile=NULL;
     sc_bird_profile=NULL;sc_bird_clearance=0;
     memset(&sc_birds,0,sizeof(sc_birds));
     puts("SCORCHED_BIRD_CLEARANCE_PASS");
@@ -1452,6 +1566,7 @@ static void test_bird_transport(void){
 int main(void){
     test_bird_transport();
     test_bird_clearance();
+    test_motion_transport();
     test_ground_policy();
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
