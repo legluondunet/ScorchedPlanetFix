@@ -12,6 +12,19 @@ static inline ScPointerViewport sc_pointer_viewport(int w,int h){
 static inline int sc_pointer_clamp(int n,int lo,int hi){
     return n<lo?lo:n>=hi?hi-1:n;
 }
+/* The left stick sets a speed in picture heights per second. Keep
+ * subpixel motion across frames, without coasting after release. */
+static inline int sc_pointer_axis(int value,int height,double seconds,double *fraction){
+    int magnitude=value<0?-value:value;
+    if(magnitude<=8000){*fraction=0;return 0;}
+    if(magnitude>32767)magnitude=32767;
+    if((value<0&&*fraction>0)||(value>0&&*fraction<0))*fraction=0;
+    double speed=(magnitude-8000)/24767.0*2.5*height;
+    double distance=*fraction+(value<0?-speed:speed)*seconds;
+    int pixels=(int)distance;
+    *fraction=distance-pixels;
+    return pixels;
+}
 /* Clamp to the picture and convert to the original OEM mouse coordinate
  * contract: X normalized by GetClientRect width, Y by fixed 400. */
 static inline unsigned sc_pointer_oem_coords(int x,int y,int w,int h){

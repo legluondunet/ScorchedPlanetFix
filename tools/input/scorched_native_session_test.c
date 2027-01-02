@@ -18,6 +18,8 @@ static unsigned save_left,save_right,save_key_up;
 static unsigned vk_expected_key,vk_expected_scan,vk_down,vk_up;
 static DWORD fixture_now=100;
 static DWORD fixture_tick(void){return fixture_now;}
+static BOOL fixture_frequency(LARGE_INTEGER *q){q->QuadPart=10000000;return TRUE;}
+static BOOL fixture_counter(LARGE_INTEGER *q){q->QuadPart=(LONGLONG)fixture_now*10000;return TRUE;}
 static POINT fixture_cursor={100,100};
 static BOOL fixture_get_cursor(LPPOINT p){*p=fixture_cursor;return TRUE;}
 static BOOL fixture_screen(HWND h,LPPOINT p){assert(h==fixture_window());(void)p;return TRUE;}
@@ -74,6 +76,8 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
     return TRUE;
 }
 #define GetTickCount fixture_tick
+#define QueryPerformanceCounter fixture_counter
+#define QueryPerformanceFrequency fixture_frequency
 #define PostMessageA fixture_post
 #define GetCursorPos fixture_get_cursor
 #define ScreenToClient fixture_screen
@@ -88,6 +92,8 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
 #undef GetForegroundWindow
 #undef IsIconic
 #undef GetTickCount
+#undef QueryPerformanceCounter
+#undef QueryPerformanceFrequency
 #undef PostMessageA
 #undef GetCursorPos
 #undef ScreenToClient
@@ -396,7 +402,7 @@ static void test_binding(void){
     assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_moves==1&&pointer_down==1&&pointer_up==1);
-    assert(fixture_cursor.x==14&&fixture_cursor.y==465);
+    assert(fixture_cursor.x==20&&fixture_cursor.y==459);
     sample.lx=sample.ly=0;sample.buttons=SP_EAST;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==1&&escape_down==3);
@@ -868,6 +874,69 @@ static void test_static_briefing(void){
     assert(polls==prior);
 }
 
+static void test_menu_focus(void){
+    DWORD phase=0;
+    foreground=1;minimized=0;
+    sample=(ScPadSample){.id=22};
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed&&fixture_import_count()==1);
+    engine_state=&phase;
+    sc_pad_session_menu_evidence(2,NULL);
+    sc_pad_session_menu_evidence(2,NULL);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(context_menu()&&!menu_rearm);
+    unsigned moves=pointer_moves,clicks=pointer_down;
+    fixture_cursor=(POINT){100,100};
+    for(unsigned pass=0;pass<2;pass++){
+        /* A pending click must not survive the switch, even with repeated
+         * changes to the set of visible icons while in the background. */
+        sample.buttons=SP_SOUTH;
+        sc_pad_session_tick(fixture_window(),NULL);
+        assert(extra_pending&SP_SOUTH);
+        foreground=0;sample.lx=32767;
+        for(unsigned i=0;i<90;i++){
+            fixture_now+=17;
+            sc_pad_session_menu_evidence(i%3u?2u:0u,NULL);
+            sc_pad_session_outer_tick(fixture_window(),NULL);
+            assert(menu_active&&!extra_pending&&!pad.state.armed);
+        }
+        foreground=1;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(!pad.state.armed&&pointer_moves==moves&&pointer_down==clicks);
+        sample.lx=0;sample.buttons=0;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(pad.state.armed&&!menu_rearm);
+        LONG start=fixture_cursor.x;
+        sample.lx=32767;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(fixture_cursor.x==start+20);
+        /* A missing visual anchor mid-gesture cannot rearm the pad. */
+        fixture_now+=15;
+        sc_pad_session_menu_evidence(0,NULL);
+        sample.buttons=SP_SOUTH;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(fixture_cursor.x==start+38&&pointer_down==++clicks);
+        fixture_now+=8;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        moves+=3;
+        assert(fixture_cursor.x==start+47&&pointer_moves==moves&&pointer_up==clicks);
+        sample.lx=0;sample.buttons=0;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+    }
+    /* A real phase change takes precedence, including a native poll
+     * that runs before the renderer has supplied the next menu sample. */
+    phase=2;sc_pad_session_tick(fixture_window(),NULL);
+    assert(!menu_active&&!menu_hits);
+    sc_pad_session_menu_evidence(2,NULL);sc_pad_session_menu_evidence(2,NULL);
+    assert(!menu_active&&!menu_hits);
+    phase=0;sc_pad_session_menu_evidence(2,NULL);
+    assert(!menu_active);
+    sc_pad_session_menu_evidence(2,NULL);sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(context_menu());
+    sc_pad_session_stop(NULL);
+    puts("SCORCHED_MENU_FOCUS_PASS");
+}
+
 static unsigned editor_saves;
 static DWORD editor_mode=2;
 static int __cdecl fixture_save_keyboard(void){assert(editor_mode==1);++editor_saves;return 1;}
@@ -1281,6 +1350,90 @@ static void test_keyboard_editor(void){
     sc_status=(ScStatusRuntime){0};
 }
 
+static struct {
+    DWORD matrix,mode;
+    float x,y,z,angle;
+    unsigned calls;
+} motion_rotation;
+static DWORD WINAPI fixture_motion_rotate(DWORD matrix,float x,float y,float z,float angle,DWORD mode){
+    motion_rotation.matrix=matrix;motion_rotation.mode=mode;
+    motion_rotation.x=x;motion_rotation.y=y;motion_rotation.z=z;motion_rotation.angle=angle;
+    ++motion_rotation.calls;
+    return 0xabc12345u;
+}
+static void check_motion_call(ScMotionRotate fn,float x,float y,float z,float a,DWORD mode,float expected){
+    unsigned calls=motion_rotation.calls;
+    assert(fn(0x13572468u,x,y,z,a,mode)==0xabc12345u);
+    assert(motion_rotation.calls==calls+1&&motion_rotation.matrix==0x13572468u&&motion_rotation.mode==mode);
+    assert(motion_rotation.x==x&&motion_rotation.y==y&&motion_rotation.z==z);
+    float error=motion_rotation.angle-expected;
+    assert(error>-.0001f&&error<.0001f);
+}
+static void test_motion_transport(void){
+    static const ScMotionRotate avoid[]={sc_motion_avoid_0,sc_motion_avoid_1,sc_motion_avoid_2,
+                                         sc_motion_avoid_3,sc_motion_avoid_4};
+    float dt=0.f;
+    DWORD phase=2,demo=0,record=0;
+    unsigned char pause=0;
+    sc_motion_clock=(ScMotionClock){&dt,&phase,&demo,&record,&pause};
+    sc_motion_original=fixture_motion_rotate;
+    sc_motion_trial=1;
+    /* Each row integrates one second. The last alternates 5 and 28 1/3 ms. */
+    const unsigned rates[]={30,48,60,120,60};
+    for(unsigned row=0;row<5;row++){
+        unsigned fps=rates[row];
+        sc_motion_stats=(ScMotionStats){0};
+        for(unsigned n=0;n<fps;n++){
+            dt=row==4?(n%2?.34f:.06f):12.f/fps;
+            float scale=row==4?(n%2?.85f:.15f):30.f/fps;
+            float yaw=n%2?-4.f:4.f;
+            check_motion_call(sc_motion_yaw,0,-1,0,yaw,2,yaw*scale);
+            for(unsigned i=0;i<5;i++){
+                check_motion_call(avoid[i],0,1,0,10,2,10.f*scale);
+                assert(sc_motion_stats.avoid[i]==n+1);
+            }
+        }
+        assert(sc_motion_stats.yaw==fps&&sc_motion_stats.requested==4.f*fps);
+        assert(sc_motion_stats.applied>119.999f&&sc_motion_stats.applied<120.001f);
+        assert(sc_motion_stats.scaled==(fps==30?0u:6u*fps));
+    }
+    sc_motion_stats=(ScMotionStats){0};
+    /* A zero tick never turns. A slow tick must never amplify a turn. */
+    for(unsigned n=0;n<2;n++){
+        dt=n?.8f:0.f;
+        check_motion_call(sc_motion_yaw,0,-1,0,-3,2,n?-3.f:0.f);
+        for(unsigned i=0;i<5;i++)check_motion_call(avoid[i],0,1,0,10,2,n?10.f:0.f);
+    }
+    assert(sc_motion_stats.yaw==2&&sc_motion_stats.requested==6.f&&sc_motion_stats.applied==3.f);
+    assert(sc_motion_stats.scaled==6);
+    for(unsigned i=0;i<5;i++)assert(sc_motion_stats.avoid[i]==2);
+    sc_motion_stats=(ScMotionStats){0};
+    /* Pass through inactive states, invalid deltas and unrelated rotations. */
+    for(unsigned gate=0;gate<7;gate++){
+        dt=gate==5?-.1f:gate==6?9.f:.2f;
+        sc_motion_trial=gate!=0;phase=gate==1?1u:2u;
+        pause=gate==2;demo=gate==3;record=gate==4;
+        assert(sc_motion_delta()<0.f);
+        check_motion_call(sc_motion_yaw,0,-1,0,4,2,4);
+        for(unsigned i=0;i<5;i++)check_motion_call(avoid[i],0,1,0,10,2,10);
+    }
+    dt=.2f;
+    check_motion_call(sc_motion_yaw,0,-1,0,0,2,0);
+    check_motion_call(sc_motion_yaw,0,-1,0,5,2,5);
+    check_motion_call(sc_motion_yaw,0,1,0,4,2,4);
+    check_motion_call(sc_motion_yaw,0,-1,0,4,1,4);
+    for(unsigned i=0;i<5;i++){
+        check_motion_call(avoid[i],0,1,0,9,2,9);
+        check_motion_call(avoid[i],0,-1,0,10,2,10);
+        check_motion_call(avoid[i],0,1,0,10,3,10);
+        assert(!sc_motion_stats.avoid[i]);
+    }
+    assert(!sc_motion_stats.yaw&&!sc_motion_stats.requested&&!sc_motion_stats.applied);
+    assert(!sc_motion_stats.scaled&&!sc_motion_stats.flyers&&!sc_motion_stats.civilians&&!sc_motion_stats.shots);
+    sc_motion_trial=0;sc_motion_original=NULL;sc_motion_clock=(ScMotionClock){0};
+    puts("SCORCHED_MOTION_TRANSPORT_PASS");
+}
+
 static void test_ground_policy(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_GROUND_SUBSTEPS",NULL));
     assert(SetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",NULL));
@@ -1299,7 +1452,121 @@ static void test_ground_policy(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",NULL));
 }
 
+static DWORD bird_actor,bird_hit,bird_queries;
+static DWORD WINAPI fixture_bird_query(DWORD actor,DWORD mask){
+    assert(actor==bird_actor&&mask==0x1391u);
+    ++bird_queries;
+    return bird_hit;
+}
+static unsigned bird_rotations;
+static float bird_expected_angle=10.f;
+static DWORD WINAPI fixture_bird_rotate(DWORD matrix,float x,float y,float z,float angle,DWORD mode){
+    assert(!x&&y==1.f&&!z&&angle==bird_expected_angle&&mode==2u);
+    ++bird_rotations;
+    float *m=(float*)(uintptr_t)matrix;
+    /* A non-zero local X offset projects onto Y only after rotation. */
+    m[1]=1.f;m[5]=0.f;
+    return matrix;
+}
+static void test_bird_clearance(void){
+    ScBirdProfile profile=sc_bird_profiles[0];
+    DWORD body[SC_BIRD_STRIDE/4]={0},obstacle[0x9c/4]={0};
+    float m[16]={0},top=1.f,center_x=0.01f;
+    DWORD matrix=(DWORD)(uintptr_t)m;
+    profile.query=(DWORD)(uintptr_t)fixture_bird_query;
+    profile.rotate=(DWORD)(uintptr_t)fixture_bird_rotate;
+    sc_bird_profile=&profile;
+    bird_actor=(DWORD)(uintptr_t)body;
+    bird_hit=(DWORD)(uintptr_t)obstacle;
+    obstacle[0x54/4]=0x80;
+    memcpy(obstacle+0x98/4,&top,4);
+    body[0x18/4]=matrix;body[0x30/4]=0x3dcccccdu;body[0x80/4]=1;
+    memcpy(body+0x24/4,&center_x,4);
+    unsigned before=bird_queries;
+    for(unsigned test=0;test<6;++test){
+        memset(&sc_birds,0,sizeof(sc_birds));
+        sc_bird_clearance=test!=2u;
+        sc_birds.active=1;sc_birds.level=test==3u?4u:1u+test%2u;
+        profile.workers=test==1u?0x10000u:bird_actor;
+        profile.soldiers=test==1u?bird_actor:0x20000u;
+        body[0x54/4]=test==1u?0x20u:2u;
+        body[0x84/4]=test==4u;
+        body[0x18/4]=matrix+(test==5u?4u:0u);
+        for(unsigned n=1;n<=8;n++){
+            m[1]=0.f;m[5]=1.f;m[13]=1.075f;
+            assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+            assert(sc_bird_rotate(matrix,0,1,0,10,2)==matrix);
+            assert(!sc_birds.pending_actor&&sc_birds.longest==n&&sc_birds.turns==n);
+            if(test<2u&&n==8u){
+                assert(m[13]>1.09499f&&m[13]<1.09501f&&sc_birds.lifts==1u);
+            }else assert(m[13]>1.07499f&&m[13]<1.07501f&&!sc_birds.lifts);
+        }
+        assert(sc_birds.attempts==(test!=2u&&test!=3u?1u:0u));
+        assert(!sc_birds.misses);
+    }
+    assert(bird_queries-before==48&&bird_rotations==48);
+    /* A high-rate run still waits 133 ms. Civilian and guided projectile
+     * callers use the same code, but never inherit the previous turn. */
+    DWORD phase=2,demo=0,record=0;
+    unsigned char pause=0;
+    float dt=.1f;
+    sc_motion_profile=sc_motion_profiles;
+    sc_motion_clock=(ScMotionClock){&dt,&phase,&demo,&record,&pause};
+    sc_motion_trial=1;sc_motion_stats=(ScMotionStats){0};
+    memset(&sc_birds,0,sizeof(sc_birds));
+    sc_birds.active=1;sc_birds.level=1;
+    body[0x18/4]=matrix;body[0x84/4]=0;
+    bird_expected_angle=2.5f;
+    for(unsigned n=1;n<=16;n++){
+        m[13]=1.075f;
+        assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+        assert(sc_bird_rotate(matrix,0,1,0,10,2)==matrix);
+        assert(sc_birds.lifts==(n==16u));
+    }
+    assert(sc_motion_stats.flyers==16&&sc_motion_stats.scaled==16);
+    bird_expected_angle=10.f;
+    for(unsigned i=0;i<2;i++){
+        bird_actor=i?sc_motion_profile->shots:sc_motion_profile->civilians;
+        assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+        assert(sc_bird_rotate(matrix,0,1,0,10,2)==matrix);
+    }
+    assert(sc_birds.lifts==1&&sc_motion_stats.civilians==1&&sc_motion_stats.shots==1);
+    assert(sc_motion_stats.scaled==16&&sc_birds.calls==16);
+    sc_motion_trial=0;sc_motion_clock=(ScMotionClock){0};
+    sc_motion_stats=(ScMotionStats){0};sc_motion_profile=NULL;
+    sc_bird_profile=NULL;sc_bird_clearance=0;
+    memset(&sc_birds,0,sizeof(sc_birds));
+    puts("SCORCHED_BIRD_CLEARANCE_PASS");
+}
+static void test_bird_transport(void){
+    ScBirdProfile profile=sc_bird_profiles[0];
+    DWORD obstacle[0x58/4]={0};
+    profile.query=(DWORD)(uintptr_t)fixture_bird_query;
+    sc_bird_profile=&profile;
+    bird_actor=profile.workers;
+    bird_hit=(DWORD)(uintptr_t)obstacle;
+    obstacle[0x54/4]=0x10;
+    assert(sc_bird_query(bird_actor,0x1391u)==bird_hit&&!sc_birds.calls);
+    sc_birds.active=1;
+    for(unsigned i=0;i<8;i++)assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+    assert(sc_birds.calls==8&&sc_birds.turns==8&&sc_bird_repeated(&sc_birds.track[0]));
+    bird_actor=profile.soldiers;
+    obstacle[0x54/4]=1;
+    assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+    bird_hit=0;
+    assert(!sc_bird_query(bird_actor,0x1391u));
+    assert(sc_birds.track[SC_WORKERS].contact.calls==2&&sc_birds.turns==8);
+    bird_actor++;
+    assert(!sc_bird_query(bird_actor,0x1391u));
+    assert(bird_queries==12&&sc_birds.calls==10&&!sc_birds.misses);
+    sc_bird_profile=NULL;
+    memset(&sc_birds,0,sizeof(sc_birds));
+}
+
 int main(void){
+    test_bird_transport();
+    test_bird_clearance();
+    test_motion_transport();
     test_ground_policy();
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
@@ -1378,6 +1645,7 @@ int main(void){
     test_score_keyboard();
     test_save_carousel();
     test_static_briefing();
+    test_menu_focus();
     test_save_arrows();
     test_save_keyboard();
     test_international_keyboard();

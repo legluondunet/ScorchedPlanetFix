@@ -66,13 +66,13 @@ FATAL=0
 Log=0
 ```
 
-- FPSLimit under `[Graphics]` is shared by retail and Matrox: 0 means no frame pacing,
-  1..240 specifies an upper bound (60 by default).
+- Both editions use `[Graphics] FPSLimit`. Set an integer from 1 to 60 FPS.
+  The default and maximum are 60 FPS. The 3DFX VSync setting is independent.
 - Dither=0/1 affects only Matrox and is experimental.
 - Native game preferences stay in `game/splanet.ini` and are not mixed
   with these fix-specific options.
-- Existing custom root INI values and unrelated sections are preserved;
-  malformed/duplicate known keys are rejected.
+- The launcher preserves unrelated settings and sections and rejects
+  malformed or duplicate known keys.
 - Settings are applied on launch and do not require separate CLI flags.
 
 ## Safety and original Matrox media
@@ -123,8 +123,9 @@ overwriting existing user-edited reference files.
    read the two logs and test menu, movies, controls, FPS limit and exit.
 2. From a separate empty folder, install Matrox CUE/IMG, verify the
    66-file manifest plus its `.bak` originals and embedded MSI95.
-3. Test `FPSLimit=30`, `FPSLimit=60`, `FPSLimit=0` on both editions;
-   test `[matrox] Dither=0` vs `Dither=1` only for Matrox.
+3. Check `FPSLimit=30` and `FPSLimit=60` on both editions. Confirm that a
+   normal launch migrates the former unlimited setting (`0`) to `60`.
+   Test both VSync settings on 3DFX and both Dither settings on Matrox.
 4. Repeat on Windows 11 and Wine/Proton, including Alt-Tab, full
    missions, video, saves, and restoration after game exit.
 5. Confirm `--verify` makes no game/INI/docs changes and refuses
@@ -149,11 +150,12 @@ The clean-room MSI95 now disables **automatic** diagnostic BMP files
 coverage). F12 manual capture is still available by explicit request.
 The release-mode filename and directory are unchanged for manual captures.
 
-`[Graphics] FPSLimit=60` replaces the old `[scorch] FPSLimit`.
-The settings reader accepts old configurations during read-only verification;
-on a normal verified launch the migrator moves the legacy FPS value into the
-new section without changing the player's numeric limit. New configurations
-also include `[Cheats] UnlimitedFuel=0`, **disabled by default**.
+On a normal verified launch, the launcher moves `[scorch] FPSLimit` to
+`[Graphics]` unless that section already specifies a limit, in which case
+the `[Graphics]` value takes precedence. It preserves limits from 1 to 60
+and automatically replaces `0` or `61` through `240` with `60`. The
+`--verify` command leaves the INI unchanged. New configurations also
+include `[Cheats] UnlimitedFuel=0`, **disabled by default**.
 
 **Fuel cheat status:** no verified native unlimited-fuel code or trusted
 patch point has been established for this exact OEM executable.

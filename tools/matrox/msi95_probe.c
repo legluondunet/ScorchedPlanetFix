@@ -294,9 +294,9 @@ static int g_rgb888_lighting_enabled=0;
 static unsigned g_modulate_triangles=0,g_modulate_pixels=0,g_modulate_varying=0;
 static unsigned g_dither_candidates=0,g_dither_changed=0,g_dither_bypassed=0;
 static unsigned g_fx_vertex_color_logs=0,g_fx_param_state_logs=0;
-/* FPS cap from [scorch] FPSLimit via launcher environment; default 60.
- * Zero disables pacing. Limits only at EndFrame, not during HUD draws. */
-static unsigned g_cap_target_fps=60u;
+/* Shared [Graphics] FPSLimit. Apply at EndFrame, outside HUD draws. */
+#define MSI_MAX_FPS 60u
+static unsigned g_cap_target_fps=MSI_MAX_FPS;
 static DWORD g_cap_frequency=0;
 static MSI_INT64 g_cap_last_tick=0;
 static DWORD g_cap_last_ms=0;
@@ -3190,7 +3190,7 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     g_fx_vertex_color_logs=g_fx_param_state_logs=0;
     g_modulate_triangles=g_modulate_pixels=g_modulate_varying=0;
     g_dither_candidates=g_dither_changed=g_dither_bypassed=0;
-    logtext("MSI_FX_AUDIT v0.35 optional RGB565 dithering; early mouse guard and fixed 60 FPS cap");
+    logtext("MSI_FX_AUDIT v0.35 optional RGB565 dithering; early mouse guard and configurable cap up to 60 FPS");
 
     g_perspective_triangles=g_perspective_pixels=0;
     g_world_varying_invw=g_world_constant_invw=g_world_invalid_invw=0;
@@ -3359,16 +3359,16 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     g_zplanes=0;g_drawn_zplanes=g_drawn_zpixels=g_rejected_zplanes=0;
     g_first_zplane_frame=0xFFFFFFFFu;
     g_cap_qpc_ready=0;
-    g_cap_target_fps=60u;
+    g_cap_target_fps=MSI_MAX_FPS;
     {char setting[16]={0};DWORD n=GetEnvironmentVariableA("MATROX_MSI_FPS_LIMIT",setting,sizeof(setting));
      if(n>0 && n<sizeof(setting)){
          unsigned fps=0u,valid=1u;
          for(DWORD i=0;i<n;i++){
              if(setting[i]<'0'||setting[i]>'9'){valid=0u;break;}
              fps=fps*10u+(unsigned)(setting[i]-'0');
-             if(fps>240u){valid=0u;break;}
+             if(fps>MSI_MAX_FPS){valid=0u;break;}
          }
-         if(valid)g_cap_target_fps=fps;
+         if(valid && fps>0u)g_cap_target_fps=fps;
      }
     }
     g_cap_frequency=g_cap_last_tick=0;
@@ -3382,7 +3382,7 @@ T_msiInfo* __cdecl msiInit(LONG Width,LONG Height,LONG Planes,BOOL ZBuffer,BOOL 
     }
     {char buf[180];DWORD n=0;
       putstr(buf,&n,"FPS_CAP configured maximum=");putunsigned(buf,&n,g_cap_target_fps);
-      putstr(buf,&n,g_cap_target_fps?" FPS at MSI95 end-of-frame (QPC with fallback)":" (frame pacing disabled)");
+      putstr(buf,&n," FPS at MSI95 end-of-frame (QPC with fallback)");
       buf[n]=0;logtext(buf);
     }
     logtext("msiInit OK: allocated RAM framebuffer, Z buffer, texture cache");
@@ -3547,7 +3547,6 @@ BOOL __cdecl msiStartFrame(BOOL ClearRGB,float r,float g,float b,BOOL ClearZ,flo
  * message processing. A late frame never triggers a catch-up burst.
  * This is an upper bound, not a forced FPS target on slow machines. */
 static void frame_limit(void){
-    if(g_cap_target_fps==0u)return;
     if(g_cap_qpc_ready){
         MSI_LARGE_INTEGER ts;
         MSI_INT64 interval=(MSI_INT64)((g_cap_frequency+g_cap_target_fps-1u)/g_cap_target_fps);

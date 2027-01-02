@@ -480,7 +480,7 @@ mod tests {
         assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_FIX_SIGNATURE" &&
             v==Some(std::ffi::OsStr::new(&signature))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_FPS_LIMIT" &&
-            v==Some(std::ffi::OsStr::new("120"))));
+            v==Some(std::ffi::OsStr::new("60"))));
         assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_SHOW_FPS" && v==Some(std::ffi::OsStr::new("1"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_DITHER" &&
             v==Some(std::ffi::OsStr::new("1"))));
@@ -490,8 +490,10 @@ mod tests {
             v==Some(std::ffi::OsStr::new("auto"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_LOG" &&
             v==Some(std::ffi::OsStr::new("0"))));
-        fs::write(root.join("ScorchedPlanetFix.ini"),b"[Debug]\nLog=1\n").unwrap();
+        fs::write(root.join("ScorchedPlanetFix.ini"),b"[Graphics]\nFPSLimit=48\n[Debug]\nLog=1\n").unwrap();
         configure(&mut c,&root,false).unwrap();
+        assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_FPS_LIMIT" &&
+            v==Some(std::ffi::OsStr::new("48"))));
         assert!(c.get_envs().any(|(k,v)|k=="SCORCHED_SHOW_FPS" && v==Some(std::ffi::OsStr::new("0"))));
         assert!(c.get_envs().any(|(k,v)|k=="MATROX_MSI_PRESENTATION_SMOOTH" &&
             v==Some(std::ffi::OsStr::new("0"))));

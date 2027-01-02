@@ -4,10 +4,8 @@ This directory contains the **independently implemented, open-source**
 MSI95 Win95 compatibility layer used by the experimental Matrox OEM backend.
 It is not the original Matrox proprietary `msi95.dll`.
 
-The full INI-FPS-enabled C source is directly reviewable in
-[`msi95_probe.c`](msi95_probe.c), with SHA-256:
-
-`122e92be04ba56cb49a7035070427bedef443a4e4eef34c8ed70abe3afb3b76e`
+The source is in [msi95_probe.c](msi95_probe.c). Its expected SHA-256
+is pinned in [build-msi95.ps1](build-msi95.ps1).
 
 No opaque precompiled Matrox driver is committed.
 
@@ -24,12 +22,14 @@ automatic framebuffer BMP capture is disabled; only an explicit F12 manual captu
 
 ## Runtime INI options
 
-The Windows launcher reads `ScorchedPlanetFix.ini` beside the launcher and passes
-`[Graphics] FPSLimit` to MSI95 through `MATROX_MSI_FPS_LIMIT`. The
-`[matrox] Dither` value is passed separately through `MATROX_MSI_DITHER`.
-Both options default to 60 and 0 respectively; `FPSLimit=0` disables
-pacing and valid positive caps are 1..240. No separate Matrox CLI option is
-needed. The two renderer environment variables are implementation details.
+Set `[Graphics] FPSLimit` in `ScorchedPlanetFix.ini` beside the launcher.
+Both renderers accept limits from 1 to 60 FPS. The default and maximum
+are 60 FPS, independent of 3DFX VSync. A normal launch automatically
+converts legacy values of `0` or `61` through `240` to `60`.
+
+The launcher passes the limit to MSI95 through `MATROX_MSI_FPS_LIMIT`
+and `[matrox] Dither` (default `0`) through `MATROX_MSI_DITHER`.
+These variables are internal. No separate Matrox CLI option is needed.
 
 The single Matrox runtime DLL resides at `game/msi95.dll` next to `game/splanetw.exe`. The original proprietary OEM DLL is authenticated during CD extraction and is NOT retained as a backup. GameFrame uses the same `game/` directory when the retail edition is installed instead.
 

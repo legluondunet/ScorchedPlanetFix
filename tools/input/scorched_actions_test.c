@@ -3,7 +3,27 @@
 #include <stdio.h>
 #include "scorched_layout.h"
 #include "scorched_pointer.h"
+static void test_pointer_speed(void){
+    for(int fps=30;fps<=120;fps*=2){
+        double x=0,y=0,fine=0;
+        int right=0,up=0,slow=0;
+        for(int i=0;i<fps;i++){
+            right+=sc_pointer_axis(32767,480,1.0/fps,&x);
+            up+=sc_pointer_axis(-32768,960,1.0/fps,&y);
+            slow+=sc_pointer_axis(8200,480,1.0/fps,&fine);
+        }
+        assert(right==1200&&up==-2400&&slow==9);
+        assert(fine>0&&fine<1);
+        assert(!sc_pointer_axis(8000,480,1.0/fps,&fine)&&fine==0);
+    }
+    double rem=0;
+    assert(sc_pointer_axis(32767,480,0.015,&rem)==18);
+    assert(sc_pointer_axis(32767,480,0.008,&rem)==9);
+    assert(sc_pointer_axis(-32768,480,0.008,&rem)==-9);
+    assert(!sc_pointer_axis(-8000,480,0.05,&rem)&&rem==0);
+}
 int main(void){
+    test_pointer_speed();
     ScLayoutState s={0};
     ScPadState p={.owner=1,.armed=1,.lx=32767,.ly=-32768,.held=SP_UP|SP_RIGHT};
     ScLegacyJoy value;

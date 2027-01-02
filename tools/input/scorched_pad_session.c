@@ -31,7 +31,9 @@ static DWORD briefing_peek_tick;
 static HWND binding_window,escape_window;
 static unsigned escape_owner,escape_pending,escape_reports;
 static unsigned extra_pending,pointer_reports,native_polls,native_value_reports,native_accel_reports;
-static DWORD pointer_tick;
+typedef struct { LONGLONG tick; int hz; double x,y; } ScPointerMotion;
+static ScPointerMotion pointer_motion;
+static void pointer_reset(void){pointer_motion=(ScPointerMotion){0};}
 static unsigned menu_active,menu_hits,menu_rearm,menu_reports;
 /* Startup-only keyboard fallback: never infer a movie from lack of menu
  * evidence after the original game has started polling its joystick. */
@@ -1389,7 +1391,7 @@ static void WINAPI sc_cadence_update(DWORD arg){
     sc_cadence_previous_clock=*clock;
     sc_cadence_clock_valid=eligible;
 }
-static unsigned sc_cadence_install(const ScPhysicsProfile *phys){
+static int sc_cadence_qualify(const ScPhysicsProfile *phys){
     if(!phys)return 0;
     const DWORD image=0x400000u;
     unsigned idx=(unsigned)(phys-sc_phys_profiles);
@@ -1415,13 +1417,19 @@ static unsigned sc_cadence_install(const ScPhysicsProfile *phys){
        memcmp(callee,"\x81\xec\x0c\x04\x00\x00\x53\x56\x57\x33\xdb\x55",12)||
        memcmp(pause,"\x38\x1d",2)||sc_game_u32(pause+2)!=image+p->pause||
        memcmp(pause+6,"\x0f\x84",2))return 0;
+    return 1;
+}
+static unsigned sc_cadence_install(const ScPhysicsProfile *phys){
+    if(!sc_cadence_qualify(phys))return 0;
+    const DWORD image=0x400000u;
+    const ScCadenceProfile *p=&sc_cadence_profiles[phys-sc_phys_profiles];
     /* Reuse the game's verified-image code-edit transaction: replace only
      * the 4-byte displacement of the CALL, not its opcode or callee. */
     unsigned char *site=(unsigned char*)(uintptr_t)(image+p->dispatch+1u);
     ScCarouselPlan plan={0};
     plan.count=1;
     plan.patch[0].length=4;
-    plan.patch[0].before=sc_game_u32(dispatch+43);
+    plan.patch[0].before=p->callee-p->dispatch-5u;
     plan.patch[0].after=(DWORD)((uintptr_t)sc_cadence_update-(image+p->dispatch+5u));
     sc_cadence_profile=p;
     sc_cadence_delta=(volatile float*)(uintptr_t)(image+phys->delta);
@@ -1457,12 +1465,29 @@ static void sc_cadence_outer(ScPadReport report){
 }
 
 
-/* Validated 3dfx ground fix: preserve each world update and the native elapsed
- * time. Only the ground integration loop's conversion of delta*8.33333
- * may promote a count of one to two. The native loop divides and restores
- * its own delta, preserving total time. Never replace the shared x87
- * converter or alter any other caller. */
-#define SC_GROUND_THUNK(name,converter,phase,pause,demo,record) \
+static volatile unsigned sc_motion_zero_steps __asm__("sc_motion_zero_steps") __attribute__((used));
+#include "scorched_motion_runtime.h"
+
+/* The validated ground fix promotes one substep to two. Short positive
+ * deltas can also truncate to zero, skipping the whole integration loop.
+ * The motion trial includes those frames. Compare binary32 bits as
+ * unsigned integers to accept only positive normal deltas below 0.12
+ * without disturbing the native x87 state. The original loop divides
+ * and restores its own delta. All other converter calls stay unchanged. */
+#define SC_GROUND_SHORT(delta) \
+    "je 2f\n\t" \
+    "ja 1f\n\t" \
+    "cmpl $0x00800000, " delta "\n\t" \
+    "jb 1f\n\t" \
+    "cmpl $0x3df5c28f, " delta "\n\t" \
+    "ja 1f\n\t" \
+    "2: "
+#define SC_GROUND_COUNT_ZERO \
+    "testl %eax, %eax\n\t" \
+    "jne 3f\n\t" \
+    "incl sc_motion_zero_steps\n\t" \
+    "3: "
+#define SC_GROUND_THUNK(name,converter,phase,pause,demo,record,check,count) \
     __attribute__((naked,noinline)) static void name(void){ \
         __asm__ volatile( \
             "movl $" converter ", %eax\n\t" \
@@ -1470,7 +1495,7 @@ static void sc_cadence_outer(ScPadReport report){
             "testl %edx, %edx\n\t" \
             "jne 1f\n\t" \
             "cmpl $1, %eax\n\t" \
-            "jne 1f\n\t" \
+            check \
             "cmpl $2, " phase "\n\t" \
             "jne 1f\n\t" \
             "cmpb $0, " pause "\n\t" \
@@ -1479,20 +1504,27 @@ static void sc_cadence_outer(ScPadReport report){
             "jne 1f\n\t" \
             "cmpl $0, " record "\n\t" \
             "jne 1f\n\t" \
-            "incl %eax\n\t" \
+            count \
+            "movl $2, %eax\n\t" \
             "1: ret\n\t"); \
     }
-SC_GROUND_THUNK(sc_ground_steps_en,"0x4a4408","0x537e80","0x53bc70","0x528d34","0x53bc90")
-SC_GROUND_THUNK(sc_ground_steps_fr,"0x4a46b8","0x537eb0","0x53bca0","0x528d64","0x53bcc0")
+#define SC_GROUND_VARIANTS(lang,converter,phase,pause,demo,record,delta) \
+    SC_GROUND_THUNK(sc_ground_steps_##lang,converter,phase,pause,demo,record,"jne 1f\n\t","") \
+    SC_GROUND_THUNK(sc_ground_short_##lang,converter,phase,pause,demo,record,SC_GROUND_SHORT(delta),SC_GROUND_COUNT_ZERO)
+SC_GROUND_VARIANTS(en,"0x4a4408","0x537e80","0x53bc70","0x528d34","0x53bc90","0x5562e8")
+SC_GROUND_VARIANTS(fr,"0x4a46b8","0x537eb0","0x53bca0","0x528d64","0x53bcc0","0x556314")
+#undef SC_GROUND_VARIANTS
 #undef SC_GROUND_THUNK
+#undef SC_GROUND_COUNT_ZERO
+#undef SC_GROUND_SHORT
 
 typedef struct {
     DWORD call,restore,converter;
-    void (*thunk)(void);
+    void (*thunk)(void),(*short_thunk)(void);
 } ScGroundProfile;
 static const ScGroundProfile sc_ground_profiles[]={
-    {0x44e161,0x44ee22,0x4a4408,sc_ground_steps_en},
-    {0x44e421,0x44f0e2,0x4a46b8,sc_ground_steps_fr}
+    {0x44e161,0x44ee22,0x4a4408,sc_ground_steps_en,sc_ground_short_en},
+    {0x44e421,0x44f0e2,0x4a46b8,sc_ground_steps_fr,sc_ground_short_fr}
 };
 static unsigned sc_ground_install(const ScPhysicsProfile *phys){
     if(!phys)return 0;
@@ -1531,7 +1563,8 @@ static unsigned sc_ground_install(const ScPhysicsProfile *phys){
     plan.count=1;
     plan.patch[0].length=4;
     plan.patch[0].before=sc_game_u32(enter+35);
-    plan.patch[0].after=(DWORD)((uintptr_t)p->thunk-(p->call+5u));
+    void (*thunk)(void)=sc_motion_trial?p->short_thunk:p->thunk;
+    plan.patch[0].after=(DWORD)((uintptr_t)thunk-(p->call+5u));
     return sc_apply_carousel_plan((unsigned char*)(uintptr_t)image,
         (unsigned char*)(uintptr_t)(p->call+1u),4,&plan);
 }
@@ -1826,6 +1859,7 @@ void sc_save_thumbnail_install(ScThumbnailCapture capture,ScPadReport report){
     if(report)report("save_thumbnail_unsupported",0,0,0,0);
 }
 
+#include "scorched_bird_runtime.h"
 #endif /* SCORCHED_NO_PHYSICS_PROBE */
 
 void sc_pad_session_begin(ScPadReport report){
@@ -1852,18 +1886,21 @@ void sc_pad_session_begin_early(ScPadReport report){
         sc_pad_session_begin(report);
     }
 }
-/* Positive evidence requires the title and surviving icons. Two strong
- * samples enter the menu; one surviving icon maintains it through a
- * popup or hover, but cannot independently enter it. Missing title/all
- * icons leaves immediately. No holds leak across context transitions. */
+/* Require two strong samples for entry. A verified engine phase keeps
+ * the menu active across obscured frames and Alt-Tab. Without that
+ * binding, continue requiring the title and at least one icon. */
 void sc_pad_session_menu_evidence(unsigned evidence,ScPadReport report){
     if(pad.module&&pad.thread!=GetCurrentThreadId())return;
+    if(engine_state){
+        if(*engine_state!=0u)evidence=0;
+        else if(menu_active)return;
+    }
     if(evidence>=2u){if(menu_hits<2)++menu_hits;}
     else if(evidence==1u&&menu_active)menu_hits=2;
     else menu_hits=0;
     unsigned next=menu_hits>=2;
     if(next==menu_active)return;
-    menu_active=next;menu_rearm=1;pointer_tick=0;
+    menu_active=next;menu_rearm=1;pointer_reset();
     layout=(ScLayoutState){0};
     if(next){intro_ended=1;weapon_index=SC_LAYOUT_WEAPON_COUNT;}
     escape_pending=extra_pending=0;
@@ -1902,8 +1939,10 @@ static void refresh_engine_phase(ScPadReport report){
     unsigned next=raw<=4u?raw:5u;
     if(next==engine_phase)return;
     engine_phase=next;
+    /* A native poll may see the phase change before the next presentation. */
+    if(next!=0u&&(menu_active||menu_hits))sc_pad_session_menu_evidence(0,report);
     if(next!=2u)restore_control_mode(report);
-    menu_rearm=1;pointer_tick=0;extra_pending=escape_pending=0;
+    menu_rearm=1;pointer_reset();extra_pending=escape_pending=0;
     layout=(ScLayoutState){0};
     if(phase_reports<64u){++phase_reports;note(report,"engine_phase",next,(ScPadEdges){0});}
 }
@@ -1922,6 +1961,7 @@ void sc_pad_session_tick(void *window,ScPadReport report){
     if(!pad.module)return;
     refresh_engine_phase(report);
     if(!sc_sdl3_poll(&pad,foreground,&edges)){
+        pointer_reset();
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};score_vk.armed=0;score_vk.direction=0;
         if(native_port.reserved)sc_winmm_update(&native_port,0,NULL,&sc_layout_native_map);
         return;
@@ -1934,7 +1974,9 @@ void sc_pad_session_tick(void *window,ScPadReport report){
              device_count,(ScPadEdges){pad.id,pad.state.armed,0});
     }
     unsigned usable=foreground&&pad.state.armed&&native_route_active&&binding_live;
+    if(foreground&&!last_focus)pointer_reports=0;
     if(!usable||layout_owner!=pad.id||layout_window!=hwnd){
+        pointer_reset();
         escape_pending=extra_pending=0;layout=(ScLayoutState){0};
         save_nav=controls_nav=(ScSaveNav){0};
         save_vk.armed=0;save_vk.direction=0;score_vk.armed=0;score_vk.direction=0;
@@ -1971,12 +2013,25 @@ void sc_pad_session_tick(void *window,ScPadReport report){
 }
 /* Only recognized menus own the cursor. Consistent left-stick pointer
  * routing includes the save/load panel. */
-static int pointer_step(int value){
-    int sign=value<0?-1:1;
-    int magnitude=value<0?-value:value;
-    if(magnitude<=8000)return 0;
-    if(magnitude>32767)magnitude=32767;
-    return sign*(1+(magnitude-8001)*13/24766);
+static double pointer_seconds(void){
+    static int frequency;
+    LARGE_INTEGER q;
+    if(!frequency){
+        frequency=QueryPerformanceFrequency(&q)&&q.QuadPart>0&&q.QuadPart<=0x7fffffff?
+                  (int)q.QuadPart:-1;
+    }
+    int hz=frequency;
+    if(hz<0||!QueryPerformanceCounter(&q)){
+        hz=1000;q.QuadPart=(LONGLONG)GetTickCount64();
+    }
+    LONGLONG delta=q.QuadPart-pointer_motion.tick;
+    int first=pointer_motion.hz!=hz;
+    pointer_motion.tick=q.QuadPart;pointer_motion.hz=hz;
+    /* Respond on the first frame and never catch up a pause or long stall.
+     * Bound before narrowing so Matrox needs no 64-bit division helper. */
+    if(first||delta<0||delta>hz/4)return 1.0/60.0;
+    double seconds=(int)delta/(double)hz;
+    return seconds>0.050?0.050:seconds;
 }
 static int pointer_position(HWND hwnd,POINT *point,RECT *rect){
     return GetCursorPos(point)&&ScreenToClient(hwnd,point)&&
@@ -1985,37 +2040,37 @@ static int pointer_position(HWND hwnd,POINT *point,RECT *rect){
 }
 static LONG pointer_clamp(LONG x,LONG lo,LONG hi){return x<lo?lo:x>=hi?hi-1:x;}
 static void pointer_move(HWND hwnd,ScPadReport report,int x,int y){
-    int dx=pointer_step(x);
-    int dy=pointer_step(y);
-    if(!dx&&!dy)return;
-    DWORD now=GetTickCount();
-    if(pointer_tick&&now-pointer_tick<16u)return;
-    pointer_tick=now;
+    if(x>=-8000&&x<=8000&&y>=-8000&&y<=8000){pointer_reset();return;}
+    double seconds=pointer_seconds();
     POINT p;RECT r;
-    if(!pointer_position(hwnd,&p,&r))return;
+    if(!pointer_position(hwnd,&p,&r)){pointer_reset();return;}
     ScPointerViewport v=sc_pointer_viewport(r.right-r.left,r.bottom-r.top);
-    if(v.w<2||v.h<2)return;
+    if(v.w<2||v.h<2){pointer_reset();return;}
     r.left+=v.x;r.top+=v.y;r.right=r.left+v.w;r.bottom=r.top+v.h;
-    /* Scale motion with visible height, and immediately recover from
-     * an OS pointer outside the image instead of traversing the bars. */
-    dx=dx*v.h/480;dy=dy*v.h/480;
-    if(!dx&&x>8000)dx=1;
-    if(!dx&&x<-8000)dx=-1;
-    if(!dy&&y>8000)dy=1;
-    if(!dy&&y<-8000)dy=-1;
+    int dx=sc_pointer_axis(x,v.h,seconds,&pointer_motion.x);
+    int dy=sc_pointer_axis(y,v.h,seconds,&pointer_motion.y);
+    if(!dx&&!dy&&p.x>=r.left&&p.x<r.right&&p.y>=r.top&&p.y<r.bottom)return;
     p.x=pointer_clamp(pointer_clamp(p.x,r.left,r.right)+dx,r.left,r.right);
     p.y=pointer_clamp(pointer_clamp(p.y,r.top,r.bottom)+dy,r.top,r.bottom);
-    if(!ClientToScreen(hwnd,&p)||GetForegroundWindow()!=hwnd||IsIconic(hwnd))return;
-    if(SetCursorPos(p.x,p.y)&&pointer_reports<16u){
+    if(!ClientToScreen(hwnd,&p)||GetForegroundWindow()!=hwnd||IsIconic(hwnd)){pointer_reset();return;}
+    if(!SetCursorPos(p.x,p.y)){
+        pointer_reset();
+        if(pointer_reports<16u){++pointer_reports;note(report,"pointer_move_failed",pad.id,(ScPadEdges){0});}
+    }else if(pointer_reports<16u){
         ++pointer_reports;note(report,"pointer_move",pad.id,(ScPadEdges){0});
     }
 }
 static void pointer_click(HWND hwnd,ScPadReport report){
     POINT p;RECT r;
-    if(!pointer_position(hwnd,&p,&r)||(GetAsyncKeyState(VK_LBUTTON)&0x8000))return;
+    if(!pointer_position(hwnd,&p,&r)||(GetAsyncKeyState(VK_LBUTTON)&0x8000)){
+        note(report,"pointer_click_unavailable",pad.id,(ScPadEdges){0});return;
+    }
     ScPointerViewport v=sc_pointer_viewport(r.right-r.left,r.bottom-r.top);
     if(v.w<2||v.h<2||p.x<r.left+v.x||p.x>=r.left+v.x+v.w||
-       p.y<r.top+v.y||p.y>=r.top+v.y+v.h)return;
+       p.y<r.top+v.y||p.y>=r.top+v.y+v.h){
+        note(report,"pointer_click_outside",pad.id,(ScPadEdges){0});return;
+    }
+    if(GetForegroundWindow()!=hwnd||IsIconic(hwnd))return;
     LPARAM coords=(LPARAM)(((DWORD)p.y<<16)|((DWORD)p.x&0xffffu));
     BOOL down=PostMessageA(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,coords);
     BOOL up=down?PostMessageA(hwnd,WM_LBUTTONUP,0,coords):FALSE;
@@ -2088,9 +2143,11 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
         if(phase>0u&&phase<5u)sc_save_forget_models();
     }
     #ifndef SCORCHED_NO_PHYSICS_PROBE
+    sc_motion_outer(report);
     sc_ground_outer(report);
     sc_cadence_outer(report);
     sc_physics_probe(report);
+    sc_bird_outer(report);
     #endif
     /* Let the native caller see the neutral release before restoring the
      * previous input mode on controller disconnection. */
@@ -2115,7 +2172,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     }
     if(!native_route_active||!binding_live||!pad.state.armed||!hwnd||
        GetForegroundWindow()!=hwnd||IsIconic(hwnd)){
-        pointer_tick=0;save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;score_vk.armed=0;score_vk.direction=0;return;
+        pointer_reset();save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;score_vk.armed=0;score_vk.direction=0;return;
     }
     if(menu_rearm){save_nav=controls_nav=(ScSaveNav){0};save_vk.armed=0;save_vk.direction=0;score_vk.armed=0;score_vk.direction=0;return;}
     select_control_mode(1,report);
@@ -2451,6 +2508,10 @@ void sc_pad_session_stop(ScPadReport report){
     if(pad.module&&pad.thread!=GetCurrentThreadId()){
         note(report,"foreign_thread_stop_ignored",pad.id,(ScPadEdges){0});return;
     }
+    #ifndef SCORCHED_NO_PHYSICS_PROBE
+    if(sc_birds.active)sc_bird_end(report,GetTickCount());
+    if(sc_motion_active)sc_motion_finish(report,GetTickCount());
+    #endif
     if(native_polls)note(report,"native_poll_total",native_polls,(ScPadEdges){0});
     restore_control_mode(report);
     sc_stop_game_binding(report);
@@ -2466,7 +2527,7 @@ void sc_pad_session_stop(ScPadReport report){
     native_selection_attempted=0;
     native_requested=native_route_decided=native_route_active=native_waiting=0;
     escape_pending=escape_owner=escape_reports=extra_pending=pointer_reports=0;escape_window=NULL;
-    pointer_tick=native_polls=native_value_reports=native_accel_reports=0;last_native_value=(ScLegacyJoy){0};
+    pointer_reset();native_polls=native_value_reports=native_accel_reports=0;last_native_value=(ScLegacyJoy){0};
     menu_active=menu_hits=menu_rearm=menu_reports=intro_ended=0;
     engine_state=engine_submenu=NULL;engine_phase=5u;phase_reports=0;
     save_edit=save_slot=save_rotation=save_open=save_close=NULL;

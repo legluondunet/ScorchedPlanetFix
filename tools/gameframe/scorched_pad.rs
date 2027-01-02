@@ -25,8 +25,24 @@ static SAVE_THUMBNAIL:std::sync::Once=std::sync::Once::new();
 static OWNER:AtomicU32=AtomicU32::new(0);
 static VISUAL_PHASE:AtomicU32=AtomicU32::new(5);
 pub fn visual_phase()->u32{VISUAL_PHASE.load(Ordering::Acquire)}
-static MENU_EVIDENCE:AtomicU32=AtomicU32::new(0);
-pub fn menu_evidence(icons:u32){MENU_EVIDENCE.store(icons,Ordering::Release);}
+// Rendering and the game's input tick run independently. A tick without a
+// completed sample must not cancel a recognized native menu or rearm the pad.
+const NO_MENU_SAMPLE:u32=u32::MAX;
+static MENU_EVIDENCE:AtomicU32=AtomicU32::new(NO_MENU_SAMPLE);
+pub fn menu_evidence(icons:Option<u32>){
+    let value=if matches!(visual_phase(),0|5){icons.unwrap_or(NO_MENU_SAMPLE)}else{0};
+    MENU_EVIDENCE.store(value,Ordering::Release);
+}
+fn take_menu_evidence(cell:&AtomicU32,phase:u32)->Option<u32>{
+    let sample=cell.swap(NO_MENU_SAMPLE,Ordering::AcqRel);
+    match (phase,sample){
+        (0,NO_MENU_SAMPLE)=>None,
+        (0|5,icons) if icons!=NO_MENU_SAMPLE=>Some(icons),
+        // Unknown layouts still need fresh evidence. Briefing, mission,
+        // results and movie phases discard even a positive queued sample.
+        _=>Some(0),
+    }
+}
 
 extern "C" fn report(kind:*const c_char,id:u32,held:u32,pressed:u32,released:u32){
     if kind.is_null(){return;}
@@ -56,12 +72,15 @@ pub fn tick(window:crate::win32::HWND){
         let _=OWNER.compare_exchange(0,thread,Ordering::AcqRel,Ordering::Acquire);
     }
     if OWNER.load(Ordering::Acquire)!=thread{return;}
-    VISUAL_PHASE.store(unsafe{sc_pad_session_visual_phase()},Ordering::Release);
+    let phase=unsafe{sc_pad_session_visual_phase()};
+    VISUAL_PHASE.store(phase,Ordering::Release);
     SAVE_THUMBNAIL.call_once(|| unsafe{sc_save_thumbnail_install(capture_thumbnail,report)});
     // A missing/destroyed adopted window neutralizes state; never use the
     // renderer's temporary fallback HWND as a game input destination.
     unsafe{
-        sc_pad_session_menu_evidence(MENU_EVIDENCE.swap(0,Ordering::AcqRel),report);
+        if let Some(icons)=take_menu_evidence(&MENU_EVIDENCE,phase){
+            sc_pad_session_menu_evidence(icons,report);
+        }
         sc_pad_session_outer_tick(hwnd,report);
     }
 }
@@ -70,8 +89,33 @@ pub fn stop(){
     if OWNER.load(Ordering::Acquire)!=thread{return;}
     unsafe{sc_pad_session_stop(report);}
     VISUAL_PHASE.store(5,Ordering::Release);
-    MENU_EVIDENCE.store(0,Ordering::Release);
+    MENU_EVIDENCE.store(NO_MENU_SAMPLE,Ordering::Release);
     OWNER.store(0,Ordering::Release);
+}
+
+#[cfg(test)]
+mod menu_evidence_tests{
+    use super::*;
+    #[test]
+    fn input_ticks_distinguish_missing_and_negative_samples(){
+        let cell=AtomicU32::new(2);
+        assert_eq!(take_menu_evidence(&cell,0),Some(2));
+        assert_eq!(take_menu_evidence(&cell,0),None);
+        cell.store(0,Ordering::Release);
+        assert_eq!(take_menu_evidence(&cell,0),Some(0));
+        assert_eq!(take_menu_evidence(&cell,0),None);
+    }
+    #[test]
+    fn unknown_phase_requires_fresh_evidence_and_other_phases_discard_it(){
+        let cell=AtomicU32::new(3);
+        assert_eq!(take_menu_evidence(&cell,5),Some(3));
+        assert_eq!(take_menu_evidence(&cell,5),Some(0));
+        for phase in 1..=4{
+            cell.store(2,Ordering::Release);
+            assert_eq!(take_menu_evidence(&cell,phase),Some(0));
+            assert_eq!(take_menu_evidence(&cell,0),None);
+        }
+    }
 }
 
 // GameFrame's front readback is top-down RGB565 at 1024 words per row.
