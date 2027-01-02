@@ -26,3 +26,37 @@ small area. A turn in open space would require a different explanation.
 
 This is a diagnostic branch. Keep it separate from release builds
 pending an in-game trace.
+
+## Trace interpretation
+
+Only the collision query in the shared flight routine is observed. It
+runs once with unchanged arguments and returns the original result.
+The counter excludes actors outside the two pools. Some behaviors use
+other movement paths, so zero calls in a window is useful information.
+The query is never intercepted on Matrox or on an unrecognized layout.
+The launcher can also enable logging automatically for its first run.
+
+- `bird_begin`, `bird_summary` (every five seconds) and `bird_end` report
+  cumulative counts. Level is the one-based campaign index only when
+  the requested and loaded map agree. Zero means unknown. The group
+  and zero-based slot identify a flyer within a window.
+- `bird_window` reports a 1.2-second interval with a tight turn or
+  repeated contact. Movement is sampled at most every 50 ms, including
+  flyers that do not use the shared collision query. Slot, matrix or
+  model changes and sampling gaps over 250 ms discard the interval.
+- `tight` requires eight samples, a horizontal forward-vector dot
+  product of at most -0.25 against the initial heading, and both
+  horizontal excursion and altitude change within 0.30 game units.
+  X and Z wrap at 64. `r2_1e6` is maximum squared horizontal excursion
+  scaled by one million. `dy_1e3` and `min_dot_1e3` use thousandths.
+- `turns` counts collision results that select the ten-degree branch,
+  independent of the final heading. `peak` counts consecutive hits on
+  one obstacle. `repeated` means peak >= 8 or turns >= 16. The summary
+  counts intervals satisfying both criteria in `both`. These are signals
+  for review. They do not prove the actor was on screen.
+- Detailed events stop at 256 per mission. Summaries continue. The
+  diagnostic stores no addresses in the log and modifies no save data.
+
+Run the portable detector tests with `cc -std=c11 -O2 -Wall -Wextra -Werror tools/input/scorched_bird_probe_test.c -o bird-test && ./bird-test`.
+The existing Windows x86 session fixture verifies that the collision
+query is invoked once and its result is forwarded unchanged.

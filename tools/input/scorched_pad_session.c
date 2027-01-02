@@ -1826,6 +1826,7 @@ void sc_save_thumbnail_install(ScThumbnailCapture capture,ScPadReport report){
     if(report)report("save_thumbnail_unsupported",0,0,0,0);
 }
 
+#include "scorched_bird_runtime.h"
 #endif /* SCORCHED_NO_PHYSICS_PROBE */
 
 void sc_pad_session_begin(ScPadReport report){
@@ -2091,6 +2092,7 @@ void sc_pad_session_outer_tick(void *window,ScPadReport report){
     sc_ground_outer(report);
     sc_cadence_outer(report);
     sc_physics_probe(report);
+    sc_bird_outer(report);
     #endif
     /* Let the native caller see the neutral release before restoring the
      * previous input mode on controller disconnection. */
@@ -2451,6 +2453,9 @@ void sc_pad_session_stop(ScPadReport report){
     if(pad.module&&pad.thread!=GetCurrentThreadId()){
         note(report,"foreign_thread_stop_ignored",pad.id,(ScPadEdges){0});return;
     }
+    #ifndef SCORCHED_NO_PHYSICS_PROBE
+    if(sc_birds.active)sc_bird_end(report,GetTickCount());
+    #endif
     if(native_polls)note(report,"native_poll_total",native_polls,(ScPadEdges){0});
     restore_control_mode(report);
     sc_stop_game_binding(report);

@@ -1299,7 +1299,39 @@ static void test_ground_policy(void){
     assert(SetEnvironmentVariableW(L"SCORCHED_PHYSICS_CADENCE",NULL));
 }
 
+static DWORD bird_actor,bird_hit,bird_queries;
+static DWORD WINAPI fixture_bird_query(DWORD actor,DWORD mask){
+    assert(actor==bird_actor&&mask==0x1391u);
+    ++bird_queries;
+    return bird_hit;
+}
+static void test_bird_transport(void){
+    ScBirdProfile profile=sc_bird_profiles[0];
+    DWORD obstacle[0x58/4]={0};
+    profile.query=(DWORD)(uintptr_t)fixture_bird_query;
+    sc_bird_profile=&profile;
+    bird_actor=profile.workers;
+    bird_hit=(DWORD)(uintptr_t)obstacle;
+    obstacle[0x54/4]=0x10;
+    assert(sc_bird_query(bird_actor,0x1391u)==bird_hit&&!sc_birds.calls);
+    sc_birds.active=1;
+    for(unsigned i=0;i<8;i++)assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+    assert(sc_birds.calls==8&&sc_birds.turns==8&&sc_bird_repeated(&sc_birds.track[0]));
+    bird_actor=profile.soldiers;
+    obstacle[0x54/4]=1;
+    assert(sc_bird_query(bird_actor,0x1391u)==bird_hit);
+    bird_hit=0;
+    assert(!sc_bird_query(bird_actor,0x1391u));
+    assert(sc_birds.track[SC_WORKERS].contact.calls==2&&sc_birds.turns==8);
+    bird_actor++;
+    assert(!sc_bird_query(bird_actor,0x1391u));
+    assert(bird_queries==12&&sc_birds.calls==10&&!sc_birds.misses);
+    sc_bird_profile=NULL;
+    memset(&sc_birds,0,sizeof(sc_birds));
+}
+
 int main(void){
+    test_bird_transport();
     test_ground_policy();
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_RUNTIME",L"C:\\test\\SDL3.dll"));
     assert(SetEnvironmentVariableW(L"SCORCHED_SDL3_NATIVE",NULL));
