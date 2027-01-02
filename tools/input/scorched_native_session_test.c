@@ -18,6 +18,8 @@ static unsigned save_left,save_right,save_key_up;
 static unsigned vk_expected_key,vk_expected_scan,vk_down,vk_up;
 static DWORD fixture_now=100;
 static DWORD fixture_tick(void){return fixture_now;}
+static BOOL fixture_frequency(LARGE_INTEGER *q){q->QuadPart=10000000;return TRUE;}
+static BOOL fixture_counter(LARGE_INTEGER *q){q->QuadPart=(LONGLONG)fixture_now*10000;return TRUE;}
 static POINT fixture_cursor={100,100};
 static BOOL fixture_get_cursor(LPPOINT p){*p=fixture_cursor;return TRUE;}
 static BOOL fixture_screen(HWND h,LPPOINT p){assert(h==fixture_window());(void)p;return TRUE;}
@@ -74,6 +76,8 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
     return TRUE;
 }
 #define GetTickCount fixture_tick
+#define QueryPerformanceCounter fixture_counter
+#define QueryPerformanceFrequency fixture_frequency
 #define PostMessageA fixture_post
 #define GetCursorPos fixture_get_cursor
 #define ScreenToClient fixture_screen
@@ -88,6 +92,8 @@ static BOOL fixture_post(HWND h,UINT msg,WPARAM key,LPARAM flags){
 #undef GetForegroundWindow
 #undef IsIconic
 #undef GetTickCount
+#undef QueryPerformanceCounter
+#undef QueryPerformanceFrequency
 #undef PostMessageA
 #undef GetCursorPos
 #undef ScreenToClient
@@ -396,7 +402,7 @@ static void test_binding(void){
     assert(info.dwXpos==32767&&info.dwYpos==32767&&!info.dwButtons);
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_moves==1&&pointer_down==1&&pointer_up==1);
-    assert(fixture_cursor.x==14&&fixture_cursor.y==465);
+    assert(fixture_cursor.x==20&&fixture_cursor.y==459);
     sample.lx=sample.ly=0;sample.buttons=SP_EAST;
     sc_pad_session_outer_tick(fixture_window(),NULL);
     assert(pointer_down==1&&escape_down==3);
@@ -866,6 +872,69 @@ static void test_static_briefing(void){
     prior=polls;
     (void)fixture_import_peek(&msg,NULL,0,0,PM_REMOVE);
     assert(polls==prior);
+}
+
+static void test_menu_focus(void){
+    DWORD phase=0;
+    foreground=1;minimized=0;
+    sample=(ScPadSample){.id=22};
+    sc_pad_session_begin_game(fixture_window(),NULL);
+    assert(binding_installed&&fixture_import_count()==1);
+    engine_state=&phase;
+    sc_pad_session_menu_evidence(2,NULL);
+    sc_pad_session_menu_evidence(2,NULL);
+    sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(context_menu()&&!menu_rearm);
+    unsigned moves=pointer_moves,clicks=pointer_down;
+    fixture_cursor=(POINT){100,100};
+    for(unsigned pass=0;pass<2;pass++){
+        /* A pending click must not survive the switch, even with repeated
+         * changes to the set of visible icons while in the background. */
+        sample.buttons=SP_SOUTH;
+        sc_pad_session_tick(fixture_window(),NULL);
+        assert(extra_pending&SP_SOUTH);
+        foreground=0;sample.lx=32767;
+        for(unsigned i=0;i<90;i++){
+            fixture_now+=17;
+            sc_pad_session_menu_evidence(i%3u?2u:0u,NULL);
+            sc_pad_session_outer_tick(fixture_window(),NULL);
+            assert(menu_active&&!extra_pending&&!pad.state.armed);
+        }
+        foreground=1;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(!pad.state.armed&&pointer_moves==moves&&pointer_down==clicks);
+        sample.lx=0;sample.buttons=0;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(pad.state.armed&&!menu_rearm);
+        LONG start=fixture_cursor.x;
+        sample.lx=32767;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(fixture_cursor.x==start+20);
+        /* A missing visual anchor mid-gesture cannot rearm the pad. */
+        fixture_now+=15;
+        sc_pad_session_menu_evidence(0,NULL);
+        sample.buttons=SP_SOUTH;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        assert(fixture_cursor.x==start+38&&pointer_down==++clicks);
+        fixture_now+=8;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+        moves+=3;
+        assert(fixture_cursor.x==start+47&&pointer_moves==moves&&pointer_up==clicks);
+        sample.lx=0;sample.buttons=0;
+        sc_pad_session_outer_tick(fixture_window(),NULL);
+    }
+    /* A real phase change takes precedence, including a native poll
+     * that runs before the renderer has supplied the next menu sample. */
+    phase=2;sc_pad_session_tick(fixture_window(),NULL);
+    assert(!menu_active&&!menu_hits);
+    sc_pad_session_menu_evidence(2,NULL);sc_pad_session_menu_evidence(2,NULL);
+    assert(!menu_active&&!menu_hits);
+    phase=0;sc_pad_session_menu_evidence(2,NULL);
+    assert(!menu_active);
+    sc_pad_session_menu_evidence(2,NULL);sc_pad_session_outer_tick(fixture_window(),NULL);
+    assert(context_menu());
+    sc_pad_session_stop(NULL);
+    puts("SCORCHED_MENU_FOCUS_PASS");
 }
 
 static unsigned editor_saves;
@@ -1410,6 +1479,7 @@ int main(void){
     test_score_keyboard();
     test_save_carousel();
     test_static_briefing();
+    test_menu_focus();
     test_save_arrows();
     test_save_keyboard();
     test_international_keyboard();

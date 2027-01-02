@@ -1691,9 +1691,9 @@ impl MenuOverlay {
         }
     }
     pub unsafe fn analyze(&mut self,gl:&Gl,
-                       cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
-        crate::scorched_pad::menu_evidence(0);
-        if cw<=0||ch<=0{return;}
+                       cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32)->Option<u32>{
+        if cw<=0||ch<=0{return None;}
+        let mut evidence=None;
         self.ticks=self.ticks.wrapping_add(1);
         // Hidden: sample every 3 frames; visible: sample every frame.
         // Short hover/transition flickers are ignored for up to 3 frames.
@@ -1702,7 +1702,7 @@ impl MenuOverlay {
         if self.visible||self.ticks%3==0 {
             let icons=unsafe{root_menu(gl,cw,ch,x0,y0,vw,vh)};
             let is_menu=icons>=if self.visible {1}else{2};
-            if self.visible{crate::scorched_pad::menu_evidence(icons);}
+            evidence=Some(if self.visible{icons}else{0});
             if is_menu {
                 self.hits=self.hits.saturating_add(1);
                 self.misses=0;
@@ -1716,6 +1716,7 @@ impl MenuOverlay {
                 log!("SCORCHED_MENU_OVERLAY: visible={now}");
             }
         }
+        evidence
     }
     pub unsafe fn draw(&mut self,gl:&Gl,lfb:&Program,cw:i32,ch:i32,x0:i32,y0:i32,vw:i32,vh:i32){
         let phase=crate::scorched_pad::visual_phase();
@@ -1871,7 +1872,9 @@ mod tests {
     replace("render/frame.rs",
             '            crate::gl::check(gl, "in the frame");',
             """            if crop != 0 { break; }
-            overlay.analyze(gl, cw, ch, x0, y0, vw, vh);
+            // Publish once, after all GL reads and classification have finished.
+            let evidence=overlay.analyze(gl, cw, ch, x0, y0, vw, vh);
+            crate::scorched_pad::menu_evidence(evidence);
             let phase=crate::scorched_pad::visual_phase();
             let padded=self.w==640 && self.h==480 && self.oh>=480 &&
                 crate::render::menu_overlay::crop_400(gl,x0,y0,vw,vh,phase);

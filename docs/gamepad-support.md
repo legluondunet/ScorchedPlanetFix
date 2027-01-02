@@ -664,3 +664,23 @@ and score persisted. Check the subsequent results/continue screen,
 disconnect/reconnect while editing, and ensure the physical keyboard
 still works. Test build only; native rendering/interaction requires
 in-game validation.
+
+### Menu focus and left-stick cursor trial
+
+Two strong visual samples establish the menu. On supported builds, it
+stays active while the native engine reports menu phase 0, even when
+Alt-Tab or a popup hides the icons. A phase change clears the menu.
+The game accepts no controller commands in the background. After
+returning, release the buttons and center the sticks to resume input.
+Builds without a verified engine phase still require visual evidence.
+
+The left stick now moves the pointer according to elapsed time. Full
+deflection moves it by 2.5 visible image heights per second on each
+axis. Small movements accumulate fractional pixels. Releasing the
+stick or changing focus clears residual motion.
+
+The input tests cover 30, 60 and 120 fps, short frame intervals and
+repeated focus changes with a held button. In game, check slow and
+fast movement, switch away and back twice, then verify that each fresh
+Cross/A press makes one click. Check that entering a mission restores
+steering. Physical controller validation is pending.
